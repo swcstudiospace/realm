@@ -112,6 +112,7 @@ void test("PD-05: a complete environment yields the sockets, the libpod socket, 
       gatewayEndpoint: GATEWAY_ENDPOINT,
       gatewayCaPath: fixtures.ca,
     },
+    env: { HOME: fixtures.dir, XDG_CONFIG_HOME: fixtures.configHome },
   });
 });
 

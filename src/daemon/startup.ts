@@ -15,7 +15,8 @@ import { DEFAULT_SWEEP_DEADLINE_MS, ORPHAN_TEMP_MIN_AGE_MS, sweepOrphanTempFiles
 import { hydrateAdopted } from "../lifecycle/adoption.js";
 import { storedPinOf } from "../lifecycle/session-state.js";
 import type { Logger } from "../observe/logger.js";
-import { sandboxBindingOf } from "../runtime/driver/sandbox-binding.js";
+import { grantedSandboxBindingOf } from "../runtime/session-grants.js";
+import type { EnvironmentLike } from "../session/paths.js";
 import type { HardeningBinding } from "../runtime/hardening.js";
 import { isRealmSandboxName, OPENSHELL_SANDBOX_NAME_LABEL_KEY, realmSandboxName } from "../runtime/openshell.js";
 import { type SessionContainers, type SessionProperty, verdictOf } from "../runtime/session-execution.js";
@@ -850,6 +851,8 @@ export interface AdoptionVerdictDeps {
   // libpod rootless flag unchanged.
   readonly allowRootfulPodman?: boolean;
   readonly resolve: (selection: ControlSelection) => ResolvedSelection;
+  // The host environment the never-grantable set of directory grants is derived from (HOME, XDG_CONFIG_HOME).
+  readonly env?: EnvironmentLike | undefined;
 }
 
 // The adoption verdict of one session record against its container candidate (verdictOf). The record's workspace resolves
@@ -890,10 +893,13 @@ export function adoptionVerdictOver(
       image: deps.image,
       rootless: info.rootless || deps.allowRootfulPodman === true,
       sessionId: record.sessionId,
-      ...sandboxBindingOf(
-        { workspaceRoot: resolved.pinned.realPath, stateRoot: sandboxStateRoot, secretRoot },
-        realmSandboxName(record.sessionId),
-      ),
+      ...grantedSandboxBindingOf({
+        stateDir: deps.stateDir,
+        sessionId: record.sessionId,
+        roots: { workspaceRoot: resolved.pinned.realPath, stateRoot: sandboxStateRoot, secretRoot },
+        sandboxName: realmSandboxName(record.sessionId),
+        env: deps.env,
+      }),
     };
     return verdictOf(candidate.inspect, {
       sessionId: record.sessionId,

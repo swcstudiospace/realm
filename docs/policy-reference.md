@@ -246,7 +246,8 @@ These are constants, not policy keys.
   then dial any unix socket the user can, the daemon control socket and container engine sockets included.
   `true` accepts that reduced profile. **Such a session is not a host boundary:** the agent can run code
   outside the confinement through those sockets (`systemd-run --user`, for example). The admission audit line
-  records `landlockConnect: false` and `hostBoundary: false`.
+  records `landlockConnect: false` and `hostBoundary: false`. While it is `true`, `realm grant-dir add` is refused
+  (see [`directoryGrantCeiling`](#directorygrantceiling)).
 
 ## `startupBudgetMs`
 
@@ -662,9 +663,10 @@ These are constants, not policy keys.
     again after it has fallen back below the soft threshold, so a status poll cannot flood the audit log.
   - The disk footprint is observed by the daemon's disk monitor every 60 seconds for each active session whose
     budgets set `diskMb` (`src/budgets/disk-monitor.ts`, bound in `src/daemon/budget-wiring.ts`); a `status` poll is
-    not what drives it. An observation is a walk of the workspace and checkpoint trees, bounded at 60 seconds, and
-    a session whose walk is still running is skipped. The write refusal reads the last observation, so it is at most
-    one interval stale.
+    not what drives it. An observation is a walk of the workspace and checkpoint trees; a tick waits at most 60 seconds
+    for the walk and logs a longer one, whose result still reaches the gate when it finishes. A session whose walk is
+    still running is skipped. The write refusal reads the last completed observation, stale by at most one interval
+    plus the duration of one walk.
   - Forecast: when the observations of the last ten minutes (at least 30 seconds apart) trend upward and would
     reach `diskMb` within 15 minutes at the observed rate, one `realm.budget.forecast` event and one audit line (tool
     `budget.forecast.diskMb`, outcome `ok`) are emitted before the limit is crossed, once per rise: the forecast is
@@ -1155,6 +1157,63 @@ proof states what Realm found, not who issued it.
 - **Enforced by:** `breakGlassConfigOf`, `parseBreakGlassGrant`, `ceilingAllows`, `statusAt` and `widenPolicy`
   (`src/core/break-glass.ts`), `BreakGlass` (`src/daemon/break-glass.ts`), `runBreakGlass` and `runBreakGlassApprove`
   (`src/daemon/break-glass-control.ts`), `BreakGlassStore` (`src/session/break-glass-store.ts`).
+
+## `directoryGrantCeiling`
+
+- **Type:** object with `maxGrantsPerSession` (integer, 1 to 16), `standingAllowed` (boolean) and `maxTtlSeconds`
+  (integer, 1 to 2592000), and no other key (`src/core/policy.schema.json`; read through
+  `directoryGrantCeilingOf`, `src/core/directory-grants.ts`).
+- **Default:** a policy with no key loads under `maxGrantsPerSession` 4, `standingAllowed` false and `maxTtlSeconds`
+  86400. A key that is present names all three members; anything else is `SCHEMA_INVALID`. The key bounds directory
+  grants and does not switch them on or off.
+- **Effect:** bounds what the owner may grant one session beyond its workspace root. The policy file is never edited;
+  records live in `<state dir>/grants/<session id>.json` (directory 0700, file 0600, atomic writes).
+- **Commands** (each takes `[--workspace <absolute path>]`, default the working directory):
+  - `realm grant-dir add --path <absolute dir> --reason <text> [--scope read-only|read-write] [--ttl <seconds> | --standing]`
+    grants the directory and everything under it. The default scope is read-only and the default lifetime is the
+    session. `--reason` is one line of printable ASCII.
+  - `realm grant-dir list` prints the session's records with the status that holds now; `status` prints the ceiling
+    and the active and finished counts.
+  - `realm grant-dir revoke <grant-id>` ends a grant.
+
+  `add` and `revoke` are refused with `POLICY_DENIED` unless stdin is a terminal. A session cannot request a grant.
+  Exit 0, 1 on a refusal (the code on stderr), 2 on a usage error.
+- **Lifetimes:** a session grant expires at most `maxTtlSeconds` after granting and is retired by `realm down`. A
+  `--ttl` above `maxTtlSeconds` is refused. A `--standing` grant outlives the session and needs `standingAllowed`
+  true.
+- **What `add` refuses:** a path that is not a directory; `/`; a directory that contains the workspace root; one that
+  overlaps the state directory, the policy file, the control socket, the Muse configuration directory, the agent state
+  directory or the agent bin directory; one that overlaps an active grant (revoke that one first); more than
+  `maxGrantsPerSession` active grants; and any grant while the policy sets `allowUnrestrictedUnixSockets` to `true`,
+  because a muse-ssh session could then dial the daemon socket. A directory inside the workspace root widens nothing.
+  A grant is pinned to the directory's device and inode: a different directory swapped into the path is not granted.
+- **Using a grant:**
+  - The file tools and `git` reach it as `grants/<id8>/<path>`, where `<id8>` is the first eight characters of the
+    grant id. A write through a read-only grant is `POLICY_DENIED`. So is every `git` operation, reads included, on a
+    grant tree that any read-only grant overlaps (host git writes the repository even to read it), and on a grant whose
+    `.git` is a file, as in a linked worktree or submodule (its repository lies outside the granted directory). One `git`
+    call names one root: mixing grants, or a grant and the workspace, is refused.
+  - A sandbox built while the grant is active mounts it at `/grants/<directory name>-<id8>` at the grant's scope.
+  - `realm ssh-session` adds it to the confined session's Landlock rules (`docs/integration/muse-ssh.md`).
+- **Revocation and expiry:** the tool router stops resolving the prefix at once. A confined session or a sandbox that
+  already holds the directory keeps it until it exits or is next built, because Landlock rules are immutable and
+  mounts of a live container are not changed.
+- **Control methods:** `directory-grants` (`op` `list` or `status`) widens nothing. `directory-grants-admin` (`op`
+  `add` or `revoke`) requires the owner key from `<state dir>/grants/owner.key` and refuses a frame that carries a
+  capability `token`; it has no capability mapping, is not a tool, and the muse-ssh broker does not forward it.
+- **Audit:** every grant, revocation and expiry is a line pair `grant-dir.<grant|revoke|expire>.begin` and `.end`,
+  joined by one correlation id; `path` names the grant id, directory, scope, uid and lifetime, and `sha256` is the
+  record digest. A tool call routed to a grant carries `root: <grant id>`. The muse-ssh admission line carries
+  `grants` (id, path, scope, lifetime kind), `grantsDeduped` (ids not applied, for example inside the workspace root)
+  and `grantsUnreadable: true` when the store could not be read, in which case the session gets no grants. An
+  unreadable store widens nothing.
+- **Residual limits:** the owner key is readable to any process of the same user, a confined muse-ssh session
+  included (its rules leave the file system readable). The key and the terminal check do not stop such a process when
+  it can also reach the control socket; for a confined session the broker and the unix-socket CONNECT restriction do.
+  The uid on a line is not an authenticated identity.
+- **Enforced by:** `src/core/directory-grants.ts`, `DirectoryGrants` (`src/daemon/directory-grants.ts`),
+  `src/daemon/directory-grants-control.ts`, `src/session/directory-grant-store.ts`, `src/tools/grant-route.ts` and
+  `src/cli/grant-dir.ts`.
 
 ## `crews`
 

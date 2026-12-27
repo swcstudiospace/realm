@@ -77,6 +77,8 @@ import { desktopAttachReply } from "./desktop-attach-control.js";
 import { createEventFabric, emitReapCompleted } from "../events/fabric.js";
 import { startBreakGlass, type BreakGlassOptions } from "./break-glass.js";
 import { breakGlassSessionOf, runBreakGlass, runBreakGlassApprove } from "./break-glass-control.js";
+import { startDirectoryGrants, type DirectoryGrantsOptions } from "./directory-grants.js";
+import { directoryGrantsSessionOf, runDirectoryGrants, runDirectoryGrantsAdmin } from "./directory-grants-control.js";
 import { runConfinementProof, sandboxEvidenceOver, type ConfinementProofDeps } from "./confinement-proof.js";
 import type { CallLease } from "../tools/dispatch.js";
 import { createControlAdmission } from "./control-fence.js";
@@ -153,6 +155,8 @@ export interface StartDaemonOptions extends Omit<BuildDaemonHandleOptions, "sess
   readonly leaseMonotonic?: MonotonicSource;
   // Test seams of the break-glass service: the uid it records, its expiry timer and its request id source.
   readonly breakGlassSeams?: Partial<Pick<BreakGlassOptions, "uid" | "timer" | "newId">>;
+  // Test seams of the directory-grant service: the uid it records, its expiry timer and its grant id source.
+  readonly directoryGrantsSeams?: Partial<Pick<DirectoryGrantsOptions, "uid" | "timer" | "newId">>;
   // Probe seam for up (P6-D5). Defaults to the real probePodman over the
   // injected command/socket seams; tests inject a scripted result.
   readonly probe?: () => Promise<PodmanProbeResult>;
@@ -271,6 +275,7 @@ export function buildDaemonHandle(options: BuildDaemonHandleOptions): RealmHandl
     ...(options.anchorPseudonymOf !== undefined ? { anchorPseudonymOf: options.anchorPseudonymOf } : {}),
     ...(options.skillDirs !== undefined ? { skillDirs: options.skillDirs } : {}),
     ...(options.substrate !== undefined ? { substrate: options.substrate } : {}),
+    ...(options.directoryGrants !== undefined ? { directoryGrants: options.directoryGrants } : {}),
     ...(options.events !== undefined ? { events: options.events } : {}),
     // The daemon's session-budgets control method tightens a running session's budgets through its gate.
     adjustableBudgets: true,
@@ -385,11 +390,15 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
   // The break-glass service (Realm 20, E20): the one writer of the break-glass store, whose live grants widen the egress rules
   // and the workspace roots every session reads and expire on their own timers.
   const breakGlass = startBreakGlass({ stateDir, policy, policyPath: options.policyPath, clock, logger: options.logger ?? nullLogger, seams: options.breakGlassSeams });
+  // The directory-grant service (Realm for AI Surfaces): the one writer of the grant store, whose live records the tool
+  // router of every session reads on every call and the sandbox create reads at build time.
+  const directoryGrants = startDirectoryGrants({ stateDir, policy, policyPath: options.policyPath, clock, logger: options.logger ?? nullLogger, env: options.env, seams: options.directoryGrantsSeams });
   // The options every session's handle is built from. The runtime input and the session id are per session.
   const handleBase = {
     ...options,
     policy,
     breakGlass,
+    directoryGrants,
     libpod,
     // The cross-process workspace binding reuses the up lock wait as its wait budget (CBIND, D-53-H3).
     bindingWaitMs: upWaitMs,
@@ -574,6 +583,7 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
     readOciConfig: options.readOciConfig ?? readHostOciConfig,
     readProcStatus: options.readProcStatus ?? readHostProcStatus,
     resolve: resolveTarget,
+    env: options.env,
   };
   const proofDeps: ConfinementProofDeps = {
     policy,
@@ -908,6 +918,7 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
     stopAnchorDrain?.();
     warm.pool.stop();
     breakGlass.dispose();
+    directoryGrants.dispose();
     downRequested = true;
     for (const wake of backoffs) {
       wake();
@@ -1165,6 +1176,10 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
         return runBreakGlass(id, breakGlass, breakGlassSessionOf(requireSelection(selection)), params);
       case "break-glass-approve":
         return runBreakGlassApprove(id, breakGlass, breakGlassSessionOf(requireSelection(selection)), params);
+      case "directory-grants":
+        return runDirectoryGrants(id, directoryGrants, directoryGrantsSessionOf(requireSelection(selection)).sessionId, params);
+      case "directory-grants-admin":
+        return runDirectoryGrantsAdmin(id, directoryGrants, directoryGrantsSessionOf(requireSelection(selection)), params);
       case "confinement-proof":
         return runConfinementProof(id, proofDeps, resolveTarget(requireSelection(selection)));
       case "session-budgets": {
@@ -1258,6 +1273,7 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
     budgetMonitor?.stop();
     warm.pool.stop();
     breakGlass.dispose();
+    directoryGrants.dispose();
     // No reconcile flight, health loop or handle of this daemon acts after its start has failed. The containers are kept:
     // the next start's reap judges them.
     downRequested = true;

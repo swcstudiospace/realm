@@ -24,6 +24,7 @@ import type { OpenShellRunner } from "../runtime/openshell.js";
 import { readHostProcStatus } from "../runtime/kernel-caps.js";
 import { readHostOciConfig } from "../runtime/seccomp-evidence.js";
 import type { ConformanceReaders, SessionContainers } from "../runtime/session-execution.js";
+import type { EnvironmentLike } from "../session/paths.js";
 import type { SessionStore } from "../session/store.js";
 import { isSessionLockHeld, type SessionRegistry } from "./sessions.js";
 
@@ -49,6 +50,8 @@ export interface DaemonHealthSource {
   // The host readers of the hardening evidence. Default to the production readers.
   readonly readOciConfig?: ConformanceReaders["readOciConfig"];
   readonly readProcStatus?: ConformanceReaders["readProcStatus"];
+  // The host environment the never-grantable set of directory grants is derived from.
+  readonly env?: EnvironmentLike | undefined;
 }
 
 export interface DaemonHealthInputs {
@@ -110,6 +113,8 @@ export function startDaemonHealth(inputs: DaemonHealthInputs): HealthMonitor | u
       baseline: { imageDigest: pinnedImageDigest(inputs.config.image), toolchains, policyDigest: policyDigest(policy) },
       observer: createDriftObserver({
         libpod: inputs.libpod,
+        stateDir: inputs.stateDir,
+        env: options.env,
         containerIdOf: (sessionId) => store.load(sessionId)?.containerId ?? undefined,
         image: inputs.config.image,
         secretRoot: options.secretRoot,

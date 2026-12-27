@@ -59,6 +59,7 @@ import { runAuditCommand } from "./audit.js";
 import { runCheckpointCommand } from "./checkpoint.js";
 import { runRollbackCommand } from "./rollback.js";
 import { runBreakGlassCommand } from "./break-glass.js";
+import { runGrantDirCommand } from "./grant-dir.js";
 import { runBrokerCommand } from "./broker.js";
 import { runEventsCommand } from "./events.js";
 import { runConfinementCommand } from "./confinement.js";
@@ -898,6 +899,8 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
       return runDriftCommand(parsed.words, { stateDir, cwd: deps.cwd ?? process.cwd(), now: resolved.now, policyPath: defaultPolicyPath(stateDir) });
     case "break-glass":
       return runBreakGlassCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs, cwd: deps.cwd ?? process.cwd() });
+    case "grant-dir":
+      return runGrantDirCommand(parsed.words, { socketPath, stateDir, send: resolved.send, timeoutMs: resolved.timeoutMs, cwd: deps.cwd ?? process.cwd() });
     case "preflight":
       return runPreflightCommand(parsed.words, { ...resolved, socketPath });
     case "lease":

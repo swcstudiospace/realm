@@ -117,6 +117,8 @@ policy with leases `off` (or a daemon that predates the key) never makes a host 
 
 - After a successful `up` the host reads the policy cadence (the `lease` status op), acquires under a holder label unique to
   the process and to the attach (`<host id>-<12 random characters>`), and heartbeats every `heartbeatMs`.
+- Omp runs the plugin again in each subagent of a process. Those registrations share the session's one lease (one
+  holder label, one token), and it is released when the last one ends.
 - It presents the fencing token on every call (the `fence` member of a tool frame and of `rollback-execute`), so mutating
   calls run under the lease and a stale duplicate host is refused.
 - A call refused `LEASE_STALE_TOKEN` (the lease expired, reached `maxLifeMs`, or the session was recreated) makes the host
@@ -126,8 +128,8 @@ policy with leases `off` (or a daemon that predates the key) never makes a host 
   It presents no token, so the daemon refuses its mutating calls (`LEASE_HELD`, retryable, or `SESSION_FENCED`) while reads,
   listings, knowledge lookups and status keep working. It says so once on stderr (never stdout), asks again about once per
   `ttlMs`, and takes the lease as soon as it frees. It never forces a lease.
-- At shutdown (stdin end, a signal, the end of an Omp session) it releases the lease within two seconds; one it cannot
-  release expires at `ttlMs`.
+- At shutdown (stdin end, a signal, the end of the last Omp registration on the session) it releases the lease within
+  two seconds; one it cannot release expires at `ttlMs`.
 
 ## Commands
 

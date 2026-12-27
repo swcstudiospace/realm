@@ -30,6 +30,7 @@ import { isCorrelationId, newCorrelationId } from "../observe/ids.js";
 import {
   validate,
   type CheckpointIdParams,
+  type DirectoryGrant,
   type EditParams,
   type ExecParams,
   type GitParams,
@@ -88,6 +89,7 @@ import {
   type WriteOutcome,
 } from "./workspace.js";
 import { executeGitCall, type GitRunner, type GitValue } from "./git.js";
+import { admitUnder, grantRouteOf, routedWorkspaceOf, routeGitCall, type GrantRoute } from "./grant-route.js";
 import { execRefusalCode, waitLeavingConnecting } from "./state-wait.js";
 import { isPrincipal, isTenancy, SAFE_GRAPH_ID, type CallPrincipal } from "./call-context.js";
 import { admitGitCall, admitsPath } from "./phase-admit.js";
@@ -155,9 +157,15 @@ export interface ToolDispatcherDeps {
   // The daemon-side git runner (P-SPE-26, ruling B): one constructed git argv in the bound
   // workspace, run host-side. Absent, the git tool refuses POLICY_DENIED (not configured).
   readonly runGit?: GitRunner;
-  // The confinement phase's path scope (FF-C-5): asked with the workspace-relative path of a file tool call, of a git path
-  // operand or of a kb_search hit; throws POLICY_DENIED outside it.
-  readonly admitPath?: (relPath: string) => void;
+  // The confinement phase's path scope (FF-C-5): asked with the root-relative path of a file tool call, of a git path
+  // operand or of a kb_search hit; throws POLICY_DENIED outside it. A call routed to a directory grant passes the grant's
+  // root; absent, the path is judged in the workspace.
+  readonly admitPath?: (relPath: string, root?: PinnedRoot) => void;
+  // The session's live directory grants (Realm for AI Surfaces), read on every call so a
+  // revoked or expired grant stops resolving at once: the router checks grant state per
+  // call, never a bind-time snapshot. Absent: no directory is granted, and a grants/...
+  // path is an ordinary workspace-relative path that dies in canonicalize as today.
+  readonly grantsForSession?: (sessionId: string) => readonly DirectoryGrant[];
 }
 
 export interface StatusValue {
@@ -287,6 +295,11 @@ interface CallScope {
   readonly kid?: string;
   // The final rcap2 token's audience did, when the gate verified one.
   readonly did?: string;
+  // The directory grant a call was routed to (Realm for AI Surfaces): its id, on both audit
+  // lines of the call. Present only for a grant-routed call (the git tool's pair; the file
+  // tools carry the same fact through WorkspaceDeps.rootFact), so an ordinary call's lines
+  // keep their pre-grant shape.
+  readonly root?: string;
 }
 
 export class ToolDispatcher {
@@ -421,9 +434,27 @@ export class ToolDispatcher {
     };
   }
 
+  // The grant a path names, over the session's grants as they stand at this call (./grant-route.ts).
+  #grantRoute(rawPath: string): GrantRoute | undefined {
+    const grantsForSession = this.deps.grantsForSession;
+    if (grantsForSession === undefined || !rawPath.startsWith("grants/")) {
+      return undefined;
+    }
+    return grantRouteOf(rawPath, grantsForSession(this.deps.sessionId), this.deps.sessionId, this.deps.logger);
+  }
+
+  // The workspace deps and path one file call runs with: the bound root's, or — when the path carries a live grant's
+  // grants/<id8>/ prefix — the grant's, with the grant-relative path.
+  #routedWorkspace(scope: CallScope, markAudited: () => void, rawPath: string): { readonly workspace: WorkspaceDeps; readonly path: string } {
+    const workspace = this.#workspace(scope, markAudited);
+    const route = this.#grantRoute(rawPath);
+    return route === undefined
+      ? { workspace, path: rawPath }
+      : { workspace: routedWorkspaceOf(workspace, route, rawPath, this.deps.admitPath), path: route.remainder };
+  }
+
   // Dispatches by tool key. Every ToolCall member has a branch; a value that matches none is refused (TOOL-03).
   async #run(call: ToolCall, scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
-    const workspace = this.#workspace(scope, markAudited);
     if ("exec" in call) {
       return { outcome: "done", tool: "exec", value: await this.#exec("exec", call.exec, summarizeExec(call.exec), scope, markAudited, lease) };
     }
@@ -433,16 +464,20 @@ export class ToolDispatcher {
       return { outcome: "done", tool: "run_code", value };
     }
     if ("read" in call) {
-      return { outcome: "done", tool: "read", value: readWorkspaceFile(workspace, call.read) };
+      const routed = this.#routedWorkspace(scope, markAudited, call.read.path);
+      return { outcome: "done", tool: "read", value: readWorkspaceFile(routed.workspace, { ...call.read, path: routed.path }) };
     }
     if ("write" in call) {
-      return this.#write(call.write, workspace, lease);
+      const routed = this.#routedWorkspace(scope, markAudited, call.write.path);
+      return this.#write({ ...call.write, path: routed.path }, routed.workspace, lease);
     }
     if ("edit" in call) {
-      return this.#edit(call.edit, workspace, scope, markAudited, lease);
+      const routed = this.#routedWorkspace(scope, markAudited, call.edit.path);
+      return this.#edit({ ...call.edit, path: routed.path }, routed.workspace, scope, markAudited, lease);
     }
     if ("list" in call) {
-      return { outcome: "done", tool: "list", value: listWorkspaceDir(workspace, call.list) };
+      const routed = this.#routedWorkspace(scope, markAudited, call.list.path);
+      return { outcome: "done", tool: "list", value: listWorkspaceDir(routed.workspace, { ...call.list, path: routed.path }) };
     }
     if ("status" in call) {
       return this.#status(scope, markAudited);
@@ -509,7 +544,7 @@ export class ToolDispatcher {
     const value = await this.#audited(
       "edit",
       null,
-      scope,
+      workspace.rootFact === undefined ? scope : { ...scope, root: workspace.rootFact },
       () => {
         lease?.recheck();
         return Promise.resolve(editWorkspaceFile(workspace, params));
@@ -788,16 +823,20 @@ export class ToolDispatcher {
   }
 
   // The git tool (P-SPE-26, ruling B): its state and gate stages run inside its handler
-  // (src/tools/git.ts) with the dispatcher's audit pair supplied here. The phase path scope is applied
-  // first, and the call's lease is asked before every git subprocess.
+  // (src/tools/git.ts) with the dispatcher's audit pair supplied here. A call on a directory grant is routed first
+  // (./grant-route.ts). The phase path scope is applied next, against the routed root, and the call's lease is asked before
+  // every git subprocess.
   async #git(params: GitParams, scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
-    if (this.deps.admitPath !== undefined) {
-      admitGitCall(this.deps.admitPath, params);
+    const routed = routeGitCall(params, (pathspec) => this.#grantRoute(pathspec));
+    const route = routed.route;
+    const admitPath = admitUnder(this.deps.admitPath, route);
+    if (admitPath !== undefined) {
+      admitGitCall(admitPath, routed.params);
     }
     const runGit = this.deps.runGit;
     const value = await executeGitCall(
       {
-        boundRoot: this.deps.boundRoot,
+        boundRoot: route?.root ?? this.deps.boundRoot,
         policy: this.deps.policy,
         controller: this.deps.controller,
         ...(runGit === undefined
@@ -808,10 +847,11 @@ export class ToolDispatcher {
                 return runGit(argv, cwd);
               },
             }),
-        ...(this.deps.admitPath === undefined ? {} : { admitPath: this.deps.admitPath }),
-        audited: (path, execute) => this.#audited("git", null, scope, execute, markAudited, path),
+        ...(admitPath === undefined ? {} : { admitPath }),
+        audited: (path, execute) =>
+          this.#audited("git", null, route === undefined ? scope : { ...scope, root: route.grant.id }, execute, markAudited, path),
       },
-      params,
+      routed.params,
     );
     return { outcome: "done", tool: "git", value };
   }

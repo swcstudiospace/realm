@@ -39,7 +39,7 @@ import type { LibpodClient, LibpodInspect } from "./libpod-client.js";
 import { attachRuntimeEvidence } from "./create-evidence.js";
 import { liveCapabilityFailures, readHostProcStatus, type LiveProperty } from "./kernel-caps.js";
 import { readHostOciConfig } from "./seccomp-evidence.js";
-import { sandboxBindingOf } from "./driver/sandbox-binding.js";
+import { grantedSandboxBindingOf } from "./session-grants.js";
 import { watchdogWorkload } from "./exec-watchdog.js";
 import { SandboxSerial } from "./driver/sandbox-serial.js";
 import {
@@ -54,7 +54,6 @@ import {
   buildSandboxNamesArgv,
   deleteSandbox,
   sessionOfRealmSandbox,
-  OPENSHELL_OUTPUT_LIMIT_BYTES,
   OpenShellRunnerError,
   GATEWAY_SANDBOX_NAME_MAX_LENGTH,
   OPENSHELL_MANAGED_LABEL_KEY,
@@ -72,6 +71,7 @@ import {
   type OpenShellRunOutcome,
 } from "./openshell.js";
 import { recordScratchDir } from "./scratch-record.js";
+import { BoundedOutput } from "./bounded-output.js";
 
 // Bound for the whole OpenShell create, including the label poll (OQ-P3-01).
 const OPENSHELL_CREATE_DEADLINE_MS = 60_000;
@@ -148,6 +148,8 @@ export interface SessionExecutionOptions {
   // The tightened cpu and memory limits the create asks the driver for, and the ceiling the verifier holds the created container
   // to for pids, memory and cpu (policy key budgets, E15). Absent, the profile's limits are requested and no ceiling is checked.
   readonly resources?: ContainerResources;
+  // The host environment the never-grantable set of directory grants is derived from (HOME, XDG_CONFIG_HOME).
+  readonly env?: EnvironmentLike | undefined;
 }
 
 // A container whose hardening check failed. It carries the first failed property of the D-51 list,
@@ -206,6 +208,7 @@ export class SessionExecution implements ExecutionService {
   private readonly gatewayIdentityTimeoutMs: number;
   private readonly allowRootfulPodman: boolean | undefined;
   private readonly resources: ContainerResources | undefined;
+  private readonly env: EnvironmentLike | undefined;
   // Sandbox names this instance has deleted with no create since, so a repeated stop makes no second delete call.
   private readonly deletedSandboxes = new Set<string>();
   // Runs the stops and destroys of one sandbox name one at a time. Two concurrent ends (the lifecycle teardown stops once for the
@@ -234,6 +237,7 @@ export class SessionExecution implements ExecutionService {
     this.sandboxStateRoot = options.sandboxStateRoot;
     this.allowRootfulPodman = options.allowRootfulPodman;
     this.resources = options.resources;
+    this.env = options.env;
     this.stopDeadlineMs = options.stopDeadlineMs ?? AGENTOS_STOP_DEADLINE_MS;
     if (!(this.stopDeadlineMs > 0) || !Number.isFinite(this.stopDeadlineMs)) {
       throw new RangeError("the AgentOS stop deadline must be a positive finite number");
@@ -277,15 +281,15 @@ export class SessionExecution implements ExecutionService {
         image: runtime.image,
         rootless: info.rootless || this.allowRootfulPodman === true,
         sessionId,
-        ...sandboxBindingOf({ workspaceRoot, stateRoot: sandboxStateRoot, secretRoot }, sandbox),
+        ...grantedSandboxBindingOf({ stateDir: runtime.stateDir, sessionId, roots: { workspaceRoot, stateRoot: sandboxStateRoot, secretRoot }, sandboxName: sandbox, env: this.env }),
         ...(this.resources === undefined ? {} : { resourceCeiling: this.resources }),
       };
       const egress = this.egressAllowSource?.() ?? this.egressAllow;
       // The create reuses a labelled container, so one built from other rules is removed first.
-      if (policyDocumentChanged(runtime.stateDir, sessionId, egress, AGENTOS_WORKLOAD_BINARY)) {
+      if (policyDocumentChanged(runtime.stateDir, sessionId, egress, AGENTOS_WORKLOAD_BINARY, binding.grants)) {
         await this.removeOutdatedSandbox(sessionId, sandbox);
       }
-      const policyPath = writePolicyDocument(runtime.stateDir, sessionId, egress, AGENTOS_WORKLOAD_BINARY);
+      const policyPath = writePolicyDocument(runtime.stateDir, sessionId, egress, AGENTOS_WORKLOAD_BINARY, binding.grants);
       let containerId: string;
       try {
         containerId = await runOpenShellCreate(
@@ -837,35 +841,6 @@ function killProcessTree(child: ChildProcess): boolean {
   }
   child.kill("SIGKILL");
   return groupSignalled;
-}
-
-// One captured output stream (D-94). It keeps at most OPENSHELL_OUTPUT_LIMIT_BYTES bytes and drops the
-// rest, so memory stays bounded. It keeps reading after the bound, so a chatty child never blocks on a
-// full pipe.
-class BoundedOutput {
-  private readonly chunks: Buffer[] = [];
-  private size = 0;
-  private cut = false;
-
-  add(chunk: Buffer): void {
-    const room = OPENSHELL_OUTPUT_LIMIT_BYTES - this.size;
-    if (chunk.length <= room) {
-      this.chunks.push(chunk);
-      this.size += chunk.length;
-      return;
-    }
-    this.chunks.push(chunk.subarray(0, room));
-    this.size = OPENSHELL_OUTPUT_LIMIT_BYTES;
-    this.cut = true;
-  }
-
-  text(): string {
-    return Buffer.concat(this.chunks).toString("utf8");
-  }
-
-  truncated(): boolean {
-    return this.cut;
-  }
 }
 
 // The production OpenShell runner (RT-03, S-10, D-94). It starts argv[0] with the rest as arguments and no

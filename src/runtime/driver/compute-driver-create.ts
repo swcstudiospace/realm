@@ -13,7 +13,8 @@ import { assertSocketPathsFit, channelPathsOf } from "./channel.js";
 import { decodeLaunchAuthentication, type LaunchAuthentication } from "./isolation/launch.js";
 import { logStageRefusal, refusal, type RefusalCheck, type RefusalScope } from "./refusal.js";
 import { CONTAINER_CONTROL_SOCKET, type RuntimeVerificationKey } from "./runtime-channel.js";
-import { sandboxBindingOf } from "./sandbox-binding.js";
+import { grantedSandboxBindingOf } from "../session-grants.js";
+import type { EnvironmentLike } from "../../session/paths.js";
 import { secretDirOf } from "./secret-store.js";
 import type { ComputeDriverConfig, DriverSandboxMessage, ResourceQuantityMessage } from "./compute-driver.js";
 import { containerNameOf, recordCause, recordedCodeOf, WORKSPACE_ID_PATTERN } from "./compute-driver-state.js";
@@ -53,6 +54,8 @@ const NANOCPUS_PER_CORE = 1_000_000_000;
 // interface so ComputeDriverConfig, a module over its size ratchet, does not grow.
 export interface DriverResourceConfig {
   readonly pidsLimit?: number;
+  // The host environment the never-grantable set of directory grants is derived from (HOME, XDG_CONFIG_HOME).
+  readonly env?: EnvironmentLike;
 }
 
 // A validated create: the gateway's sandbox name and id, its workspace, the spec the lifecycle takes, and the launch material
@@ -186,10 +189,13 @@ export function planCreate(
   // the registry entry for this sandbox names, verified now.
   const workspaceDir = resolveSandboxWorkspace(config, sandboxName, scope);
   const binding = atStage(scope, "create.identity", () =>
-    sandboxBindingOf(
-      { workspaceRoot: workspaceDir, stateRoot: config.sandboxStateRoot, secretRoot: config.secretRoot },
-      containerName,
-    ),
+    grantedSandboxBindingOf({
+      stateDir: config.stateDir,
+      sessionId: containerName.slice(REALM_SANDBOX_NAME_PREFIX.length),
+      roots: { workspaceRoot: workspaceDir, stateRoot: config.sandboxStateRoot, secretRoot: config.secretRoot },
+      sandboxName: containerName,
+      env: config.env,
+    }),
   );
   return {
     sandboxName,
@@ -203,6 +209,7 @@ export function planCreate(
       workspaceDir: binding.workspaceRoot,
       stateDir: binding.stateDir,
       channelDir: binding.channelDir,
+      ...(binding.grants.length === 0 ? {} : { grantMounts: binding.grants }),
       ...(resources === undefined ? {} : { resources }),
     },
   };

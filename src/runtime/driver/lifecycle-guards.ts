@@ -47,6 +47,43 @@ export function assertSpecBinding(spec: ContainerSpec, binding: SandboxBinding):
   if (spec.stateDir !== binding.stateDir || spec.channelDir !== binding.channelDir) {
     throw makeRealmError("SCHEMA_INVALID");
   }
+  // The spec's grant mounts must be the binding's, entry for entry: a spec carrying a grant
+  // the binding does not name (or missing one it does) is refused the same way, so the
+  // mounts created are exactly the mounts verified.
+  const specGrants = spec.grantMounts ?? [];
+  if (specGrants.length !== binding.grants.length) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  for (const grant of binding.grants) {
+    const match = specGrants.find((entry) => entry.grantId === grant.grantId);
+    if (
+      match === undefined ||
+      match.source !== grant.source ||
+      match.destination !== grant.destination ||
+      match.scope !== grant.scope
+    ) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+  }
+}
+
+// A granted directory must not overlap the sandbox state root, the state directory or the
+// channel directory in either direction, on real paths: it is bound into the container at
+// its scope, so an overlap would hand the container a path the binding keeps apart (the
+// state directory read-only, the channel read-write). The workspace overlap is the grant
+// derivation's own rule (a grant inside the workspace is deduped before it reaches here).
+export function assertGrantSourcesClear(spec: ContainerSpec, stateRoot: string, binding: SandboxBinding): void {
+  const overlaps = (a: string, b: string): boolean => isInsideInclusive(b, a) || isInsideInclusive(a, b);
+  for (const grant of spec.grantMounts ?? []) {
+    const source = realPathOrRefuse(grant.source);
+    if (
+      overlaps(source, realPathOrRefuse(stateRoot)) ||
+      overlaps(source, realPathOrRefuse(binding.stateDir)) ||
+      overlaps(source, realPathOrRefuse(binding.channelDir))
+    ) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+  }
 }
 
 // The workspace, the state root and the state directory must not overlap in either direction, on real paths. The

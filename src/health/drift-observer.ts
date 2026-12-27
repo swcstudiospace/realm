@@ -15,11 +15,12 @@ import { fileURLToPath } from "node:url";
 import { makeRealmError } from "../core/errors.js";
 import { withTimeout } from "../core/timeout.js";
 import type { ToolchainProbeResult } from "./drift.js";
-import { sandboxBindingOf } from "../runtime/driver/sandbox-binding.js";
 import { digestOf, type HardeningBinding } from "../runtime/hardening.js";
 import type { LibpodInspect } from "../runtime/libpod-client.js";
 import { realmSandboxName } from "../runtime/openshell.js";
 import { conformanceFailures, type ConformanceReaders, type SessionContainers } from "../runtime/session-execution.js";
+import { grantedSandboxBindingOf } from "../runtime/session-grants.js";
+import type { EnvironmentLike } from "../session/paths.js";
 
 const TOOLCHAINS_LABEL_KEY = "io.realm.toolchains";
 // The bound of one libpod call, in milliseconds: the same as the startup sweep's.
@@ -120,6 +121,10 @@ interface DriftObserverDeps extends ConformanceReaders {
   readonly sandboxStateRoot: string | undefined;
   // The explicit operator opt-in to a rootful Podman, as the adoption verdict takes it.
   readonly allowRootfulPodman?: boolean;
+  // The daemon state directory, whose grant store names the directories a session's sandbox mounts, and the host environment
+  // their never-grantable set is derived from.
+  readonly stateDir: string;
+  readonly env?: EnvironmentLike | undefined;
   readonly callTimeoutMs?: number;
   // Asks the running sandbox of a session which versions its declared toolchains report (src/health/toolchain-probe.ts), or resolves
   // undefined when the probe could not be made. Absent, the toolchains dimension compares the image label. A rejection is the same
@@ -176,10 +181,13 @@ export function createDriftObserver(deps: DriftObserverDeps): DriftObserver {
         image: deps.image,
         rootless: info.rootless || deps.allowRootfulPodman === true,
         sessionId: session.sessionId,
-        ...sandboxBindingOf(
-          { workspaceRoot: session.workspaceRoot, stateRoot: sandboxStateRoot, secretRoot },
-          realmSandboxName(session.sessionId),
-        ),
+        ...grantedSandboxBindingOf({
+          stateDir: deps.stateDir,
+          sessionId: session.sessionId,
+          roots: { workspaceRoot: session.workspaceRoot, stateRoot: sandboxStateRoot, secretRoot },
+          sandboxName: realmSandboxName(session.sessionId),
+          env: deps.env,
+        }),
       };
       const probe = deps.probeToolchains;
       return {

@@ -76,6 +76,7 @@ void test("the drift observer reports a probe's versions, and a probe that fails
     sandboxStateRoot: "/var/lib/realm/sandboxes",
     readOciConfig: () => "",
     readProcStatus: () => "",
+    stateDir: "/var/lib/realm/state",
     callTimeoutMs: 30,
   };
   const target = { sessionId: SESSION, workspaceRoot: "/srv/work" };

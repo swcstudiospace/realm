@@ -35,6 +35,8 @@ export const METHOD_RULES: Readonly<Record<ControlMethod, MethodRule>> = Object.
   "host-boot": ordered,
   "break-glass": ordered,
   "break-glass-approve": ordered,
+  "directory-grants": ordered,
+  "directory-grants-admin": ordered,
   crew: ordered,
   "session-budgets": ordered,
   "verify-clean": orderedShared,

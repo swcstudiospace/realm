@@ -6,7 +6,7 @@ import { HOST_RUNTIMES } from "../host/runtimes.js";
 import { HOST_IDS, type HostId } from "../host/types.js";
 import type { CliResult } from "./main.js";
 
-export const CLI_COMMANDS = ["init", "up", "down", "status", "doctor", "heal", "mcp", "acp", "ssh-session", "anchor", "audit", "metrics", "checkpoint", "host", "rollback", "preflight", "broker", "events", "confinement", "lease", "reset", "drift", "verify-clean", "break-glass", "crew"] as const;
+export const CLI_COMMANDS = ["init", "up", "down", "status", "doctor", "heal", "mcp", "acp", "ssh-session", "anchor", "audit", "metrics", "checkpoint", "host", "rollback", "preflight", "broker", "events", "confinement", "lease", "reset", "drift", "verify-clean", "break-glass", "grant-dir", "crew"] as const;
 export type CliCommand = (typeof CLI_COMMANDS)[number];
 
 const WORKSPACE = "[--workspace <absolute path>]";
@@ -37,6 +37,7 @@ const SYNOPSIS: Readonly<Record<CliCommand, string>> = Object.freeze({
   drift: `realm drift [--json] ${WORKSPACE}`,
   "verify-clean": "realm verify-clean --workspace <absolute path> (--checkpoint <id> | --ref <git ref>) [--timeout-ms <ms>] -- <argv...> | realm verify-clean --verify <receipt file>",
   "break-glass": "realm break-glass request --grant <host:port|absolute path> --reason <text> --ttl <seconds> | approve <request-id> [--ttl <seconds>] | list | status | revoke <request-id>",
+  "grant-dir": "realm grant-dir add --path <dir> --reason <text> [--scope read-only|read-write] [--ttl <seconds> | --standing] [--workspace <abs>] | revoke <grant-id> [--workspace <abs>] | list|status [--workspace <abs>]",
   crew: "realm crew create --member <role>=<absolute workspace path> ... | realm crew status [--crew <id>] | realm crew handoff --crew <id> --token <fencing token> | realm crew dissolve --crew <id> | realm crew verify <receipt file>",
 });
 
@@ -136,7 +137,7 @@ export function parseArgv(argv: readonly string[]): ParsedArgv | undefined {
   if (command === undefined || !isCliCommand(command)) {
     return undefined;
   }
-  if (command === "init" || command === "anchor" || command === "audit" || command === "checkpoint" || command === "host" || command === "rollback" || command === "preflight" || command === "broker" || command === "events" || command === "confinement" || command === "lease" || command === "reset" || command === "drift" || command === "verify-clean" || command === "break-glass" || command === "crew" || command === "ssh-session") {
+  if (command === "init" || command === "anchor" || command === "audit" || command === "checkpoint" || command === "host" || command === "rollback" || command === "preflight" || command === "broker" || command === "events" || command === "confinement" || command === "lease" || command === "reset" || command === "drift" || command === "verify-clean" || command === "break-glass" || command === "grant-dir" || command === "crew" || command === "ssh-session") {
     return { command, workspace: undefined, words: rest, host: undefined, reattach: false, minimal: false };
   }
   if (command === "mcp" || command === "acp") {

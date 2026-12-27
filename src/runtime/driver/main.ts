@@ -115,6 +115,8 @@ export function loadDriverProcessConfig(
       supervisor: { binary: supervisorBinary, gatewayEndpoint, gatewayCaPath },
       ...(allowRootfulPodman ? { allowRootfulPodman: true } : {}),
       ...(pidsLimit === undefined ? {} : { pidsLimit }),
+      // Only what the never-grantable set of directory grants is derived from.
+      env: { HOME: env["HOME"], XDG_CONFIG_HOME: env["XDG_CONFIG_HOME"] },
     },
     ...(supervisorSha256 === undefined ? {} : { supervisorSha256 }),
     ...(allowRootfulPodman ? { allowRootfulPodman: true } : {}),
@@ -273,6 +275,7 @@ export async function startDriver(config: DriverProcessConfig, seams: DriverStar
   const runtime = seams.runtime ?? runtimeHostOf(config);
   const lifecycle = new DriverLifecycle({
     libpod,
+    env: config.driver.env,
     sandboxStateRoot: config.driver.sandboxStateRoot,
     secretRoot: config.driver.secretRoot,
     allowRootfulPodman: config.allowRootfulPodman,
