@@ -3,7 +3,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { buildAnchorRecord, splitAuditLines, verifyMerkleInclusionProof, type MerkleInclusionProof } from "../../src/audit/anchor.js";
@@ -106,6 +106,62 @@ void test("proof refuses when no anchor covers the seq, and when the anchored pr
     const tampered = await proofWith(stateDir, ["--session", SESSION, "--seq", "2", "--anchor", join(stateDir, "anchor.json")]);
     assert.equal(tampered.exitCode, 1);
     assert.match(tampered.stderr, /prefix-changed|changed/);
+  });
+});
+
+void test("proof refuses a seq no line carries instead of proving the line at that position", async () => {
+  await withState(async (stateDir) => {
+    seed(stateDir, 1);
+    // A torn line that the next append salvages: positions 1..4 carry seq 1, none, 2, 3.
+    appendFileSync(auditFile(stateDir), '{"torn', "utf8");
+    seed(stateDir, 2);
+    assert.equal(splitAuditLines(readFileSync(auditFile(stateDir))).length, 4);
+    const anchor = join(stateDir, "anchor.json");
+    writeFileSync(anchor, JSON.stringify(recordOverFirst(stateDir, 4)), "utf8");
+    const absent = await proofWith(stateDir, ["--session", SESSION, "--seq", "4", "--anchor", anchor]);
+    assert.equal(absent.exitCode, 1);
+    assert.equal(absent.stdout, "");
+    assert.match(absent.stderr, /no line with seq 4/);
+    const present = await proofWith(stateDir, ["--session", SESSION, "--seq", "3", "--anchor", anchor]);
+    assert.equal(present.exitCode, 0, present.stderr);
+  });
+});
+
+void test("proof builds against checkpoint jobs only, not a cadence job's event digest", async () => {
+  await withState(async (stateDir) => {
+    seed(stateDir);
+    const audit = recordOverFirst(stateDir, 4, "0123456789abcdef");
+    const heartbeat = buildAnchorRecord({
+      sessionId: SESSION,
+      lines: [Buffer.from("event digest")],
+      createdAt: new Date("2026-01-01T00:00:00.000Z"),
+      pseudonym: "0123456789abcdef",
+    });
+    const ledger = join(stateDir, "ledger");
+    mkdirSync(ledger, { recursive: true });
+    const at = "2026-01-01T00:00:00.000Z";
+    const queue = [
+      { kind: "created", receiptId: "anc-1", at, record: audit },
+      { kind: "created", receiptId: "hb-1", at, record: heartbeat, jobKind: "heartbeat" },
+      { kind: "anchored", receiptId: "hb-1", at, signature: "sig" },
+    ];
+    writeFileSync(join(ledger, `${SESSION}.anchors.jsonl`), queue.map((line) => `${JSON.stringify(line)}\n`).join(""), "utf8");
+    const result = await proofWith(stateDir, ["--session", SESSION, "--seq", "1"]);
+    assert.equal(result.exitCode, 0, result.stderr);
+    const out = JSON.parse(result.stdout) as { record: { lineCount: number } };
+    assert.equal(out.record.lineCount, 4);
+  });
+});
+
+void test("proof names an unreadable anchor queue, without its path, instead of reporting no anchor", async () => {
+  await withState(async (stateDir) => {
+    seed(stateDir);
+    mkdirSync(join(stateDir, "ledger", `${SESSION}.anchors.jsonl`), { recursive: true });
+    const result = await proofWith(stateDir, ["--session", SESSION, "--seq", "2"]);
+    assert.equal(result.exitCode, 1);
+    assert.equal(result.stdout, "");
+    assert.match(result.stderr, /the anchor queue cannot be read/);
+    assert.ok(!result.stderr.includes(stateDir));
   });
 });
 

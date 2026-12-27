@@ -238,8 +238,9 @@ async function defaultHostLive(deps: PreflightDeps, host: HostId, sessionId: str
 }
 
 // The second fact of a host's binding (bindingCheckIdsFor): the designated broker for muse-ssh, a live attach of the host to
-// the session for every other. A probe that throws is not live.
-async function bindingProbe(deps: PreflightDeps, host: HostId, sessionId: string): Promise<boolean> {
+// the session for every other. A probe that throws is not live. It needs no running sandbox and writes nothing, so
+// `realm reset run` asks it before it stops anything.
+export async function bindingProbe(deps: PreflightDeps, host: HostId, sessionId: string): Promise<boolean> {
   try {
     if (host === BINDING_RECEIPT_DEFAULT_HOST) {
       return await (deps.brokerLive ?? ((id) => defaultBrokerLive(deps, id)))(sessionId);

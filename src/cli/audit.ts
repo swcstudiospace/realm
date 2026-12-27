@@ -15,9 +15,11 @@
 //
 // proof (Phase 92) emits a Merkle inclusion proof for one audit seq against an anchored root:
 // the --anchor record when given, else the session's newest anchored queue record covering the
-// seq (then its newest pending record). Output is one JSON line
+// seq (then its newest pending record). Only checkpoint (`audit`) jobs that are not superseded
+// count: the root of a cadence job commits to an event digest, not to the log. Output is one JSON line
 // {sessionId, seq, record:{version,lineCount,rootSha256}, proof}; the proof is self-verified
-// against the line before printing. Exit 1 when no record covers the seq or the line is absent.
+// against the line before printing. Exit 1 when the queue cannot be read, no record covers the
+// seq or the line is absent.
 
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -37,9 +39,9 @@ import {
   type AnchorMismatch,
   type AnchorRecord,
 } from "../audit/anchor.js";
-import { anchorJobsOf, type AnchorJob } from "../audit/checkpoint-chain.js";
+import { anchorJobsOfKind, type AnchorJob } from "../audit/checkpoint-chain.js";
 import { detectEquivocationAt, type EquivocationDetection } from "../audit/equivocation.js";
-import { ERROR_CATALOGUE, type ErrorCode } from "../core/errors.js";
+import { ERROR_CATALOGUE, RealmError, type ErrorCode } from "../core/errors.js";
 import { errnoOf } from "../fs/canonicalize.js";
 import { isSessionId } from "../session/paths.js";
 
@@ -402,7 +404,7 @@ function parseAuditProofArgs(words: readonly string[]): AuditProofArgs | undefin
 }
 
 // The record a proof is built against: the --anchor record when given, else the session's
-// queue records — the covering anchored job with the largest lineCount, then the covering
+// checkpoint job records — the covering anchored job with the largest lineCount, then the covering
 // pending one. Undefined when nothing covers the seq's physical position.
 function proofRecordOf(stateDir: string, sessionId: string, position: number, anchorFile: string | undefined): AnchorRecord | { readonly refusal: AuditCommandResult } | undefined {
   if (anchorFile !== undefined) {
@@ -411,12 +413,13 @@ function proofRecordOf(stateDir: string, sessionId: string, position: number, an
   }
   let jobs: AnchorJob[];
   try {
-    jobs = anchorJobsOf(stateDir, sessionId);
-  } catch {
-    return undefined;
+    jobs = anchorJobsOfKind(stateDir, sessionId, "audit");
+  } catch (error) {
+    const code = error instanceof RealmError ? ` (${error.code})` : "";
+    return { refusal: { exitCode: 1, stdout: "", stderr: `realm audit proof: session ${sessionId}: the anchor queue cannot be read${code}\n` } };
   }
   const covering = jobs
-    .filter((job) => job.record.lineCount >= position)
+    .filter((job) => job.state !== "superseded" && job.record.lineCount >= position)
     .sort((a, b) => b.record.lineCount - a.record.lineCount);
   return covering.find((job) => job.state === "anchored")?.record ?? covering[0]?.record;
 }
@@ -448,20 +451,26 @@ function runAuditProof(
   }
   const lines = splitAuditLines(content);
   // The audit seq is stamped per appended line from 1, so position usually equals seq; map by
-  // the stamped seq when lines carry one, and fall back to the physical position otherwise.
+  // the stamped seq when lines carry one. Only a log in which no line carries a seq is addressed
+  // by physical position: in any other, the line at that position is a line of another seq.
   let index = -1;
+  let stamped = false;
   for (let i = 0; i < lines.length; i += 1) {
     try {
       const parsed: unknown = JSON.parse(Buffer.from(lines[i] as Uint8Array).toString("utf8"));
-      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed) && (parsed as Record<string, unknown>)["seq"] === args.seq) {
-        index = i;
-        break;
+      if (typeof parsed === "object" && parsed !== null && "seq" in parsed) {
+        const { seq } = parsed;
+        if (seq === args.seq) {
+          index = i;
+          break;
+        }
+        stamped ||= typeof seq === "number";
       }
     } catch {
       // An unparsed line carries no seq; the physical fallback below covers seq-less logs.
     }
   }
-  if (index < 0 && args.seq <= lines.length) {
+  if (index < 0 && !stamped && args.seq <= lines.length) {
     index = args.seq - 1;
   }
   if (index < 0) {

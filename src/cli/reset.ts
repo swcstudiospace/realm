@@ -3,8 +3,10 @@
 //   realm reset plan --session <id> [--json]
 //     Read-only. Prints the preservation inventory, its digest and the steps; exit 1 with the findings when the inventory
 //     is not clean. Nothing is stopped, started, written or created.
-//   realm reset run --session <id> --confirm <inventory digest> [--fence <fencing token>]
+//   realm reset run --session <id> --confirm <inventory digest> [--fence <fencing token>] [--host <id>]
 //     Runs the reset. The digest is the one `plan` printed: a stale plan, or a digest of another session, is refused.
+//     --host names the host that drives the session (default muse-ssh); the reset's new binding receipt is that host's, and a
+//     run whose host has no live binding (no designated broker, no attached `--host` process) is refused before the stop.
 //   realm reset rollback --session <id> [--fence <fencing token>]
 //     Rolls back an unfinished or stuck reset to the pre-reset snapshot.
 //
@@ -31,7 +33,7 @@
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { snapshotAdmissionFromPolicyFile } from "../budgets/snapshot-admission.js";
-import { isBindingReceipt, type BindingReceipt } from "../core/binding-receipt.js";
+import { BINDING_RECEIPT_DEFAULT_HOST, isBindingReceipt, type BindingReceipt } from "../core/binding-receipt.js";
 import { ERROR_CATALOGUE, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import { isFencingToken } from "../core/lease-contract.js";
 import { lifecycleContract } from "../core/lifecycle-contract.js";
@@ -41,6 +43,7 @@ import { connectDaemon, selectionOf, sendDown, type DaemonClient } from "../daem
 import type { EventEmitter } from "../events/emitter.js";
 import { emitResetCompleted, type ResetFact } from "../events/lifecycle-events.js";
 import { bindRoot } from "../fs/root.js";
+import { HOST_IDS, type HostId } from "../host/types.js";
 import { resolveQuotaLimits } from "../quotas/quotas.js";
 import { loadRuntimeConfig, type RuntimeConfig } from "../runtime/config.js";
 import { readRuntimeConfigFile } from "../runtime/config-file.js";
@@ -62,7 +65,7 @@ import { checkLocalLeaseFence, type LocalFenceInput } from "../session/lease-fen
 import { controlSocketPath, type EnvironmentLike } from "../session/paths.js";
 import { readWorkspaceEntry, workspaceEntryOf, type WorkspaceEntry } from "../session/workspace-registry.js";
 import { readWorkspacePin } from "../session/workspace-pin.js";
-import { runPreflightCommand, type PreflightDeps } from "./preflight.js";
+import { bindingProbe, runPreflightCommand, type PreflightDeps } from "./preflight.js";
 import { recreatedImageReference } from "./reset-image.js";
 import { parseResetVerifyArgs, runResetVerify } from "./reset-verify.js";
 import { authorityOf, receiptAuthorityOver } from "./receipt-authority.js";
@@ -71,7 +74,7 @@ import type { CliResult, SendControlRequest } from "./main.js";
 
 const RESET_USAGE =
   "realm reset: usage: realm reset plan --session <sessionId> [--json]" +
-  " | realm reset run --session <sessionId> --confirm <inventory digest> [--fence <fencing token>]" +
+  " | realm reset run --session <sessionId> --confirm <inventory digest> [--fence <fencing token>] [--host <id>]" +
   " | realm reset rollback --session <sessionId> [--fence <fencing token>]" +
   " | realm reset status [--session <sessionId>]" +
   " | realm reset verify <receipt file> [--offline]" +
@@ -89,6 +92,8 @@ export interface ResetPortsContext {
   readonly socketPath: string;
   readonly selection: ControlSelection;
   readonly now: () => Date;
+  // The host the binding receipt of a run is issued for.
+  readonly host: HostId;
   // The engine inspect of a container by name (default: the host Podman socket). The recreated sandbox's real image digest is
   // read through it.
   readonly inspectContainer: (containerName: string) => Promise<unknown>;
@@ -118,7 +123,7 @@ export interface ResetCliDeps {
 
 type ResetArgs =
   | { readonly kind: "plan"; readonly session: string; readonly json: boolean }
-  | { readonly kind: "run"; readonly session: string; readonly confirm: string; readonly fence: number | undefined }
+  | { readonly kind: "run"; readonly session: string; readonly confirm: string; readonly fence: number | undefined; readonly host: HostId }
   | { readonly kind: "rollback"; readonly session: string; readonly fence: number | undefined }
   | { readonly kind: "status"; readonly session: string | undefined };
 
@@ -130,7 +135,8 @@ function parseResetArgs(words: readonly string[]): ResetArgs | undefined {
   if (command !== "plan" && command !== "run" && command !== "rollback" && command !== "status") {
     return undefined;
   }
-  const valueFlags = command === "run" ? ["--session", "--confirm", "--fence"] : command === "rollback" ? ["--session", "--fence"] : ["--session"];
+  const valueFlags =
+    command === "run" ? ["--session", "--confirm", "--fence", "--host"] : command === "rollback" ? ["--session", "--fence"] : ["--session"];
   const values = new Map<string, string>();
   let json = false;
   for (let index = 0; index < rest.length; index += 1) {
@@ -167,7 +173,9 @@ function parseResetArgs(words: readonly string[]): ResetArgs | undefined {
     return { kind: "rollback", session, fence };
   }
   const confirm = values.get("--confirm");
-  return confirm === undefined ? undefined : { kind: "run", session, confirm, fence };
+  const hostText = values.get("--host") ?? BINDING_RECEIPT_DEFAULT_HOST;
+  const host = HOST_IDS.find((id) => id === hostText);
+  return confirm === undefined || host === undefined ? undefined : { kind: "run", session, confirm, fence, host };
 }
 
 function refusal(error: unknown): CliResult {
@@ -214,7 +222,7 @@ async function inspectThroughPodman(env: EnvironmentLike, containerName: string)
 // The production ports: the daemon's status, down and up for the sandbox, the config and policy files for the facts, and the
 // preflight service for the binding receipt.
 function productionPorts(deps: ResetCliDeps, context: ResetPortsContext): ResetPorts {
-  const { config, entry, stateRoot, socketPath, selection } = context;
+  const { config, entry, stateRoot, socketPath, selection, host } = context;
   const connect = deps.connect ?? connectDaemon;
   const viaDaemon = async <T>(work: (client: DaemonClient) => Promise<T>): Promise<T> => {
     const client = connect(socketPath, selection);
@@ -256,8 +264,9 @@ function productionPorts(deps: ResetCliDeps, context: ResetPortsContext): ResetP
       }),
     // No scratch is marked preserved in production: the session's scratch volume is recreated empty with the sandbox.
     readScratch: (): Promise<readonly ScratchItem[]> => Promise.resolve([]),
+    bindingReachable: (sessionId) => bindingProbe(preflight, host, sessionId),
     issueBindingReceipt: async (workspaceRoot): Promise<BindingReceipt> => {
-      const result = await runPreflightCommand(["--workspace", workspaceRoot], preflight);
+      const result = await runPreflightCommand(["--workspace", workspaceRoot, "--host", host], preflight);
       const parsed: unknown = result.exitCode === 0 ? JSON.parse(result.stdout) : undefined;
       if (!isBindingReceipt(parsed)) {
         throw makeRealmError("REALM_NOT_ACTIVE");
@@ -265,7 +274,7 @@ function productionPorts(deps: ResetCliDeps, context: ResetPortsContext): ResetP
       return parsed;
     },
     bindingPresentation: async (receipt) => {
-      const result = await runPreflightCommand(["--verify", "binding-receipt", "--workspace", entry.workspaceRoot], {
+      const result = await runPreflightCommand(["--verify", "binding-receipt", "--workspace", entry.workspaceRoot, "--host", host], {
         ...preflight,
         readReceiptFile: () => JSON.stringify(receipt),
       });
@@ -447,6 +456,7 @@ export async function runResetCommand(words: readonly string[], deps: ResetCliDe
       socketPath: controlSocketPath(stateRoot),
       selection: selectionOf(entry.workspaceRoot),
       now,
+      host: args.kind === "run" ? args.host : BINDING_RECEIPT_DEFAULT_HOST,
       inspectContainer: deps.inspectContainer ?? ((name) => inspectThroughPodman(deps.env, name)),
     };
     const fencing = args.kind === "run" || args.kind === "rollback" ? args.fence : undefined;

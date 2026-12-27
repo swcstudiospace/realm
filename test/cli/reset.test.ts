@@ -3,16 +3,21 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runCli } from "../../src/cli/main.js";
 import { runResetCommand, type ResetCliDeps } from "../../src/cli/reset.js";
 import { ERROR_CATALOGUE } from "../../src/core/errors.js";
+import { writePresence } from "../../src/host/presence.js";
+import { lifecycleContract } from "../../src/core/lifecycle-contract.js";
+import { controlSocketPath } from "../../src/session/paths.js";
+import { writeRunnerRecord } from "../../src/session/runner-record.js";
 import { LeaseStore } from "../../src/session/lease.js";
 import { planReset, runReset } from "../../src/session/reset.js";
 import { auditFileOf } from "../../src/session/reset-inventory.js";
 import { eventsDirOf, readSpool } from "../../src/events/spool.js";
 import { FakeDriver, IMAGE, clock, first, makeWorld, readTree, seedAudit } from "../support/reset-fixture.js";
+import { defaultReply, startScriptedControlSocket } from "../support/scripted-control-socket.js";
 
 function fixture(t: TestContext) {
   const world = makeWorld(t);
@@ -66,6 +71,9 @@ void test("a malformed command line is a usage error before any configuration is
     ["run", "--session", "a", "--confirm", "d", "--fence", "0"],
     ["run", "--session", "a", "--confirm", "d", "--fence", "x"],
     ["run", "--session", "a", "--confirm", "d", "--fence", "2", "--fence", "3"],
+    ["run", "--session", "a", "--confirm", "d", "--host", "nope"],
+    ["run", "--session", "a", "--confirm", "d", "--host"],
+    ["rollback", "--session", "a", "--host", "claude"],
     ["plan", "--session", "a", "--fence", "2"],
     ["rollback", "--session", "a", "--fence", "1.5"],
     ["rollback"],
@@ -334,6 +342,54 @@ void test("FF-S-10: reset run and rollback on a leased session run only under th
   const holder = await runResetCommand(["run", "--session", session, "--confirm", digest, "--fence", String(grant.token)], deps);
   assert.equal(holder.exitCode, 0, holder.stderr);
   assert.equal(json(holder.stdout)["outcome"], "committed");
+});
+
+void test("run --host: with the production ports, a host with no live binding is refused before any down, and a live attach commits", async (t) => {
+  const fx = fixture(t);
+  const { state } = fx.world;
+  const { sessionId, ws } = fx.session;
+  writeFileSync(join(state, "policy.json"), JSON.stringify({ mode: "advisory", workspaceRoots: [ws] }));
+  // The binding instance of the receipt comes from the session's runner record.
+  writeRunnerRecord(state, sessionId, { schema: 1, pid: process.pid, pgid: process.pid, startTicks: 1, bootId: "boot" });
+  mkdirSync(join(state, "run"), { mode: 0o700 });
+  let active = true;
+  const daemon = await startScriptedControlSocket({
+    socketPath: controlSocketPath(state),
+    respond: (request) => {
+      if (request.method === "down" || request.method === "up") {
+        active = request.method === "up";
+      }
+      const reply = defaultReply(request);
+      if (active || !("result" in reply)) {
+        return reply;
+      }
+      const { result } = reply;
+      assert.ok(typeof result === "object" && result !== null && "snapshot" in result);
+      const { snapshot } = result;
+      assert.ok(typeof snapshot === "object" && snapshot !== null);
+      return { result: { ...result, snapshot: { ...snapshot, state: lifecycleContract().initialState } } };
+    },
+  });
+  t.after(() => daemon.close());
+  const deps: ResetCliDeps = {
+    env: fx.deps.env,
+    readConfig: fx.deps.readConfig as (path: string) => unknown,
+    now: clock,
+    inspectContainer: () => Promise.resolve({ ImageDigest: IMAGE.slice(IMAGE.indexOf("@") + 1) }),
+  };
+  const planned = await runResetCommand(["plan", "--session", sessionId, "--json"], deps);
+  const { digest } = json(planned.stdout)["inventory"] as { readonly digest: string };
+  const words = ["run", "--session", sessionId, "--confirm", digest, "--host", "claude"];
+
+  const unbound = await runResetCommand(words, deps);
+  assert.equal(unbound.stdout, "RESET_REFUSED\n");
+  assert.ok(!daemon.requests.includes("down"), "nothing was stopped");
+  assert.deepEqual(json((await runResetCommand(["status"], deps)).stdout), { resets: [] });
+
+  writePresence(state, "claude", { pid: process.pid, startedAt: clock().toISOString(), sessionId, attach: "attached", code: null });
+  const committed = await runResetCommand(words, deps);
+  assert.equal(committed.exitCode, 0, committed.stdout + committed.stderr);
+  assert.equal(json(committed.stdout)["outcome"], "committed");
 });
 
 void test("FF-S-9: plan lists the in-sandbox state a reset does not preserve", async (t) => {
