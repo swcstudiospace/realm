@@ -1,5 +1,5 @@
-// The warm sandbox pool (Realm 20, E7, SPE-51404). The pool keeps up to `warmPool.size` cap-counted warm slots ready so
-// that binding a session claims a slot that is already proven instead of starting from nothing.
+// The warm sandbox pool (Realm 20, E7, SPE-51404). The pool keeps up to `warmPool.size` cap-counted warm slots: recent
+// evidence that the platform probed ready for the pinned image.
 //
 // What this pool is, and is not. It is a readiness-evidence pool, not a pool of pre-started sandboxes: it gives a claimant no
 // start-latency benefit (the bind re-probes the platform on every up since FF-K-5, so stale slot evidence can never mask a
@@ -14,12 +14,10 @@
 // therefore serve only the one session id it was created for, so the pool pre-creates no container. A slot is the part of a
 // cold bind that does not depend on the workspace: a durable, cap-counted record (`<stateDir>/warm/w<12 hex>.json`) that the
 // container platform probed ready at fill time for the configured digest-pinned image. It holds no workspace, no pin, no
-// token and no path, so nothing from the warm period can leak into a claimant. A claim consumes the slot exactly once (an
-// atomic rename of its file) and hands its cap slot to the claimant's normal bind; the slot is consumed before the bind's
-// platform probe runs and is not returned when that probe fails. Its readiness evidence is kept only in the claim's audit
-// pair and does not change the bind, which still pins the claimant's workspace, builds its own handle and mints its own
-// capability token. A driver verb that rebinds a workspace would let slots carry containers later; the claim contract
-// below would not change.
+// token and no path, so nothing from the warm period can leak into a claimant. The daemon's bind claims no slot: its own
+// ledger reservation takes its capacity unit and it re-probes the platform, so consuming a slot would only shrink the pool.
+// A claim (kept for a driver verb that rebinds a workspace, which would let slots carry containers) consumes the slot
+// exactly once, by an atomic rename of its file.
 //
 // The cap. The pool owns no cap of its own: the daemon's AdmissionLedger counts the slot ids this module lists beside the
 // session records, so warm and bound sandboxes together can never exceed MAX_CONCURRENT_SESSIONS. The pool fills only while

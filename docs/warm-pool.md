@@ -2,21 +2,21 @@
 
 Realm 20, E7 (SPE-51404). The policy key `warmPool` (`docs/policy-reference.md`) lets the daemon keep up to `size`
 cap-counted readiness slots, so the daemon holds recent evidence that the platform probed ready for the pinned image.
-Binding still probes the platform on every `up`: a slot is evidence and admission bookkeeping, never a substitute for
-the probe. It is a readiness-evidence pool, not a pool of pre-started sandboxes.
+Binding still probes the platform on every `up`, and a bind does not consume a slot: a slot is evidence, never a
+substitute for the probe. It is a readiness-evidence pool, not a pool of pre-started sandboxes.
 
 ## What it does not give you
 
-- No start-latency benefit: a claimed `up` runs the same platform probe as a cold one (FF-K-5), so a stale slot can
-  never mask a platform refusal. No container exists before the bind.
+- No start-latency benefit: every `up` runs the same platform probe (FF-K-5), so a stale slot can never mask a
+  platform refusal. No container exists before the bind.
 - No cold-versus-warm timing: nothing measures a warm bind against a cold one, and the metrics are counters only.
 - No fair wait queue at the cap: a request that meets the cap evicts a slot, or is refused at once with the existing
   capacity refusal.
 - Each slot occupies one of the daemon's sandbox slots, so a pool trades session capacity for that evidence.
   Leave `size` at 0 unless that trade is wanted.
 - A slot's age is wall-clock time read from its file and is validated, not authenticated: a same-user process can write
-  a slot file (the record is not signed), and a claimed slot's evidence can be up to `maxAgeMs` plus the 30 s clock
-  skew old (see Slot age).
+  a slot file (the record is not signed), and a slot's evidence can be up to `maxAgeMs` plus the 30 s clock skew old
+  (see Slot age).
 
 ## What a warm slot is
 
@@ -40,16 +40,14 @@ current maximum in the schema, and a cap change is an owner decision.
 
 ## Claim
 
-`up` for a session that is not yet committed calls `claimFor`. It offers the freshest slot that is inside `maxAgeMs`
-and was probed for the current image, and consumes it with an atomic rename of its file. Two concurrent claims never get
-the same slot: the second rename finds no file and the claimant moves on to the next slot or binds cold. A claimed
-slot hands its cap slot to the claimant's normal bind. The claim is made only after the `up`'s platform probe passed
-(the probe runs on every bind, FF-K-5), so a refused bind never consumes a slot; its readiness evidence is kept only in
-the `warm.claim` audit pair and does not change the bind. A request that meets the cap claims nothing: the ledger's
-capacity eviction (below) frees the one slot its reservation needs before the probe. Everything else is the cold path:
-the claimant's workspace is bound and pinned as usual, its handle is built fresh, and its capability token is minted at
-attach, so nothing from the warm period can reach it. A bind that fails after its claim does not return the slot; the
-background fill replaces it.
+`up` claims no slot. Its reservation in the admission ledger takes its own capacity unit, and at the cap the ledger's
+capacity eviction (below) frees one slot first; the platform probe runs on every bind (FF-K-5), so a slot's readiness
+evidence would skip nothing, and consuming one would only shrink the pool. The bind is the cold path: the session's
+workspace is bound and pinned as usual, its handle is built fresh, and its capability token is minted at attach.
+
+The pool keeps its claim contract (`WarmPool.claim`) for a driver that gains a rebind verb, so that a slot could carry a
+container later. A claim offers the freshest slot that is inside `maxAgeMs` and was probed for the current image, and
+consumes it with an atomic rename of its file; two concurrent claims never get the same slot.
 
 ## Eviction at the cap
 
@@ -59,7 +57,7 @@ capacity refusal (`POLICY_DENIED`, `(N of M sandboxes active)`).
 
 ## Replenishment
 
-A background tick (every 15 s, plus one after every claim or eviction) fills the pool to `min(size, free capacity)`.
+A background tick (every 15 s, plus one after every eviction) fills the pool to `min(size, free capacity)`.
 A failed platform probe is retried up to three times in a row with a growing wait, each under a 10 s bound; then the
 run ends and the next tick tries again. Expired slots are rotated out first, and slots beyond `size` are removed
 (the freshest `size` are kept); the same size enforcement runs at the start of every claim. Between those runs the
@@ -76,7 +74,7 @@ skew is claimed at age 0, the freshness bound of a claimed slot is `maxAgeMs` pl
 
 ## A disabled pool
 
-With `size` 0 and no slot left on disk, the pool claims, evicts and fills nothing, and its claim, eviction and
+With `size` 0 and no slot left on disk, the pool evicts and fills nothing, and its eviction and
 replenishment tick never read `<stateDir>/warm`. The listing the admission ledger counts reads the directory whatever
 the `size`, so a slot file any process writes into the same state directory counts against the session cap, and an
 unreadable warm directory fails the admission closed rather than counting nothing. Startup adopt also reads the
@@ -96,11 +94,11 @@ rest are kept. A slot holds no container, so a restart cannot strand one.
 
 ## Observability
 
-- Request log: `warm.fill`, `warm.fill_failed`, `warm.claim`, `warm.evict` (with the reason), `warm.adopt`,
-  `warm.cleanup_failed`.
-- Metrics (`realm metrics`, key `warmPool`): `fills`, `fillFailures`, `claims`, `evictions`, `adopted`, `reaped`.
-- Audit: each claim and each capacity eviction writes an admission line then a result line (`warm.claim`,
-  `warm.evict`, one correlation id) into the claimant session's audit file. A claim or eviction that loses its slot to a
-  concurrent consumer ends its pair with `LOCK_CONFLICT`.
+- Request log: `warm.fill`, `warm.fill_failed`, `warm.evict` (with the reason), `warm.adopt`, `warm.cleanup_failed`.
+- Metrics (`realm metrics`, key `warmPool`): `fills`, `fillFailures`, `claims` (0 while `up` claims no slot),
+  `evictions`, `adopted`, `reaped`.
+- Audit: each capacity eviction writes an admission line then a result line (`warm.evict`, one correlation id) into
+  the requesting session's audit file. An eviction that loses its slot to a concurrent consumer ends its pair with
+  `LOCK_CONFLICT`.
 - Doctor: the `warm-pool` item (last) warns, never fails, when the pool is off with slot files remaining, empty, or
   carrying expired or unreadable slots.

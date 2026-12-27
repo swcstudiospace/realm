@@ -1,7 +1,7 @@
 // The daemon's wiring of the warm sandbox pool (Realm 20, E7). It binds the pool of src/session/warm-pool.ts to the daemon's
-// one admission ledger, its metrics, its request log and the audit files: every claim and every capacity eviction writes an
-// audit pair (`warm.claim` or `warm.evict`, an admission line then a result line sharing one correlation id) into the
-// claimant session's audit file, and every pool event becomes one log line and one metric. It reads no environment.
+// one admission ledger, its metrics, its request log and the audit files: every capacity eviction writes an audit pair
+// (`warm.evict`, an admission line then a result line sharing one correlation id) into the requesting session's audit file,
+// and every pool event becomes one log line and one metric. It reads no environment.
 
 import { appendAudit } from "../audit/log.js";
 import type { Policy, WarmPoolPolicy } from "../contract/validate.js";
@@ -9,7 +9,7 @@ import type { ErrorCode } from "../core/errors.js";
 import { newCorrelationId } from "../observe/ids.js";
 import type { Logger } from "../observe/logger.js";
 import type { Metrics } from "../observe/metrics.js";
-import { WarmPool, type WarmAuditHooks, type WarmClaim, type WarmPoolEvent, type WarmTimer } from "../session/warm-pool.js";
+import { WarmPool, type WarmAuditHooks, type WarmPoolEvent, type WarmTimer } from "../session/warm-pool.js";
 
 // The pool policy of a loaded policy: an absent key is off, so an older or hand-built policy never starts a pool.
 export function warmPoolPolicyOf(policy: Policy): WarmPoolPolicy {
@@ -37,16 +37,13 @@ interface DaemonWarmPool {
   readonly pool: WarmPool;
   // The slot ids the ledger counts beside the session records.
   readonly slotIds: () => string[];
-  // Claims one warm slot for a new bound session, writing the claim audit pair into the claimant's audit file, and starts a
-  // background replenishment. Undefined when no usable slot exists: the bind is cold.
-  readonly claimFor: (sessionId: string) => WarmClaim | undefined;
   // The ledger's eviction hook: frees one slot for a request that would otherwise be refused for capacity, writing the evict
   // audit pair into the requester's audit file. True when a slot was freed.
   readonly evictFor: (sessionId: string) => boolean;
 }
 
 // One audit pair per attempt: begin writes the admission line, end the result line, both under one correlation id.
-function auditHooks(stateDir: string, sessionId: string, tool: "warm.claim" | "warm.evict"): WarmAuditHooks {
+function auditHooks(stateDir: string, sessionId: string, tool: "warm.evict"): WarmAuditHooks {
   let correlationId = newCorrelationId();
   return {
     begin: () => {
@@ -91,7 +88,7 @@ function observerOf(metrics: Metrics, logger: Logger): (event: WarmPoolEvent) =>
 }
 
 export function createDaemonWarmPool(options: DaemonWarmPoolOptions): DaemonWarmPool {
-  // Replenishment is detached to the next turn, so the claimant's own reservation is counted before it looks for room.
+  // Replenishment is detached to the next turn, so the requester's own reservation is counted before it looks for room.
   const replenishSoon = (): void => {
     setImmediate(() => {
       pool.kick();
@@ -113,13 +110,6 @@ export function createDaemonWarmPool(options: DaemonWarmPoolOptions): DaemonWarm
   return {
     pool,
     slotIds: () => pool.slotIds(),
-    claimFor: (sessionId) => {
-      const claim = pool.claim(auditHooks(options.stateDir, sessionId, "warm.claim"));
-      if (claim !== undefined) {
-        replenishSoon();
-      }
-      return claim;
-    },
     evictFor: (sessionId) => {
       const evicted = pool.evictOne(auditHooks(options.stateDir, sessionId, "warm.evict")) !== undefined;
       if (evicted) {

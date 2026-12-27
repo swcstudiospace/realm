@@ -668,10 +668,8 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         throw makeRealmError("STARTUP_BUDGET_EXCEEDED");
       }
     }
-    // A new session claims one warm slot (E7) only after the probe below passed (FF-K-5), so a refused bind never consumes
-    // one; its readiness evidence is kept in the warm.claim audit pair. At the bound, the reservation's capacity eviction
-    // (warm.evict) already frees the slot this bind needs, so no second slot is claimed.
-    const claimsWarm = entry === null && !ledger.isCommitted(sessionId) && ledger.committedCount() < maxSessions;
+    // A bind claims no warm slot (E7): the reservation below takes its own capacity unit (at the bound, the ledger's
+    // warm.evict frees one first), and the probe runs on every bind (FF-K-5), so consuming a slot would only shrink the pool.
     const fresh = reserveAdmission(ledger, sessionId);
     // A reservation this request created is released when no container can exist for the id.
     const releaseFresh = (): void => {
@@ -686,9 +684,6 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       }
       if (isDownRequested()) {
         throw makeRealmError("REALM_STOPPING");
-      }
-      if (claimsWarm) {
-        warm.claimFor(sessionId);
       }
     } catch (error: unknown) {
       releaseFresh();
