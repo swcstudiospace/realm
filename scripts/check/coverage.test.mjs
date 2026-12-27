@@ -301,7 +301,7 @@ test("raiseFloors rounds the measured value down before the tolerance", () => {
 });
 
 // A suite stand-in that returns `code` and, when lcovText is given, leaves that report under <root>/coverage like Node does.
-function stubSuite(root, code, lcovText) {
+function stubSuite(_root, code, lcovText) {
   const calls = [];
   const runSuite = (suiteRoot) => {
     calls.push(suiteRoot);
@@ -604,7 +604,7 @@ test("runCheck returns 2 for usage, floors file and lcov errors", async () => {
       [["--floors", floors, "--lcov", join(dir, "missing.info")], /cannot read lcov file/],
       [["--floors", floors, "--lcov", brokenLcov], /no end_of_record/],
     ];
-    for (const [argv, pattern] of cases) {
+    for (const [argv, pattern] of /** @type {Array<[string[], RegExp]>} */ (cases)) {
       const result = await runCheck(argv, overrides);
       assert.equal(result.code, 2, argv.join(" "));
       assert.match(result.output, pattern, argv.join(" "));

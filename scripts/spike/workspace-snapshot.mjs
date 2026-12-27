@@ -171,15 +171,13 @@ function assertStageAllowed(rootPath, stagePath) {
   const inside = rel === '' || (rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel));
   if (inside) {
     const err = new Error(`staging directory is inside the workspace root: ${stagePath}`);
-    err.code = 'STAGE_INSIDE_ROOT';
-    throw err;
+    throw Object.assign(err, { code: 'STAGE_INSIDE_ROOT' });
   }
   const rootDev = statSync(rootPath).dev;
   const parentDev = statSync(dirname(stagePath)).dev;
   if (rootDev !== parentDev) {
     const err = new Error(`staging directory device ${parentDev} differs from workspace root device ${rootDev}`);
-    err.code = 'EXDEV';
-    throw err;
+    throw Object.assign(err, { code: 'EXDEV' });
   }
 }
 

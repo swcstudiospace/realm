@@ -496,8 +496,10 @@ export function analyze(files) {
 
 // Counts the entries per directory and class. Returns { byDirectory: { <dir>: { <class>: n, total: n } }, totals }.
 export function countEntries(entries) {
+  /** @returns {Record<string, number>} */
   const blankCounts = () => ({ ...Object.fromEntries(CLASSES.map((name) => [name, 0])), total: 0 });
   const byDirectory = {};
+  /** @type {Record<string, number>} */
   const totals = { ...blankCounts(), testOnlyValues: 0, testOnlyTypes: 0 };
   for (const entry of entries) {
     byDirectory[entry.dir] ??= blankCounts();

@@ -56,7 +56,9 @@ concurrency:
 jobs:
   muse-review:
     name: Ultrathink Muse Review
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    # Dependabot runs receive no secrets, so this job cannot authenticate for them. It is skipped, which leaves such a
+    # pull request to manual review and merge (or a maintainer's workflow_dispatch with its number).
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login != 'dependabot[bot]')
     runs-on: ubuntu-24.04
     timeout-minutes: 360
     # The driver's write grants, job-scoped: push fix-loop commits, post the
@@ -212,7 +214,7 @@ jobs:
       # as fixer changes, so both are excluded from this clone's git status.
       - name: Exclude reviewer artifacts from the target tree
         run: |
-          printf '.muse-reviewer/\nmuse-review.json\nmanifest.json\nmuse-download\nmuse-sha.txt\n' >> .git/info/exclude
+          printf '.muse-reviewer/\n.ci-tools/\nmuse-review.json\nmanifest.json\nmuse-download\nmuse-sha.txt\n' >> .git/info/exclude
 
       - name: Install reviewer dependencies
         working-directory: .muse-reviewer
@@ -224,13 +226,24 @@ jobs:
       # actions/install-qwen-cli, actions/install-omp-cli and actions/qwen-auth
       # for org workflows that check out ./.org-ci. Nothing these steps write
       # lands in the workspace, so the exclude list above needs no additions.
+      # The lockfile comes from the commit that supplied this workflow file. On pull_request that is the merge commit, so a
+      # same-repository pull request can change the lockfile, as it can change this file.
+      - name: Checkout locked CI tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          path: .ci-tools
+          sparse-checkout: .github/tools
+          persist-credentials: false
+
       - name: Install Qwen CLI
-        env:
-          QWEN_VERSION: "0.28.6"
         run: |
           set -euo pipefail
-          npm install -g "@qwen-code/qwen-code@${QWEN_VERSION}"
-          qwen --version
+          cp -R .ci-tools/.github/tools/qwen-cli "$RUNNER_TEMP/qwen-cli"
+          cd "$RUNNER_TEMP/qwen-cli"
+          npm ci --ignore-scripts
+          echo "$PWD/node_modules/.bin" >> "$GITHUB_PATH"
+          node_modules/.bin/qwen --version
 
       # Pinned binary install: the installer verifies the sha256 against
       # the release signed manifest for v19.4.11 before installing.

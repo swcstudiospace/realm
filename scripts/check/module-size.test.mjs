@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkModuleSizes } from "./module-size.mjs";
+import { checkCeilingIncreases, checkModuleSizes } from "./module-size.mjs";
 
 const LIMIT = 1000;
 
@@ -39,6 +39,20 @@ test("an allowlisted file at or under the limit fails with reason stale-allowlis
   assert.deepEqual(check([{ file: "src/split.ts", count: 400 }], { "src/split.ts": 400 }), [
     { file: "src/split.ts", count: 400, reason: "stale-allowlist" },
   ]);
+});
+
+test("a raised or new ceiling fails without a current waiver, and lowering one passes", () => {
+  const base = { "src/legacy.ts": 1200, "src/shrunk.ts": 1500 };
+  const allowlist = { "src/legacy.ts": 1300, "src/shrunk.ts": 1400, "src/new.ts": 1100 };
+  const check = (waivers) =>
+    checkCeilingIncreases({ base, allowlist, waivers, today: "2026-06-15", limit: LIMIT }).map(({ file }) => file);
+  const waiver = { ceiling: 1300, reason: "split tracked", expires: "2026-06-15" };
+
+  assert.deepEqual(check({}), ["src/legacy.ts", "src/new.ts"]);
+  assert.deepEqual(check({ "src/legacy.ts": waiver }), ["src/new.ts"]);
+  for (const invalid of [{ expires: "2026-06-14" }, { expires: "soon" }, { reason: " " }, { ceiling: 1299 }]) {
+    assert.deepEqual(check({ "src/legacy.ts": { ...waiver, ...invalid } }), ["src/legacy.ts", "src/new.ts"], JSON.stringify(invalid));
+  }
 });
 
 test("empty input passes", () => {

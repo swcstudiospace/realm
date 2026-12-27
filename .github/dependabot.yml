@@ -26,6 +26,8 @@ updates:
     groups:
       dev-tooling:
         dependency-type: development
+        # A major bump gets its own pull request, so it cannot hold the other updates back.
+        update-types: ["minor", "patch"]
   - package-ecosystem: npm
     directory: "/site"
     schedule:

@@ -136,6 +136,7 @@ function titleFindings(title) {
 
 // Pure. `commits` come from classifyCommit; `landing` is merge, squash or unknown; a `rangeError` means the range
 // could not be read, which is unproven and stops the evaluation (the signals of the body are still listed).
+/** @param {{ commits: any[], title?: string | null, body?: string | null, landing?: string, rangeError?: string }} input */
 export function evaluate({ commits, title, body, landing = "unknown", rangeError }) {
   const text = body ?? "";
   const signals = signalsOf(rangeError === undefined ? commits : [], text);

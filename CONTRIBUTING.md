@@ -19,7 +19,7 @@ A change must pass every gate below before it is reviewed.
 
 | Command | What it checks |
 | --- | --- |
-| `npm run typecheck` | TypeScript types, with no emit |
+| `npm run typecheck` | TypeScript types, with no emit, then the `checkJs` project over `scripts/` (`tsconfig.scripts.json`) |
 | `npm run lint` | ESLint over the repository |
 | `npm test` | Unit tests (`node:test`) |
 | `npm run test:integration` | Integration tests; Podman-gated tests skip with a stated reason when the host lacks Podman 5.x |
@@ -27,7 +27,7 @@ A change must pass every gate below before it is reviewed.
 | `npm run test:scripts` | Tests for the scripts under `scripts/` |
 | `npm run check:docs` | Documentation checks |
 | `npm run build` | Compile to `dist/` |
-| `npm run check:gates` | Gate closure (TOOL-02): the exec gate modules' import closure reaches no forbidden module and no `child_process` (`scripts/check/gate-closure.mjs`); module-size ratchet: a src file over 1000 lines fails unless its entry in `scripts/check/module-size-allowlist.json` sets a ceiling at or above its line count (`scripts/check/module-size.mjs`); export-usage gate: fails on a src export that only its own file or only test files use, unless `scripts/check/export-usage-allowlist.json` names it (`scripts/check/export-usage-gate.mjs`) |
+| `npm run check:gates` | Gate closure (TOOL-02): the exec gate modules' import closure reaches no forbidden module and no `child_process` (`scripts/check/gate-closure.mjs`); module-size ratchet: a src file over 1000 lines fails unless its entry in `scripts/check/module-size-allowlist.json` sets a ceiling at or above its line count (`scripts/check/module-size.mjs`), and CI refuses a raised ceiling without a dated waiver in `module-size-waivers.json`; export-usage gate: fails on a src export that only its own file or only test files use, unless `scripts/check/export-usage-allowlist.json` names it (`scripts/check/export-usage-gate.mjs`) |
 | `npm run check:breaking` | Breaking-change marker guard (`scripts/check/breaking-change-guard.mjs`): reads the commits of `origin/main` to `HEAD` and the pull request fields given as flags or JSON, and reports a breaking change whose commit subjects or squash title lack the `!` marker; it reports and exits 0 by default and fails only with `--enforce`; the `Breaking change guard` workflow runs it with `--enforce` on every pull request, and it is not part of `check:gates` |
 | `npm run check:pack` | Pack smoke test: packs the package, installs the tarball into a throwaway consumer and loads the schemas and adapter manifests; run `npm run build` first |
 | `npm audit --omit=dev --audit-level=high` | Dependency audit of production dependencies; CI runs it as the `audit` job and release waits for it. Needs the npm registry |
