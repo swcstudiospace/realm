@@ -62,7 +62,10 @@ which is where a second driver's damage would land. A crew is not fenced either:
 no one session's lease can fence it. Its handoff is checked against the holder's own lease instead: `realm crew handoff
 --token` must present the holder's current fencing token, a stale, fenced, expired, foreign or never-issued one is
 refused `LEASE_STALE_TOKEN` before anything is copied, and the commit fences the previous holder's lease
-(`docs/crews.md`, "The handoff"; `src/session/crew.ts`). Reads, listings, knowledge lookups,
+(`docs/crews.md`, "The handoff"; `src/session/crew.ts`; a presented token is judged by `decideFence` in
+`src/core/lease-contract.ts`, which answers `LEASE_STALE_TOKEN`, not `SESSION_FENCED`, for a fenced lease, and
+`test/session/crew.test.ts` covers each refusal; neither `up` nor `crew` is a guarded method of
+`src/daemon/control-fence.ts`). Reads, listings, knowledge lookups,
 status and retry are not fenced. A tool frame
 carries the token as the optional `fence` member (`DaemonClient.call(tool, { fence })`); it is a positive integer. A
 `rollback-execute` frame carries it the same way (`DaemonClient.rollbackExecute(toSeq, digest, { fence })`, or
