@@ -26,6 +26,13 @@ const MAX_IN_FLIGHT = 8;
 const REPORT_TIMEOUT_MS = 5_000;
 const CLOSED_TIMEOUT_MS = 1_000;
 
+// The fields of one presence marker, as writePresence takes them.
+type PresenceMarker = Parameters<typeof writePresence>[2];
+
+// The marker is one file per process. A host that runs several registrations in one process (Omp ends a subagent session while
+// its parent lives) keeps each live registration's last settled record here, per state directory and host.
+const sharedRecords = new Map<string, Map<symbol, PresenceMarker>>();
+
 interface BootObserverOptions {
   readonly hostId: BootReportHost;
   readonly transport: HostBootTransport;
@@ -42,6 +49,9 @@ interface BootObserverOptions {
   // The session id of the workspace the last attach selected; null until one resolves. No marker is written while null.
   readonly sessionId: () => string | null;
   readonly isAlive?: (pid: number) => boolean;
+  // This process runs more than one registration (the Omp extension): the marker shows the oldest attached one and is removed
+  // only when none is left.
+  readonly sharedMarker?: boolean;
   // Optional listener for each validated report, called with the parsed report itself after it parses and before it is
   // sent. A throwing listener changes nothing, like every other side effect here.
   readonly onReport?: (report: HostBootReport) => void;
@@ -70,6 +80,25 @@ export function createBootObserver(options: BootObserverOptions): BootObserver {
   const inFlight = new Set<Promise<void>>();
   let dropped = 0;
   let nextId = 1;
+  const registration = Symbol();
+
+  // The record the marker file should show after this registration settles on `record` (null: it ended).
+  const sharedRecordOf = (record: PresenceMarker | null): PresenceMarker | null => {
+    const key = `${options.stateDir}\n${hostId}`;
+    const records = sharedRecords.get(key) ?? new Map<symbol, PresenceMarker>();
+    sharedRecords.set(key, records);
+    if (record === null) {
+      records.delete(registration);
+    } else {
+      records.set(registration, record);
+    }
+    const live = [...records.values()];
+    const shown = live.find((candidate) => candidate.attach === "attached") ?? live.at(-1) ?? null;
+    if (shown === null) {
+      sharedRecords.delete(key);
+    }
+    return shown;
+  };
 
   // A presence failure is one catalogue code on one diagnostics line and nothing else.
   const presenceFailure = (error: unknown): void => {
@@ -115,25 +144,24 @@ export function createBootObserver(options: BootObserverOptions): BootObserver {
     if (sessionId === null) {
       return;
     }
-    const deps = options.isAlive === undefined ? {} : { isAlive: options.isAlive };
+    const attached = event.phase === "attached" || event.phase === "reattached";
+    const record: PresenceMarker | null =
+      event.phase === "closed"
+        ? null
+        : {
+            pid: options.pid,
+            startedAt: options.startedAt,
+            sessionId,
+            attach: attached ? "attached" : "failed",
+            code: attached ? null : (event.code ?? null),
+          };
     try {
-      if (event.phase === "closed") {
+      const shown = options.sharedMarker === true ? sharedRecordOf(record) : record;
+      if (shown === null) {
         removePresence(options.stateDir, hostId, options.pid);
-        return;
+      } else {
+        writePresence(options.stateDir, hostId, shown, options.isAlive === undefined ? {} : { isAlive: options.isAlive });
       }
-      const attached = event.phase === "attached" || event.phase === "reattached";
-      writePresence(
-        options.stateDir,
-        hostId,
-        {
-          pid: options.pid,
-          startedAt: options.startedAt,
-          sessionId,
-          attach: attached ? "attached" : "failed",
-          code: attached ? null : (event.code ?? null),
-        },
-        deps,
-      );
     } catch (error: unknown) {
       presenceFailure(error);
     }

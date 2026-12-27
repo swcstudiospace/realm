@@ -22,7 +22,7 @@
 
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import type { DaemonClient, DaemonStatus } from "../daemon/client.js";
-import { isUnknownOutcome } from "../host/unknown-outcome.js";
+import { isCallLinkLost, isUnknownOutcome } from "../host/unknown-outcome.js";
 import type { PolicyMode } from "../contract/validate.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import {
@@ -902,7 +902,7 @@ export function createRealmPlugin(pi: OmpExtensionApi, options: RealmPluginOptio
       // A lost link is reported to the re-attach wait while re-attach is on. A delivered-then-lost mutating call
       // (host/unknown-outcome.ts) may have taken effect: it is reported as unknown and is never dispatched
       // again. A daemon refusal and a request that never reached the socket keep their code. A read keeps the code it failed with.
-      if (session.onLinkLost !== null && isLinkLostCode(codeOfError(error))) {
+      if (session.onLinkLost !== null && isCallLinkLost(codeOfError(error), error)) {
         reportLinkLoss(session, codeOfError(error), () => live === session && session.client === client);
       }
       if (isUnknownOutcome(call, error)) {

@@ -15,7 +15,7 @@
 // Lease (E5, FF-L-5): an entry that passes `lease` gets the client wrapped by src/host/host-lease.ts after a successful up. The
 // wrapper reads the daemon's leases policy and, only when it sets `hostAcquire`, takes the session's lease, heartbeats it, presents
 // its fencing token on mutating calls and releases it when the client ends; with the key absent it changes nothing. A refused up
-// is never wrapped: there is no running session to lease.
+// is never wrapped: there is no running session to lease. A `shared` lease option is keyed here by state directory and session id.
 //
 // Selection is resolved on every call and never cached, so a root swapped for a symlink between two attempts is canonicalized
 // again. Errors of selectionOf, ensureDaemon and connect propagate unchanged.
@@ -119,6 +119,9 @@ export function createDaemonAttach(options: DaemonAttachOptions): (workspaceRoot
       return retainOrClose(client, selection, error, options.refusalRetention);
     }
     options.onUp?.(status);
-    return { client: options.lease === undefined ? client : await leasedClient(client, options.lease), refusal: null };
+    return {
+      client: options.lease === undefined ? client : await leasedClient(client, options.lease, `${options.stateDir}\n${selection.sessionId}`),
+      refusal: null,
+    };
   };
 }

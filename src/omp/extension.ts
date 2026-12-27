@@ -30,7 +30,7 @@ import { controlSocketPath } from "../session/paths.js";
 import { ERROR_CODES, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import { packageVersion } from "../core/package-version.js";
 import { createDaemonAttach } from "../host/attach.js";
-import { leaseHolderOf } from "../host/host-lease.js";
+import { leaseHolderOf, type SharedLeases } from "../host/host-lease.js";
 import { defaultHostIdentityPath, loadOrCreateHostIdentityFile } from "../capability/host-identity.js";
 import { resolveBoot } from "../host/boot.js";
 import { createBootObserver } from "../host/boot-observer.js";
@@ -52,6 +52,10 @@ import {
 // Omp runs this factory again for each subagent in the same process, so the operator's sandbox switch is held here, one per
 // state directory, and every registration reads it.
 const sandboxSwitches = new Map<string, SandboxSwitch>();
+
+// The daemon gives a session one lease, so every registration of the process that attaches to a session shares it: a subagent
+// writes under the parent's token instead of being refused LEASE_HELD.
+const sharedLeases: SharedLeases = new Map();
 
 // The lease heartbeat's timers (FF-L-5): real ones, unref'd so a pending heartbeat never holds the host process open.
 const leaseTimers: HostTimers = {
@@ -205,7 +209,7 @@ export default function realmExtension(pi: OmpExtensionApi, installed?: unknown)
     // A refused up keeps the client only when its status answers and names this root and session (src/host/attach.ts).
     refusalRetention: "verified",
     // The session lease of this host (FF-L-5): taken only when the daemon's leases policy sets hostAcquire.
-    lease: { holder: () => leaseHolderOf("omp", Math.random), timers: leaseTimers, diagnostics: process.stderr },
+    lease: { holder: () => leaseHolderOf("omp", Math.random), timers: leaseTimers, diagnostics: process.stderr, shared: sharedLeases },
     onSelection: (sessionId) => {
       attachedSessionId = sessionId;
     },
@@ -227,6 +231,7 @@ export default function realmExtension(pi: OmpExtensionApi, installed?: unknown)
     pid: process.pid,
     startedAt,
     sessionId: () => attachedSessionId,
+    sharedMarker: true,
   });
 
   // A presence failure is reported as its catalogue code on one stderr line and nothing else; it never reaches the plugin.
