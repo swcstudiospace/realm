@@ -4,6 +4,28 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.67] - 2026-12-27
+
+### Changed
+- ship: address muse review findings (round 1) (86b485d2)
+- ship: address muse review findings (round 1) (0bc7e3f4)
+- ship: address muse review findings (round 1) (6fc38fd0)
+- ship: address muse review findings (round 1) (16e6402a)
+- Add Bazel build and test targets (additive, Bzlmod, Bazel 9.4.0) (#463) (89ba8522)
+
+### Fixed
+- fix(startup): adoption of stopped containers, non-destructive reap, bounded sweep, multi-stack grouping (W2 F1/F2/F4) (#484) (b04089a9)
+- fix(mcp,acp)!: text read results, safe lost-reply reporting and client workspace roots (#482) (21168a1e)
+- fix(state): recover interrupted restores and harden persisted session state (#476) (0b0dbae3)
+
+### Documentation
+- docs(leases): state the fence boundary for up, down and crew (FF-L-4) (8db383a9)
+
+### Maintenance
+- test: make three suites hold under CI, Bazel and a umask of 002 (0511d50b)
+- build(deps-dev): bump the dev-tooling group across 1 directory with 2 updates (#474) (b94720da)
+- ci: run Ubuntu jobs on the self-hosted pool (#464) (2fa7fe91)
+
 ## [0.18.66] - 2026-12-25
 
 ### Fixed
