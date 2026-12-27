@@ -2,11 +2,11 @@
 // that binding a session claims a slot that is already proven instead of starting from nothing.
 //
 // What this pool is, and is not. It is a readiness-evidence pool, not a pool of pre-started sandboxes: it gives a claimant no
-// start-latency benefit (a claim records that the platform probed ready at fill time, and the bind re-probes the platform on
-// every up since FF-K-5, so stale slot evidence can never mask a typed platform refusal), it has no wait queue at the cap (a request at the cap evicts a slot
-// or is refused at once), and no cold-versus-warm timing is measured. The age of a slot is wall-clock time persisted in its
-// file, so it is validated rather than trusted: a slot dated in the future beyond a small skew, or ready before it was
-// created, is never offered, and the size policy is enforced on every replenishment and claim, not only at start.
+// start-latency benefit (the bind re-probes the platform on every up since FF-K-5, so stale slot evidence can never mask a
+// typed platform refusal), it has no wait queue at the cap (a request at the cap evicts a slot or is refused at once), and
+// no cold-versus-warm timing is measured. The age of a slot is wall-clock time persisted in its file, so it is validated
+// rather than trusted: a slot dated in the future beyond a small skew, or ready before it was created, is never offered,
+// and the size policy is enforced on every replenishment and claim, not only at start.
 //
 // What a warm slot is, and what it is not. The compute driver mounts a sandbox's workspace at create: the sandbox name
 // realm-<sessionId>, its scratch volume, its workspace registry entry and its seccomp and secret material are all keyed by
@@ -15,9 +15,11 @@
 // cold bind that does not depend on the workspace: a durable, cap-counted record (`<stateDir>/warm/w<12 hex>.json`) that the
 // container platform probed ready at fill time for the configured digest-pinned image. It holds no workspace, no pin, no
 // token and no path, so nothing from the warm period can leak into a claimant. A claim consumes the slot exactly once (an
-// atomic rename of its file) and hands its cap slot and its readiness evidence to the claimant's normal bind, which still
-// pins the claimant's workspace, builds its own handle and mints its own capability token. A driver verb that rebinds a
-// workspace would let slots carry containers later; the claim contract below would not change.
+// atomic rename of its file) and hands its cap slot to the claimant's normal bind; the slot is consumed before the bind's
+// platform probe runs and is not returned when that probe fails. Its readiness evidence is kept only in the claim's audit
+// pair and does not change the bind, which still pins the claimant's workspace, builds its own handle and mints its own
+// capability token. A driver verb that rebinds a workspace would let slots carry containers later; the claim contract
+// below would not change.
 //
 // The cap. The pool owns no cap of its own: the daemon's AdmissionLedger counts the slot ids this module lists beside the
 // session records, so warm and bound sandboxes together can never exceed MAX_CONCURRENT_SESSIONS. The pool fills only while

@@ -668,9 +668,9 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         throw makeRealmError("STARTUP_BUDGET_EXCEEDED");
       }
     }
-    // A new session claims one warm slot first (E7): its cap slot passes to this bind. The claim no longer replaces the
-    // platform probe (FF-K-5): the probe below runs on every bind, so slot evidence up to maxAgeMs old can never mask a
-    // typed platform refusal the cold path would have raised. The slot is readiness evidence and admission bookkeeping.
+    // A new session claims one warm slot first (E7): its cap slot passes to this bind. The claim is admission bookkeeping
+    // only: it consumes the slot before the probe below runs, a failed probe does not return it, and its evidence is kept
+    // only in the warm.claim audit pair. The probe runs on every bind (FF-K-5), so stale evidence never masks a refusal.
     if (entry === null && !ledger.isCommitted(sessionId)) {
       warm.claimFor(sessionId);
     }

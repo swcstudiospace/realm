@@ -43,10 +43,12 @@ current maximum in the schema, and a cap change is an owner decision.
 `up` for a session that is not yet committed calls `claimFor`. It offers the freshest slot that is inside `maxAgeMs`
 and was probed for the current image, and consumes it with an atomic rename of its file. Two concurrent claims never get
 the same slot: the second rename finds no file and the claimant moves on to the next slot or binds cold. A claimed
-slot hands its cap slot to the claimant's normal bind (the ledger reservation that follows) and its readiness evidence
-is recorded on the bind; the `up`'s platform probe runs regardless (FF-K-5). Everything else is the cold path: the claimant's workspace is bound and pinned
-as usual, its handle is built fresh, and its capability token is minted at attach, so nothing from the warm period can
-reach it. A failed bind does not return the slot; the background fill replaces it.
+slot hands its cap slot to the claimant's normal bind (the ledger reservation that follows). The claim is admission
+bookkeeping only: the slot is consumed before the `up`'s platform probe runs, which runs regardless (FF-K-5), a failed
+probe does not return it, and its readiness evidence is kept only in the `warm.claim` audit pair and does not change the
+bind. Everything else is the cold path: the claimant's workspace is bound and pinned as usual, its handle is built
+fresh, and its capability token is minted at attach, so nothing from the warm period can reach it. A failed bind does
+not return the slot; the background fill replaces it.
 
 ## Eviction at the cap
 
