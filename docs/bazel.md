@@ -96,7 +96,7 @@ real checkout this suite expects, without changing any test:
 | `//:bazel_smoke`, `//:node_smoke` | Baseline smoke tests (shell; Node version floor). |
 | `//:eslint_config` | Type-check of `eslint.config.js`; `//:eslint_config_typecheck_test` runs it under `bazel test`. |
 | `//:ts` | The whole-tree `tsc` compile (library target; the test targets consume it). |
-| `//:test_<area>` (40 targets) | One `node --test` target per `test/<area>` directory, over the compiled output. All green at introduction. |
+| `//:test_<area>` (41 targets) | One `node --test` target per `test/<area>` directory, over the compiled output. All green at introduction. |
 | `//:test_scripts` | The `scripts/**/*.test.mjs` suite. Baseline 639 pass / 0 fail; green at introduction. |
 
 ## Declared manual at introduction
@@ -139,6 +139,6 @@ to full commit SHAs. The existing `ci.yml` is unchanged.
 
 ## Status
 
-Introduced in one change: the whole-tree compile, the native launcher, 40 per-area test targets, the
+Introduced in one change: the whole-tree compile, the native launcher, 41 per-area test targets, the
 scripts suite target, the two smoke targets and the `eslint.config.js` type-check — 44 test targets in
 `//...`, with `//:test_integration` the single declared-manual exclusion above.

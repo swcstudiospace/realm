@@ -186,6 +186,7 @@ _AREAS = [
     "budgets",
     "capability",
     "cli",
+    "continuum",
     "contract",
     "core",
     "correlation",
@@ -294,6 +295,8 @@ js_test(
         # fixture compiles against @types/node from the same tree.
         ":node_modules/typescript",
         ":node_modules/@types/node",
+        # scripts/continuum/send.mjs imports the compiled dist/src tree.
+        ":ts",
     ],
     entry_point = "bazel/run_scripts_tests.mjs",
     size = "large",

@@ -190,7 +190,7 @@ function isWorkspaceRoot(value: unknown): value is string {
 // src/observe/ids.ts without importing it, so this module keeps its
 // five-import allowlist (P6-D10).
 const CORRELATION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
-// The graph id shape (R1): the same safe file-name set as src/session/graph-events.ts.
+// The graph id shape (R1): the same safe file-name set as src/continuum/ledger.ts.
 const GRAPH_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
 // The arguments of a phase-boundary snapshot (E2): the phase marker the loop declares, an optional label that tells
