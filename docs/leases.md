@@ -59,7 +59,7 @@ not fenced: `down` is the documented way out of a stuck session and ends the lea
 stands on, not a mutation it governs: a held or fenced session must still start, so its state can be inspected and the
 recovery paths (expiry, reap, break-glass, a crew handoff) can run; the fence governs what a started session may change,
 which is where a second driver's damage would land. A crew is not fenced either: it spans sessions by construction, so
-no one session's lease can fence it, and its handoff carries its own token. Reads, listings, knowledge lookups,
+no one session's lease can fence it, and its handoff carries its own token (`docs/crews.md`, "The handoff"). Reads, listings, knowledge lookups,
 status and retry are not fenced. A tool frame
 carries the token as the optional `fence` member (`DaemonClient.call(tool, { fence })`); it is a positive integer. A
 `rollback-execute` frame carries it the same way (`DaemonClient.rollbackExecute(toSeq, digest, { fence })`, or
