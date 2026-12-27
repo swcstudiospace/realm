@@ -1,1 +1,12 @@
-{}
+{
+  "src/daemon/daemon.ts": {
+    "ceiling": 1479,
+    "reason": "PR #465 adds the directory-grant control methods and their service wiring to the daemon; splitting daemon.ts is a separate structural change.",
+    "expires": "2027-01-31"
+  },
+  "src/daemon/channel.ts": {
+    "ceiling": 1143,
+    "reason": "PR #465 adds the two directory-grant control methods and their frame checks to the control protocol.",
+    "expires": "2027-01-31"
+  }
+}
