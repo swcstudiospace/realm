@@ -128,7 +128,8 @@ the confinement rules:
 - If an active grant's directory was deleted or replaced by another one, the launch is refused; revoke that grant.
 - A grant store that cannot be read grants nothing, and the admission line records `grantsUnreadable: true`.
   Otherwise the line lists the applied `grants` and the `grantsDeduped` ids.
-- `realm grant-dir add` is refused while the policy sets `allowUnrestrictedUnixSockets` to `true`.
+- `realm grant-dir add` is refused while the policy sets `allowUnrestrictedUnixSockets` to `true`. `revoke` then
+  needs a proof file the CLI writes in the state directory, which a confined session cannot.
 - The broker does not forward the `directory-grants` control methods. The owner key in
   `<state dir>/grants/owner.key` is readable by the confined agent, as by every process of the same user: what keeps
   the session from granting itself directories is the broker and the CONNECT restriction, not the key.

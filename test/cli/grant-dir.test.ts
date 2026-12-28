@@ -88,6 +88,21 @@ void test("add carries an explicit scope and exactly one lifetime", async (t) =>
   assert.equal(s.sent.length, 2);
 });
 
+void test("--standing is a flag only where a flag stands, so a reason of that text is kept", async (t) => {
+  const s = scratch(t);
+  await runGrantDirCommand(["add", "--reason", "--standing", "--path", s.other], s.deps);
+  await runGrantDirCommand(["add", "--standing", "--reason", "--standing", "--path", s.other], s.deps);
+  assert.deepEqual(
+    s.sent.map((entry) => entry.request.params as Record<string, unknown>).map((params) => [params["reason"], params["path"], params["standing"]]),
+    [
+      ["--standing", s.other, undefined],
+      ["--standing", s.other, true],
+    ],
+  );
+  const twice = await runGrantDirCommand(["add", "--standing", "--path", s.other, "--reason", "r", "--standing"], s.deps);
+  assert.equal(twice.exitCode, 2);
+});
+
 void test("list and status ride the read method; revoke rides the admin method and prints the consequence", async (t) => {
   const s = scratch(t);
   await runGrantDirCommand(["list"], s.deps);

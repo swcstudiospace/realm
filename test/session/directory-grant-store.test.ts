@@ -4,12 +4,12 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DirectoryGrant } from "../../src/contract/validate.js";
 import { RealmError } from "../../src/core/errors.js";
-import { DirectoryGrantStore } from "../../src/session/directory-grant-store.js";
+import { DirectoryGrantStore, neverGrantablePaths, pinnedEffectiveGrants, withRealPaths } from "../../src/session/directory-grant-store.js";
 import { grantsDirOf, grantsFileOf } from "../../src/session/paths.js";
 
 const SESSION = "p0123456789ab";
@@ -94,4 +94,23 @@ void test("a revoked record round-trips with its revocation facts", (t) => {
   const revoked = record({ state: "revoked", revokedAt: 1_700_000_100_000, revokedByUid: 1000 });
   store.save(SESSION, [revoked]);
   assert.deepEqual(store.load(SESSION), [revoked]);
+});
+
+void test("a protected path behind a symlink is protected by its real path, absent members included", (t) => {
+  const base = realpathSync(scratch(t).stateDir);
+  const real = join(base, "real");
+  mkdirSync(join(real, "state", "sub"), { recursive: true });
+  symlinkSync(real, join(base, "alias"));
+  symlinkSync("real/later", join(base, "dangling"));
+  symlinkSync("loop", join(base, "loop"));
+  const paths = neverGrantablePaths(join(base, "alias", "state"), [join(base, "dangling", "x")], join(base, "alias", "home"));
+  for (const expected of ["state", "state/hosts/muse-ssh-active", "later/x", "home/.config/muse", "home/.local/bin"]) {
+    assert.ok(paths.includes(join(real, expected)), expected);
+  }
+  assert.deepEqual(withRealPaths([join(base, "loop", "x")]), [join(base, "loop", "x")], "a link loop ends");
+  const inside = join(real, "state", "sub");
+  const { dev, ino } = statSync(inside);
+  const lifetime = { kind: "standing" } as const;
+  assert.deepEqual(pinnedEffectiveGrants([record({ path: inside, dev, ino, lifetime })], "/work/ws", 0, paths).grants, []);
+  assert.equal(pinnedEffectiveGrants([record({ path: inside, dev, ino, lifetime })], "/work/ws", 0).grants.length, 1);
 });

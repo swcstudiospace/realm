@@ -565,6 +565,21 @@ void test("a lock left by a writer that is gone does not block the next append",
   });
 });
 
+void test("a lock that cannot be read at first is retried until it is released", (t) => {
+  withStateDir((stateDir) => {
+    const lock = `${auditFile(stateDir)}.lock`;
+    mkdirSync(lock, { recursive: true });
+    const wait = Atomics.wait.bind(Atomics);
+    // The path is vacated while the writer waits between two attempts.
+    t.mock.method(Atomics, "wait", (cells: Int32Array, index: number, value: number, timeout?: number) => {
+      rmSync(lock, { recursive: true, force: true });
+      return wait(cells, index, value, timeout);
+    });
+    appendAudit(stateDir, { sessionId: SESSION, tool: "status", outcome: "ok" });
+    assert.equal(readLines(stateDir).length, 1);
+  });
+});
+
 void test("an old lock is kept while its owner lives and taken over once the pid names another process", () => {
   withStateDir((stateDir) => {
     mkdirSync(join(stateDir, "audit"), { recursive: true });

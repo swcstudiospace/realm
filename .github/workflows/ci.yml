@@ -41,7 +41,8 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # The base commit (HEAD^1) is what the module-size ceilings are compared with.
+          # HEAD^1 is what the module-size ceilings are compared with. On a pull request the checkout is GitHub's merge
+          # commit, whose first parent is the tip of the base branch, however many commits the pull request has.
           fetch-depth: 2
 
       - name: Set up Node.js ${{ matrix.node-version }}

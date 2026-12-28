@@ -18,7 +18,8 @@
 // `realm grant-dir` sends, after its terminal check. The key is not secret from a same-user
 // process, a confined muse-ssh session included (its write-deny rules grant read-only "/").
 // Such a session can dial the daemon socket only when the policy sets
-// allowUnrestrictedUnixSockets, and then the service refuses every add. An unconfined process
+// allowUnrestrictedUnixSockets, and then the service refuses every add, and a revoke
+// that does not name a proof file made in the state directory. An unconfined process
 // of the same user is the residual limit.
 
 import { isDirectoryGrantId } from "../core/directory-grants.js";
@@ -143,10 +144,10 @@ export function runDirectoryGrantsAdmin(
         return { id, result };
       }
       case "revoke":
-        if (!exactKeys(params, ["selection", "op", "ownerKey", "grantId"])) {
+        if (!keysWithin(params, ["selection", "op", "ownerKey", "grantId"], ["proof"])) {
           throw makeRealmError("SCHEMA_INVALID");
         }
-        return { id, result: service.revoke(target.sessionId, grantIdOf(params)) };
+        return { id, result: service.revoke(target.sessionId, grantIdOf(params), params["proof"]) };
       default:
         throw makeRealmError("SCHEMA_INVALID");
     }

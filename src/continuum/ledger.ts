@@ -363,6 +363,7 @@ export function openContinuum(options: ContinuumOptions): Continuum {
         throw makeRealmError("REALM_INVALID_TRANSITION");
       }
       // Resolved before the lock is taken; the node must then still be the one the evidence was checked for.
+      // A rejection after the timeout is already handled: withTimeout's Promise.race stays subscribed to the resolver.
       const resolved = await withTimeout(
         Promise.resolve().then(() => resolveEvidence(evidenceRef, seen)),
         options.evidenceTimeoutMs ?? EVIDENCE_TIMEOUT_MS,

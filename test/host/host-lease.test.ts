@@ -222,6 +222,59 @@ void test("FF-L-5: clients that share a session key hold one lease, and it is re
   next.close();
 });
 
+void test("FF-L-5: a client that starts while the shared lease is being released waits for the release and then takes the lease", async () => {
+  const w = world("hostAcquire");
+  const rig = manualTimers();
+  let labels = 0;
+  const shared: HostLeaseOptions = {
+    ...options(rig.timers),
+    holder: () => {
+      labels += 1;
+      return `omp-${String(labels)}`;
+    },
+    shared: new Map(),
+  };
+  // A daemon that holds the release back until the test lets it through, and refuses an acquire while a lease is in force.
+  const freed: (() => void)[] = [];
+  const daemon = (): DaemonClient => {
+    const inner = clientOver(w);
+    const lease = (request: LeaseClientRequest): Promise<LeaseClientReply> => inner.lease?.(request) ?? Promise.reject(makeRealmError("POLICY_DENIED"));
+    return {
+      ...inner,
+      lease: async (request) => {
+        if (request.op === "release") {
+          await new Promise<void>((resolve) => {
+            freed.push(resolve);
+          });
+        }
+        if (request.op === "acquire" && w.lease !== null) {
+          throw makeRealmError("LEASE_HELD");
+        }
+        return lease(request);
+      },
+    };
+  };
+  const first = await leasedClient(daemon(), shared, "session-a");
+  first.close();
+  const starting = [leasedClient(daemon(), shared, "session-a"), leasedClient(daemon(), shared, "session-a")] as const;
+  await settle();
+  assert.equal(freed.length, 1, "the release is in flight");
+  assert.equal(w.requests.filter((r) => r.op === "acquire").length, 1, "nothing is asked for while it is");
+  freed.at(0)?.();
+  const [next, sibling] = await Promise.all(starting);
+  assert.deepEqual(w.lease, { holder: "omp-2", token: 2 });
+  await next.call({ write: {} });
+  await sibling.call({ write: {} });
+  assert.deepEqual(w.calls.map((c) => c.context?.fence), [2, 2], "both share the lease that replaced it");
+  next.close();
+  sibling.close();
+  await settle();
+  freed.at(1)?.();
+  await settle();
+  assert.deepEqual(w.requests.at(-1), { op: "release", holder: "omp-2", token: 2 });
+  assert.equal(shared.shared?.size, 0, "an ended lease is forgotten");
+});
+
 void test("FF-L-5: a lease another driver holds leaves the host attached read-only, saying so once, until it frees", async () => {
   const w = world("hostAcquire");
   w.otherHolds = true;

@@ -10,7 +10,8 @@ import { join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { loadPolicyFile } from "../../src/core/policy.js";
 import { makeRealmError } from "../../src/core/errors.js";
-import { runStartupMaintenance, type StartupReport } from "../../src/daemon/startup.js";
+import { adoptionVerdictOver, runStartupMaintenance, type AdoptionVerdictDeps, type StartupReport } from "../../src/daemon/startup.js";
+import { nullLogger } from "../../src/observe/logger.js";
 import { CLEAN_ROOM_STAGE_DIR } from "../../src/session/workspace-scan-rules.js";
 import { SessionStore } from "../../src/session/store.js";
 
@@ -329,4 +330,35 @@ void test("startup: a throwing first monotonic clock read is a spent budget, not
   assert.equal(reports.length, 1, "the start reported despite the throwing clock");
   assert.ok(reports[0]?.failureCodes.includes("STARTUP_BUDGET_EXCEEDED"), "the spent budget is counted");
   assert.equal(reports[0]?.maintenanceComplete, false);
+});
+
+void test("E14: only a session in the daemon's own clean-room staging area is refused adoption as a clean room", async () => {
+  const resolved: (string | undefined)[] = [];
+  const deps: AdoptionVerdictDeps = {
+    libpod: {} as AdoptionVerdictDeps["libpod"],
+    stateDir: "/state",
+    workspaceRoot: "/projects",
+    logger: nullLogger,
+    image: "image",
+    secretRoot: undefined,
+    sandboxStateRoot: undefined,
+    readOciConfig: () => "",
+    readProcStatus: () => "",
+    // The selection rules answer with a code of their own, so a verdict tells whether they were reached.
+    resolve: (selection) => {
+      resolved.push(selection.workspaceRoot);
+      throw makeRealmError("PATH_ESCAPE");
+    },
+  };
+  const verdictAt = (workspaceRoot: string) =>
+    adoptionVerdictOver(deps)(
+      { realmId: "r", sessionId: SESSION, workspaceRoot, state: "active", controlSocketPath: "/state/control.sock", containerId: "c" },
+      { containerId: "c", inspect: {} } as Parameters<ReturnType<typeof adoptionVerdictOver>>[1],
+    );
+  const room = join("/projects", CLEAN_ROOM_STAGE_DIR, "c0000000000a");
+  assert.deepEqual(await verdictAt(room), { ok: false, property: "workspace-root", causeCode: "POLICY_DENIED" });
+  assert.deepEqual(resolved, [], "a room left behind is refused before its workspace is resolved");
+  const project = join("/projects/app", CLEAN_ROOM_STAGE_DIR, "tool");
+  assert.deepEqual(await verdictAt(project), { ok: false, property: "workspace-root", causeCode: "PATH_ESCAPE" });
+  assert.deepEqual(resolved, [project], "a workspace elsewhere under that name is judged by the selection rules");
 });

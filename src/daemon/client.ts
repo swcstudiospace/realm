@@ -204,7 +204,12 @@ function withReadBytes(outcome: ToolOutcome): ToolOutcome {
   if (typeof data !== "string") {
     throw makeRealmError("SCHEMA_INVALID");
   }
-  return { ...outcome, value: { ...outcome.value, content: Buffer.from(data, "base64") } };
+  // Buffer.from skips what is not base64 and stops at a cut-off group, so only text that encodes back to itself is taken.
+  const bytes = Buffer.from(data, "base64");
+  if (bytes.toString("base64") !== data) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  return { ...outcome, value: { ...outcome.value, content: bytes } };
 }
 
 function isReplayStep(value: unknown): value is { kind: string; seq: number; correlationId: string; path: string } {

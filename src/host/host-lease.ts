@@ -50,6 +50,8 @@ export interface SessionLease {
   readonly join: (member: DaemonClient) => Promise<void>;
   // Removes a client; the last one to leave releases the lease. Never rejects.
   readonly leave: (member: DaemonClient) => Promise<void>;
+  // The end of the lease once its last client has left, or undefined while it can still be joined. Never rejects.
+  readonly ending: () => Promise<void> | undefined;
   // The daemon refused the presented token as stale: drop it and take a fresh one.
   readonly refresh: (presented: number) => Promise<void>;
 }
@@ -75,13 +77,14 @@ export function leaseHolderOf(host: string | null, random: () => number): string
   return `${host ?? "stdio"}-${part()}${part()}${part()}`;
 }
 
-// One lease and its heartbeat. retired is called when the last member leaves, before anything is awaited, so no later client joins a
-// lease that is being released.
-function sessionLease(options: HostLeaseOptions, retired: () => void): SessionLease {
+// One lease and its heartbeat. after is the end of the lease this one replaces: nothing is asked of the daemon before it, so this
+// process never meets its own unreleased lease as another driver's. retired is called once this lease has ended.
+function sessionLease(options: HostLeaseOptions, retired: () => void, after?: Promise<void>): SessionLease {
   const { timers, diagnostics } = options;
   const holder = options.holder();
   const members = new Set<DaemonClient>();
   let closed = false;
+  let ending: Promise<void> | undefined;
   let token: number | undefined;
   let phase: "unknown" | "off" | "on" = "unknown";
   let retryTicks = 1;
@@ -238,10 +241,20 @@ function sessionLease(options: HostLeaseOptions, retired: () => void): SessionLe
     }
   };
 
+  // A step in flight may still be acquiring; its lease is handed back rather than held to its ttl.
+  const finish = async (): Promise<void> => {
+    await after;
+    await inflight;
+    stopTimer();
+    await release();
+    retired();
+  };
+
   return {
     token: () => token,
     join: async (member) => {
       members.add(member);
+      await after;
       if (token === undefined && phase !== "off") {
         await run();
       }
@@ -250,19 +263,17 @@ function sessionLease(options: HostLeaseOptions, retired: () => void): SessionLe
         armTimer(PROBE_MS);
       }
     },
-    leave: async (member) => {
+    leave: (member) => {
       if (members.size > 1) {
         members.delete(member);
-        return;
+        return Promise.resolve();
       }
       // The last member stays in the set: the release goes through it.
       closed = true;
-      retired();
-      // A step in flight may still be acquiring; its lease is handed back rather than held to its ttl.
-      await inflight;
-      stopTimer();
-      await release();
+      ending = finish();
+      return ending;
     },
+    ending: () => ending,
     refresh: async (presented) => {
       if (token === presented) {
         token = undefined;
@@ -273,19 +284,28 @@ function sessionLease(options: HostLeaseOptions, retired: () => void): SessionLe
   };
 }
 
-// The lease of the session key when the options share leases, otherwise one of the client's own.
+// The lease of the session key when the options share leases, otherwise one of the client's own. A shared lease that is being
+// released is not joined: the one that replaces it starts once that release is over.
 function leaseFor(options: HostLeaseOptions, sessionKey: string | undefined): SessionLease {
   const { shared } = options;
   if (shared === undefined || sessionKey === undefined) {
     return sessionLease(options, () => undefined);
   }
-  let lease = shared.get(sessionKey);
-  if (lease === undefined) {
-    lease = sessionLease(options, () => {
-      shared.delete(sessionKey);
-    });
-    shared.set(sessionKey, lease);
+  const current = shared.get(sessionKey);
+  const ending = current?.ending();
+  if (current !== undefined && ending === undefined) {
+    return current;
   }
+  const lease = sessionLease(
+    options,
+    () => {
+      if (shared.get(sessionKey) === lease) {
+        shared.delete(sessionKey);
+      }
+    },
+    ending,
+  );
+  shared.set(sessionKey, lease);
   return lease;
 }
 

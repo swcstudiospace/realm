@@ -3,7 +3,7 @@
 
 import { readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { CheckpointLedger, type AnchorPublisher } from "../audit/checkpoint-chain.js";
+import { CheckpointLedger, type AnchorJob, type AnchorPublisher } from "../audit/checkpoint-chain.js";
 import { RealmError } from "../core/errors.js";
 import { errnoOf } from "../fs/canonicalize.js";
 import type { Logger } from "../observe/logger.js";
@@ -25,6 +25,12 @@ interface DrainedQueue {
   readonly size: number;
   readonly mtimeMs: number;
   readonly dueAtMs: number;
+}
+
+// When the earliest of the pending jobs is due: at once for a job never tried, never when there are none. Folded rather than spread
+// into one call, because a queue can hold more jobs than a call takes arguments.
+function earliestDueAt(jobs: readonly Pick<AnchorJob, "nextAttemptAt">[]): number {
+  return jobs.reduce((due, { nextAttemptAt }) => Math.min(due, nextAttemptAt === undefined ? 0 : Date.parse(nextAttemptAt)), Infinity);
 }
 
 // Starts the drain and returns its stop. Passes never overlap, and the timer never keeps the process alive.
@@ -56,7 +62,7 @@ export function startAnchorDrain(options: AnchorDrainOptions): () => void {
         }
         const ledger = new CheckpointLedger({ stateDir: options.stateDir, sessionId, publisher: options.publisher, now: options.clock });
         await ledger.processAnchorsNow();
-        const dueAtMs = Math.min(...ledger.pendingJobs().map((job) => (job.nextAttemptAt === undefined ? 0 : Date.parse(job.nextAttemptAt))));
+        const dueAtMs = earliestDueAt(ledger.pendingJobs());
         // A queue that could not be read or written is tried again on the next pass.
         if (ledger.lastError === undefined) {
           drained.set(name, { size, mtimeMs, dueAtMs });

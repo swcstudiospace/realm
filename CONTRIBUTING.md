@@ -19,7 +19,7 @@ A change must pass every gate below before it is reviewed.
 
 | Command | What it checks |
 | --- | --- |
-| `npm run typecheck` | TypeScript types, with no emit, then the `checkJs` project over `scripts/` (`tsconfig.scripts.json`) |
+| `npm run typecheck` | TypeScript types, which also writes `dist/` because some scripts import it, then the no-emit `checkJs` project over `scripts/` (`tsconfig.scripts.json`) |
 | `npm run lint` | ESLint over the repository |
 | `npm test` | Unit tests (`node:test`) |
 | `npm run test:integration` | Integration tests; Podman-gated tests skip with a stated reason when the host lacks Podman 5.x |

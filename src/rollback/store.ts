@@ -196,17 +196,19 @@ function makeRoom(dir: string, needed: number, quota: number): void {
       rmSync(join(dir, name), { force: true });
     }
   }
-  let usage = 0;
-  for (const { correlationId } of stored) {
-    usage += statSync(bytesPath(dir, correlationId), { throwIfNoEntry: false })?.size ?? 0;
-  }
-  for (const { correlationId, record } of stored) {
+  // The size on disk, not record.bytes: a record whose .bytes file is already gone frees nothing when evicted.
+  const sized = stored.map((entry) => ({
+    ...entry,
+    size: statSync(bytesPath(dir, entry.correlationId), { throwIfNoEntry: false })?.size ?? 0,
+  }));
+  let usage = sized.reduce((total, { size }) => total + size, 0);
+  for (const { correlationId, record, size } of sized) {
     if (usage + needed <= quota) {
       break;
     }
     rmSync(bytesPath(dir, correlationId), { force: true });
     writeFileAtomic(recordPath(dir, correlationId), JSON.stringify({ ...record, status: "evicted" } satisfies PreImageRecord));
-    usage -= record.bytes;
+    usage -= size;
   }
 }
 

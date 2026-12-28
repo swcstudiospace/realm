@@ -7,7 +7,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runSshSession, type SpawnConfinedRequest, type SshSessionOptions } from "../../src/cli/ssh-session.js";
 import { brokerSocketPathFor } from "../../src/cli/ssh-broker.js";
@@ -154,6 +154,17 @@ void test("a grant inside the workspace is deduped on the admission line and add
 void test("a grant over a protected path makes the rules unavailable and the session does not launch", async () => {
   const fx = fixture();
   const grant = grantFor(fx, fx.stateDir, "read-write", "dg-999999999999");
+  const result = await run(fx, () => [grant]);
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr, /POLICY_DENIED/);
+  assert.equal(result.spawns.length, 0);
+});
+
+void test("a grant over the real directory of a symlinked protected path refuses the session", async () => {
+  const fx = fixture();
+  mkdirSync(join(fx.home, ".local"));
+  symlinkSync(fx.other, join(fx.home, ".local", "bin"));
+  const grant = grantFor(fx, fx.other, "read-write");
   const result = await run(fx, () => [grant]);
   assert.equal(result.exitCode, 1);
   assert.match(result.stderr, /POLICY_DENIED/);

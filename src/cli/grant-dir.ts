@@ -13,8 +13,8 @@
 //     grants, never a script, a pipe or an agent's non-interactive shell — the break-glass
 //     approve posture. There is no session-side verb: a session cannot ask for a grant.
 //     add and revoke also send the owner key read from the state directory, which the
-//     daemon requires; a confined session can read that key, so the daemon refuses every add when the policy allows
-//     unrestricted unix sockets.
+//     daemon requires; a confined session can read that key, so when the policy allows unrestricted unix sockets the
+//     daemon refuses every add, and takes a revoke only with a proof file the CLI writes in the state directory.
 //   realm grant-dir list | status [--workspace <absolute path>]
 //     Prints the session's grants with the status that holds now, or the ceiling and counts.
 //   realm grant-dir revoke <grant-id> [--workspace <absolute path>]
@@ -30,7 +30,7 @@ import { isDirectoryGrantId } from "../core/directory-grants.js";
 import { RealmError, makeRealmError } from "../core/errors.js";
 import { CONTROL_TIMEOUT_MS } from "../daemon/channel.js";
 import { selectionOf } from "../daemon/client.js";
-import { readGrantOwnerKey } from "../session/directory-grant-store.js";
+import { consumeOwnerProof, readGrantOwnerKey, writeOwnerProof } from "../session/directory-grant-store.js";
 import type { CliResult, SendControlRequest } from "./main.js";
 
 export interface GrantDirCliDeps {
@@ -82,11 +82,18 @@ function ttlOf(text: string): number | undefined {
 function parseWords(words: readonly string[]): Parsed | undefined {
   const [op, ...rest] = words;
   if (op === "add") {
-    // --standing is the one value-less flag: lift it out before the pair parse.
-    const standing = rest.includes("--standing");
-    const pairWords = standing ? rest.filter((word) => word !== "--standing") : rest;
-    if (standing && rest.filter((word) => word === "--standing").length !== 1) {
-      return undefined;
+    // --standing is the one value-less flag: lift it out where a flag stands, never where a value does.
+    const pairWords = [...rest];
+    let standing = false;
+    for (let index = 0; index < pairWords.length; index += 2) {
+      if (pairWords[index] === "--standing") {
+        if (standing) {
+          return undefined;
+        }
+        standing = true;
+        pairWords.splice(index, 1);
+        index -= 2;
+      }
     }
     const flags = flagsOf(pairWords, ["--workspace", "--path", "--reason", "--scope", "--ttl"]);
     const path = flags?.get("--path");
@@ -148,6 +155,15 @@ function refusal(error: unknown, hint?: string): CliResult {
   };
 }
 
+// A confined caller cannot write the state directory: it sends no proof, and the daemon decides.
+function ownerProof(stateDir: string): string | undefined {
+  try {
+    return writeOwnerProof(stateDir);
+  } catch {
+    return undefined;
+  }
+}
+
 export async function runGrantDirCommand(words: readonly string[], deps: GrantDirCliDeps): Promise<CliResult> {
   const parsed = parseWords(words);
   if (parsed === undefined) {
@@ -157,12 +173,13 @@ export async function runGrantDirCommand(words: readonly string[], deps: GrantDi
     return refusal(makeRealmError("POLICY_DENIED"), NOT_INTERACTIVE_HINT);
   }
   const method = parsed.admin ? "directory-grants-admin" : "directory-grants";
+  const proof = parsed.op === "revoke" ? ownerProof(deps.stateDir) : undefined;
   try {
     const selection = selectionOf(parsed.workspace ?? deps.cwd);
     const ownerKey = parsed.admin ? { ownerKey: readGrantOwnerKey(deps.stateDir) } : {};
     const reply = await deps.send(
       deps.socketPath,
-      { id: 1, method, params: { selection, op: parsed.op, ...parsed.params, ...ownerKey } },
+      { id: 1, method, params: { selection, op: parsed.op, ...parsed.params, ...ownerKey, ...(proof === undefined ? {} : { proof }) } },
       deps.timeoutMs ?? CONTROL_TIMEOUT_MS[method],
     );
     if (reply.error !== undefined) {
@@ -172,5 +189,8 @@ export async function runGrantDirCommand(words: readonly string[], deps: GrantDi
     return { exitCode: 0, stdout: `${JSON.stringify(reply.result, null, 2)}\n${consequence}`, stderr: "" };
   } catch (error: unknown) {
     return refusal(error);
+  } finally {
+    // The daemon consumes the proof it needed; any other is removed here.
+    consumeOwnerProof(deps.stateDir, proof);
   }
 }

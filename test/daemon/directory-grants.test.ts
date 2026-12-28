@@ -5,7 +5,7 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AuditEntryInput } from "../../src/audit/log.js";
@@ -14,7 +14,7 @@ import { directoryGrantDigest } from "../../src/core/directory-grants.js";
 import { RealmError } from "../../src/core/errors.js";
 import { bindRoot } from "../../src/fs/root.js";
 import { DirectoryGrants, startDirectoryGrants, type DirectoryGrantsOptions } from "../../src/daemon/directory-grants.js";
-import { DirectoryGrantStore } from "../../src/session/directory-grant-store.js";
+import { consumeOwnerProof, DirectoryGrantStore, writeOwnerProof } from "../../src/session/directory-grant-store.js";
 import { controlSocketPath, grantsFileOf } from "../../src/session/paths.js";
 
 const SESSION = "p0123456789ab";
@@ -287,6 +287,34 @@ void test("a failed undo write is contained and logged, and never masks the audi
     [h.other],
     "the refused grant is not live although disk still holds it",
   );
+  const restarted = h.make({ store: new DirectoryGrantStore(h.stateDir) });
+  restarted.restore();
+  assert.deepEqual(
+    restarted.activeFor(SESSION).map((record) => record.path),
+    [h.other],
+    "a restart does not bring the refused grant back",
+  );
+});
+
+void test("a grant whose activating write fails is not granted, and a second end line says so", (t) => {
+  const h = harness(t);
+  const originalSave = h.store.save.bind(h.store);
+  let saveCalls = 0;
+  h.store.save = (sessionId: string, records: readonly DirectoryGrant[]): void => {
+    saveCalls += 1;
+    originalSave(sessionId, records);
+    if (saveCalls === 2) {
+      // The file was replaced, but the directory flush failed.
+      throw new RealmError("WRITE_NOT_ATOMIC");
+    }
+  };
+  assert.equal(codeOf(() => add(h, h.other)), "WRITE_NOT_ATOMIC");
+  assert.deepEqual(h.service.activeFor(SESSION), []);
+  assert.deepEqual(h.make({ store: new DirectoryGrantStore(h.stateDir) }).activeFor(SESSION), []);
+  assert.deepEqual(
+    h.audits.map((line) => line.outcome),
+    ["ok", "ok", "WRITE_NOT_ATOMIC"],
+  );
 });
 
 void test("a revocation whose audit end and undo both fail stays revoked in memory", (t) => {
@@ -359,7 +387,7 @@ void test("a stored overlap is narrowed to read-only for the tool router", (t) =
   );
 });
 
-void test("a policy that allows unrestricted unix sockets refuses add, and keeps list and revoke", (t) => {
+void test("a policy that allows unrestricted unix sockets refuses add, keeps list, and takes a revoke only with an owner proof", (t) => {
   const h = harness(t);
   const record = add(h, h.other);
   const policy = validate("policy", { allowUnrestrictedUnixSockets: true });
@@ -377,7 +405,14 @@ void test("a policy that allows unrestricted unix sockets refuses add, and keeps
   });
   assert.equal(codeOf(() => service.add(SESSION, h.workspace, { path: h.third, reason: "r" })), "POLICY_DENIED");
   assert.equal(service.list(SESSION).length, 1);
-  assert.equal(service.revoke(SESSION, record.id).state, "revoked");
+  assert.equal(codeOf(() => service.revoke(SESSION, record.id)), "POLICY_DENIED");
+  assert.equal(service.activeFor(SESSION).length, 1);
+  // A revoke with the proof an unconfined CLI writes is taken, once.
+  const proof = writeOwnerProof(h.stateDir);
+  assert.equal(codeOf(() => service.revoke(SESSION, record.id, "0".repeat(32))), "POLICY_DENIED");
+  assert.equal(service.revoke(SESSION, record.id, proof).state, "revoked");
+  assert.equal(consumeOwnerProof(h.stateDir, proof), false, "the proof is single use");
+  assert.equal(consumeOwnerProof(h.stateDir, "../owner.key"), false);
 });
 
 void test("a TTL longer than one timer can hold is armed in steps and expires only at its instant", (t) => {
@@ -410,6 +445,20 @@ void test("activeFor excludes a stored grant inside the protected lattice, thoug
   const filtered = h.make({ protectedPaths: [h.other] });
   assert.deepEqual(filtered.activeFor(SESSION), []);
   assert.equal(filtered.list(SESSION).length, 1);
+});
+
+void test("a protected path behind a symlink refuses add and use by its real path, even when the link appears later", (t) => {
+  const h = harness(t);
+  const inner = join(h.other, "inner");
+  mkdirSync(inner);
+  const alias = join(h.base, "alias");
+  const service = h.make({ protectedPaths: [join(alias, "inner")] });
+  const record = service.add(SESSION, h.workspace, { path: inner, reason: "r" });
+  assert.deepEqual(service.activeFor(SESSION), [record]);
+  symlinkSync(h.other, alias);
+  assert.deepEqual(service.activeFor(SESSION), []);
+  service.revoke(SESSION, record.id);
+  assert.equal(codeOf(() => service.add(SESSION, h.workspace, { path: inner, reason: "r" })), "POLICY_DENIED");
 });
 
 void test("list and status report the ceiling and the counts that hold now", (t) => {

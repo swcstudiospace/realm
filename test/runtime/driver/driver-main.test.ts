@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { credentials, makeClientConstructor, status, type ServiceError } from "@grpc/grpc-js";
 import { makeRealmError, RealmError } from "../../../src/core/errors.js";
 import {
+  installDriverFailureHandlers,
   DRIVER_ENV,
   loadDriverProcessConfig,
   readPackageVersion,
@@ -782,4 +783,20 @@ void test("PRD-CTR-03: a failed registry rebuild leaves the driver not ready, so
   assert.deepEqual(outcome, { code: status.UNAVAILABLE }, "the List fails UNAVAILABLE and never returns the partial registry");
   assert.ok(waitedMs >= MIN_BOUND_WAIT_MS, "the List waited for the readiness bound before it failed");
   assert.equal(await listening(config.socketPath), false, "the failed start left no socket");
+});
+
+void test("an uncaught failure outside the catalogue is reported as INTERNAL_ERROR, and a catalogue one by its own code", () => {
+  const written: string[] = [];
+  const exits: number[] = [];
+  const listeners: ((error: unknown) => void)[] = [];
+  installDriverFailureHandlers(
+    (line) => void written.push(line),
+    (code) => void exits.push(code),
+    (_event, listener) => void listeners.push(listener),
+  );
+  assert.equal(listeners.length, 2);
+  listeners[0]?.(new Error("/secret/path"));
+  listeners[1]?.(makeRealmError("SCHEMA_INVALID"));
+  assert.deepEqual(written, ["realm compute driver failed: INTERNAL_ERROR\n", "realm compute driver failed: SCHEMA_INVALID\n"]);
+  assert.deepEqual(exits, [1, 1]);
 });

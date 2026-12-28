@@ -3,7 +3,7 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { recordScratchDir } from "../../src/runtime/scratch-record.js";
@@ -152,4 +152,20 @@ void test("bytes on the session's recorded scratch volume are part of the footpr
   assert.equal(await sessionFootprintBytes(scope), 0);
   recordScratchDir(root, "s1", { Mounts: [{ Destination: "/scratch", Source: scratch }] });
   assert.equal(await sessionFootprintBytes(scope), 4096);
+});
+
+void test("a scratch record that is a symbolic link or not a regular file is refused, not followed", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "realm-footprint-link-"));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+  const record = join(root, "scratch-dirs", "s1");
+  mkdirSync(join(root, "scratch-dirs"));
+  writeFileSync(join(root, "planted"), `${root}\n`);
+  symlinkSync(join(root, "planted"), record);
+  const scope = { stateDir: root, sessionId: "s1", workspaceRoot: join(root, "absent") };
+  await assert.rejects(sessionFootprintBytes(scope), { code: "SCHEMA_INVALID" });
+  rmSync(record);
+  mkdirSync(record);
+  await assert.rejects(sessionFootprintBytes(scope), { code: "SCHEMA_INVALID" });
 });

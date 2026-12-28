@@ -577,6 +577,7 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
   const adoptionDeps: AdoptionVerdictDeps = {
     libpod,
     stateDir,
+    workspaceRoot: ceiling.realPath,
     logger,
     image: config.image,
     secretRoot: options.secretRoot,

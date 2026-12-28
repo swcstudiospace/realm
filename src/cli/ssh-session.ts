@@ -33,11 +33,11 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { appendAudit } from "../audit/log.js";
 import { defaultHostIdentityPath, loadOrCreateHostIdentityFile } from "../capability/host-identity.js";
 import type { DirectoryGrant, Policy } from "../contract/validate.js";
-import { grantStatusAt, resolveEffectiveGrants } from "../core/directory-grants.js";
+import { grantStatusAt, overlapsProtectedPath, resolveEffectiveGrants } from "../core/directory-grants.js";
 import { ERROR_CATALOGUE, makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import { loadPolicyFile } from "../core/policy.js";
 import { PinnedRoot, verifyPinnedAt } from "../fs/root.js";
-import { DirectoryGrantStore } from "../session/directory-grant-store.js";
+import { DirectoryGrantStore, neverGrantablePaths } from "../session/directory-grant-store.js";
 import { CONTROL_TIMEOUT_MS } from "../daemon/channel.js";
 import { connectDaemon, selectionOf } from "../daemon/client.js";
 import { launchFilteredDaemon } from "../daemon/launch.js";
@@ -629,6 +629,11 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
         verifyPinnedAt(new PinnedRoot(grant.path, grant.dev, grant.ino), grant.path);
       }
       const resolvedGrants = resolveEffectiveGrants(grantRecords, selection.workspaceRoot, grantsNow);
+      // buildRules compares paths as given; a protected directory behind a symlink is caught here by its real path.
+      const neverGrantable = neverGrantablePaths(input.stateDir, [broker.socketPath], home, input.env["XDG_CONFIG_HOME"]);
+      if (resolvedGrants.grants.some((grant) => overlapsProtectedPath(grant.path, neverGrantable))) {
+        throw makeRealmError("POLICY_DENIED");
+      }
       const built = buildRules({
         root: selection.workspaceRoot,
         stateDir: input.stateDir,

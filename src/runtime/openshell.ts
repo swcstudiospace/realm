@@ -453,8 +453,8 @@ function readPolicyDocumentText(stateDir: string, sessionId: string): string | u
   }
 }
 
-// Whether a document was written for the session and differs from the one these rules and grants render, so a sandbox
-// created from it does not carry the policy now in force.
+// Whether the session's document differs from the one these rules and grants render, so a sandbox created from it does not
+// carry the policy now in force. True when there is none: a sandbox left without its document cannot show its policy.
 export function policyDocumentChanged(
   stateDir: string,
   sessionId: string,
@@ -462,20 +462,19 @@ export function policyDocumentChanged(
   workloadBinary: string,
   grants: readonly SandboxGrantMount[] = [],
 ): boolean {
-  const written = readPolicyDocumentText(stateDir, sessionId);
-  return written !== undefined && written !== policyDocumentText(egress, workloadBinary, grants);
+  return readPolicyDocumentText(stateDir, sessionId) !== policyDocumentText(egress, workloadBinary, grants);
 }
 
-// Whether the session's sandbox was created with an egress endpoint that `allowed` no longer names. False when no document
-// was written. A document that cannot be read or does not parse cannot show what the sandbox reaches, so it counts as
-// holding more: the sandbox is refused and stopped.
+// Whether the session's sandbox was created with an egress endpoint that `allowed` no longer names. Every create
+// writes the document first, so one that is missing, cannot be read or does not parse cannot show what the sandbox
+// reaches and counts as holding more: the sandbox is refused and stopped.
 export function holdsEgressBeyond(stateDir: string, sessionId: string, allowed: readonly EgressRule[]): boolean {
   const keyOf = (rule: EgressRule): string => `${rule.host.toLowerCase()}:${String(rule.port)}`;
   const permitted = new Set(allowed.map(keyOf));
   try {
     const written = readPolicyDocumentText(stateDir, sessionId);
     if (written === undefined) {
-      return false;
+      return true;
     }
     const document = JSON.parse(written) as PolicyDocument;
     return Object.values(document.network_policies).some((entry) => entry.endpoints.some((end) => !permitted.has(keyOf(end))));

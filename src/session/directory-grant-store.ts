@@ -7,9 +7,9 @@
 // of guessing: an unreadable store widens nothing.
 
 import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, dirname, isAbsolute, join, normalize } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize, resolve } from "node:path";
 import type { DirectoryGrant, DirectoryGrantLifetime, DirectoryGrantScope } from "../contract/validate.js";
 import { isDirectoryGrantId, parseDirectoryGrantScope, parseGrantReason, resolveEffectiveGrants } from "../core/directory-grants.js";
 import { makeRealmError } from "../core/errors.js";
@@ -24,7 +24,8 @@ import { grantsDirOf, grantsFileOf, isSessionId } from "./paths.js";
 // the caller-named extras (policy file, control socket, sandbox state/secret roots),
 // and the home-derived Muse config, agent state and agent bin directories — the same
 // derivations the Landlock builder protects for a confined session. A grant overlapping
-// any member, in either direction, widens nothing, even for the owner.
+// any member, in either direction, widens nothing, even for the owner. A grant's path is a
+// real path, so each member is listed by its real path too (withRealPaths).
 export function neverGrantablePaths(
   stateDir: string,
   extra: readonly string[] = [],
@@ -39,7 +40,41 @@ export function neverGrantablePaths(
       join(home, ".local", "bin"),
     );
   }
-  return [...new Set(paths)];
+  return withRealPaths(paths);
+}
+
+// The links followed for a path that realpath cannot resolve: the kernel's own limit (MAXSYMLINKS).
+const MAX_LINKS = 40;
+
+// Each path as given and by its real path, once. A protected path reached through a symlinked ancestor overlaps a grant
+// only by its real path. A link can appear after the daemon starts, so an enforcement calls this at each use.
+export function withRealPaths(paths: readonly string[]): readonly string[] {
+  return [...new Set(paths.flatMap((path) => [path, realPathOfNearest(path, MAX_LINKS)]))];
+}
+
+// The real path, or where the path would lead once created: the real path of its longest existing ancestor with the missing
+// names appended, following a dangling link to its target.
+function realPathOfNearest(path: string, links: number): string {
+  try {
+    return realpathSync(path);
+  } catch {
+    const parent = dirname(path);
+    if (parent === path) {
+      return path;
+    }
+    const realParent = realPathOfNearest(parent, links);
+    const target = links > 0 ? linkTargetOf(path) : undefined;
+    return target === undefined ? join(realParent, basename(path)) : realPathOfNearest(resolve(realParent, target), links - 1);
+  }
+}
+
+function linkTargetOf(path: string): string | undefined {
+  try {
+    return readlinkSync(path);
+  } catch {
+    // Absent, or not a link.
+    return undefined;
+  }
 }
 
 // The effective grants of a session with the pin re-verified at this use: a grant whose
@@ -178,7 +213,7 @@ function parseState(text: string, sessionId: string): readonly DirectoryGrant[] 
 // state directory. A sandbox cannot. A confined muse-ssh session can: Landlock's write-deny
 // rules grant read-only "/", so the key is not secret from it. It cannot reach the daemon
 // socket unless the policy sets allowUnrestrictedUnixSockets, and then the daemon refuses
-// every add (src/daemon/directory-grants.ts). <stateDir>/grants/owner.key, mode 0600; the
+// every add and revoke (src/daemon/directory-grants.ts). <stateDir>/grants/owner.key, mode 0600; the
 // daemon creates it once at start.
 const OWNER_KEY_FILE = "owner.key";
 const OWNER_KEY_PATTERN = /^[A-Za-z0-9_-]{43}$/;
@@ -202,6 +237,33 @@ export function readGrantOwnerKey(stateDir: string): string {
     throw makeRealmError("SCHEMA_INVALID");
   }
   return key;
+}
+
+// Under allowUnrestrictedUnixSockets a confined muse-ssh session can dial the daemon and read the owner key, but its
+// write rules keep it out of the state directory. A file made there is therefore proof that the caller is not confined.
+const PROOF_ID_PATTERN = /^[0-9a-f]{32}$/;
+
+function ownerProofPath(stateDir: string, id: string): string {
+  return join(grantsDirOf(stateDir), `proof-${id}`);
+}
+
+export function writeOwnerProof(stateDir: string): string {
+  const id = randomBytes(16).toString("hex");
+  writeFileSync(ownerProofPath(stateDir, id), "", { flag: "wx", mode: 0o600 });
+  return id;
+}
+
+// Single use: true when the named proof was there, and it is gone afterwards.
+export function consumeOwnerProof(stateDir: string, id: unknown): boolean {
+  if (typeof id !== "string" || !PROOF_ID_PATTERN.test(id)) {
+    return false;
+  }
+  try {
+    unlinkSync(ownerProofPath(stateDir, id));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 export class DirectoryGrantStore {

@@ -796,3 +796,24 @@ void test("a stale session refusal attaches again and resends the call once", as
 void test("an empty workspace root is refused rather than read as the working directory", () => {
   assert.throws(() => selectionOf(""), assertRealmError("POLICY_DENIED"));
 });
+
+void test("a base64 read is handed on as its bytes, and one that is not whole, valid base64 is refused SCHEMA_INVALID", async (t) => {
+  const bytes = Buffer.from([0, 1, 2, 253, 254, 255, 7]);
+  const encoded = bytes.toString("base64");
+  const readOf = async (data: string): Promise<ToolOutcome> => {
+    const stub = await startStub(t, (request) =>
+      encodeReply({ id: request.id, result: { outcome: "done", tool: "read", value: { status: "found", content: { type: "Base64", data } } } }),
+    );
+    const client = connectDaemon(stub.socketPath, projectSelection(t));
+    t.after(() => {
+      client.close();
+    });
+    return client.call({ read: { path: "a.bin" } });
+  };
+  const outcome = await readOf(encoded);
+  assert.ok(outcome.outcome === "done" && outcome.tool === "read" && outcome.value.status === "found");
+  assert.deepEqual(outcome.value.content, bytes);
+  for (const data of [encoded.slice(0, -3), encoded.slice(0, -1), `!${encoded}`, `${encoded.slice(0, 4)}\n${encoded.slice(4)}`]) {
+    await assert.rejects(readOf(data), assertRealmError("SCHEMA_INVALID"), JSON.stringify(data));
+  }
+});

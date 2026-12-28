@@ -7,7 +7,7 @@
 // --require-all-run is for a lane whose purpose is to prove its suite ran: a skipped or todo test or suite, or a run
 // with no tests at all, fails it even though node:test exits 0.
 //
-// Exit codes: node:test's own non-zero code; 1 when --require-all-run is not satisfied; 2 for a usage error.
+// Exit codes: node:test's own non-zero code; 1 when --require-all-run is not satisfied or its report cannot be read; 2 for a usage error.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -85,7 +85,14 @@ export function main(argv) {
     if (result.status !== 0 || !requireAllRun || tapFile === undefined) {
       return result.status ?? 1;
     }
-    const reason = notAllRun(readFileSync(tapFile, "utf8"));
+    let tap;
+    try {
+      tap = readFileSync(tapFile, "utf8");
+    } catch (error) {
+      console.error(`run-tests: could not read the TAP report: ${error instanceof Error ? error.message : String(error)}`);
+      return 1;
+    }
+    const reason = notAllRun(tap);
     if (reason === null) {
       return 0;
     }

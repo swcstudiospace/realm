@@ -6,7 +6,7 @@
 // that revision, or a new entry, also fails unless module-size-waivers.json holds a current waiver for it:
 // { "src/x.ts": { "ceiling": 1200, "reason": "...", "expires": "YYYY-MM-DD" } }.
 import { execFileSync } from "node:child_process";
-import { readFileSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -125,10 +125,11 @@ function increasesSince(revision, root, allowlist) {
     encoding: "utf8",
     timeout: GIT_TIMEOUT_MS,
   });
+  const waiversFile = join(root, WAIVERS_PATH);
   return checkCeilingIncreases({
     base: JSON.parse(text),
     allowlist,
-    waivers: JSON.parse(readFileSync(join(root, WAIVERS_PATH), "utf8")),
+    waivers: existsSync(waiversFile) ? JSON.parse(readFileSync(waiversFile, "utf8")) : {},
     today: new Date().toISOString().slice(0, 10),
     limit: LINE_LIMIT,
   });

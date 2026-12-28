@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -19,7 +19,8 @@ function runSuite(body, flags) {
     writeFileSync(file, `import { describe, test } from "node:test";\n${body}\n`);
     const env = { ...process.env, GITHUB_ACTIONS: "true", REALM_TEST_RESULTS_DIR: join(dir, "results") };
     const result = spawnSync(process.execPath, [SCRIPT, ...flags, "sample", file], { cwd: dir, env, encoding: "utf8" });
-    return { ...result, tap: readFileSync(join(dir, "results", "sample.tap"), "utf8") };
+    const tapFile = join(dir, "results", "sample.tap");
+    return { ...result, tap: existsSync(tapFile) ? readFileSync(tapFile, "utf8") : "" };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -49,4 +50,12 @@ test("--require-all-run passes when every test ran, and a skip is allowed withou
   assert.equal(runSuite('test("mentions # SKIP in its name", () => {});', ["--require-all-run"]).status, 0);
   assert.equal(runSuite('test("handles report.test.js", () => {});', ["--require-all-run"]).status, 0);
   assert.equal(runSuite('test("gated", { skip: "no runtime" }, () => {});', []).status, 0);
+});
+
+test("--require-all-run exits 1 without a stack trace when the TAP report cannot be read", () => {
+  const remove = 'process.getBuiltinModule("node:fs").rmSync("results", { recursive: true });';
+  const result = runSuite(`test("ran", () => { ${remove} });`, ["--require-all-run"]);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stderr, /^run-tests: could not read the TAP report: ENOENT/m);
+  assert.doesNotMatch(result.stderr, /^ +at /m);
 });

@@ -329,7 +329,7 @@ export async function startDriver(config: DriverProcessConfig, seams: DriverStar
     if (closed) {
       throw error;
     }
-    const refusal = error instanceof RealmError ? error : makeRealmError("SCHEMA_INVALID");
+    const refusal = error instanceof RealmError ? error : makeRealmError("INTERNAL_ERROR");
     addCleanupNote(refusal, [SERVER_NOT_CLOSED]);
     throw refusal;
   }
@@ -339,14 +339,14 @@ export async function startDriver(config: DriverProcessConfig, seams: DriverStar
 type FatalEvent = "uncaughtException" | "unhandledRejection";
 
 // An uncaught failure prints its catalogue code and exits 1; Node's default would print the message and stack.
-function installDriverFailureHandlers(
+export function installDriverFailureHandlers(
   writeStderr: (line: string) => void,
   exit: (code: number) => void,
   register: (event: FatalEvent, listener: (error: unknown) => void) => void = (event, listener) => void process.on(event, listener),
 ): void {
   for (const event of ["uncaughtException", "unhandledRejection"] as const) {
     register(event, (error: unknown) => {
-      writeStderr(`realm compute driver failed: ${error instanceof RealmError ? error.code : "SCHEMA_INVALID"}\n`);
+      writeStderr(`realm compute driver failed: ${error instanceof RealmError ? error.code : "INTERNAL_ERROR"}\n`);
       exit(1);
     });
   }
@@ -370,7 +370,7 @@ export async function main(): Promise<void> {
       },
       (error: unknown) => {
         // Only the catalogue code is printed. A raw error message can carry a path or a value.
-        const code = error instanceof RealmError ? error.code : "SCHEMA_INVALID";
+        const code = error instanceof RealmError ? error.code : "INTERNAL_ERROR";
         process.stderr.write(`realm compute driver failed to stop: ${code}\n`);
         process.exit(1);
       },
@@ -383,7 +383,7 @@ export async function main(): Promise<void> {
 if (isDirectEntry(import.meta.url, process.argv[1])) {
   main().catch((error: unknown) => {
     // Only the catalogue code is printed. A raw error message can carry a path or a value.
-    const code = error instanceof RealmError ? error.code : "SCHEMA_INVALID";
+    const code = error instanceof RealmError ? error.code : "INTERNAL_ERROR";
     // The cause code and the failed hardening property names are catalogue names, not values, so they are safe to print beside it.
     const cause = error instanceof RealmError && error.causeCode !== undefined ? ` cause=${error.causeCode}` : "";
     const failed = error instanceof HardeningRefusal ? ` failed=${error.failed.join(",")}` : "";

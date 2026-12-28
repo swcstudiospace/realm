@@ -11,7 +11,8 @@
 //           pinned (device and inode) here, checked against the policy ceiling and the
 //           never-grantable lattice, and only then written — a refusal grants nothing. When
 //           the policy sets allowUnrestrictedUnixSockets every add is refused: a confined
-//           session could then dial this daemon with the owner key it can read.
+//           session could then dial this daemon with the owner key it can read, so a revoke
+//           then also needs a proof file only an unconfined caller can make.
 //   revoke  ends a grant at once. The tool router reads live records on every call, so a
 //           revoked grant's prefix stops resolving on the same call; a confined process or
 //           sandbox that already holds the directory keeps it until it exits (Landlock
@@ -27,9 +28,11 @@
 // grant-dir.<event>.end, joined by one correlation id): the begin line is written before
 // the change, so a failed audit write stops the change; the end line carries the outcome,
 // and a failed end line reverts the change (in memory the narrower list holds even when the
-// revert cannot be written). Both carry the record's digest and the actor's
-// uid. The effective access is always derived from the live records, so an expired or
-// revoked grant leaves every enforcement exactly as it was before it.
+// revert cannot be written). A grant is stored finished until its end line is written, so a
+// revert that fails, or a crash between the two, leaves no active grant on disk. Both
+// carry the record's digest and the actor's uid. The effective access is always derived
+// from the live records, so an expired or revoked grant leaves every enforcement exactly
+// as it was before it.
 
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { appendAudit, type AuditEntryInput } from "../audit/log.js";
@@ -51,7 +54,7 @@ import { makeRealmError, type ErrorCode } from "../core/errors.js";
 import { bindRoot } from "../fs/root.js";
 import { newCorrelationId } from "../observe/ids.js";
 import type { Logger } from "../observe/logger.js";
-import { DirectoryGrantStore, ensureGrantOwnerKey, neverGrantablePaths, readGrantOwnerKey } from "../session/directory-grant-store.js";
+import { consumeOwnerProof, DirectoryGrantStore, ensureGrantOwnerKey, neverGrantablePaths, readGrantOwnerKey, withRealPaths } from "../session/directory-grant-store.js";
 import { controlSocketPath, type EnvironmentLike } from "../session/paths.js";
 import { codeOf } from "./sessions.js";
 
@@ -90,7 +93,7 @@ export interface DirectoryGrantsOptions {
   // The confinement layer checks its full protected lattice again when a session's rules
   // are built, so this list is the grant-time half of the same refusal.
   readonly protectedPaths: readonly string[];
-  // The loaded policy's allowUnrestrictedUnixSockets. True refuses every add (revoke and list stay).
+  // The loaded policy's allowUnrestrictedUnixSockets. True refuses every add, and a revoke without an owner proof.
   readonly allowUnrestrictedUnixSockets: boolean;
   // The invoking uid recorded on every line: the daemon's own, the only uid the user-only control socket admits.
   readonly uid: number;
@@ -171,13 +174,14 @@ export class DirectoryGrants {
   // A store that cannot be read widens nothing (and is logged).
   activeFor(sessionId: string): readonly DirectoryGrant[] {
     try {
+      const protectedPaths = withRealPaths(this.#options.protectedPaths);
       // The enforcement-side lattice check: a stored record overlapping the
       // never-grantable set widens nothing at the tool router either, however it was
       // written. list() still reports the record itself.
       // Stored overlaps are narrowed here as at the other enforcements.
       return narrowOverlappingGrants(
         activeDirectoryGrants(this.#records(sessionId), this.#nowMs()).filter(
-          (record) => !overlapsProtectedPath(record.path, this.#options.protectedPaths),
+          (record) => !overlapsProtectedPath(record.path, protectedPaths),
         ),
       );
     } catch (error: unknown) {
@@ -233,7 +237,7 @@ export class DirectoryGrants {
       assertGrantable({
         path: pinned.realPath,
         workspaceRoot,
-        protectedPaths: this.#options.protectedPaths,
+        protectedPaths: withRealPaths(this.#options.protectedPaths),
         ceiling: this.#options.ceiling,
         lifetime,
         existing: previous,
@@ -250,12 +254,15 @@ export class DirectoryGrants {
   // Ends a grant at once. The tool router stops resolving its prefix on the same call; a
   // confined process or sandbox already holding the directory keeps it until it exits. A
   // record that is already finished is refused with POLICY_DENIED; an unknown id is
-  // SCHEMA_INVALID.
-  revoke(sessionId: string, grantId: string): DirectoryGrant {
+  // SCHEMA_INVALID. A frame does not prove which session sent it, so under
+  // allowUnrestrictedUnixSockets the caller must name a single-use proof file it made in the
+  // state directory, which a confined session cannot.
+  revoke(sessionId: string, grantId: string, proof?: unknown): DirectoryGrant {
     this.sweep(sessionId);
     const previous = this.#records(sessionId);
     const record = this.#find(previous, grantId);
-    if (grantStatusAt(record, this.#nowMs()) !== "active") {
+    const confinedCaller = this.#options.allowUnrestrictedUnixSockets && !consumeOwnerProof(this.#store.stateDir, proof);
+    if (confinedCaller || grantStatusAt(record, this.#nowMs()) !== "active") {
       return this.#refuse("revoke", record, "POLICY_DENIED");
     }
     const revoked: DirectoryGrant = { ...record, state: "revoked", revokedAt: this.#nowMs(), revokedByUid: this.#options.uid };
@@ -409,7 +416,8 @@ export class DirectoryGrants {
 
   // One change: the audit pair around the durable write of the session's new record list. The in-memory list follows the
   // write, and a failed end line puts the previous list back. When that second write fails too, memory keeps the narrower
-  // list: without the refused grant, or with the revocation or expiry.
+  // list: without the refused grant, or with the revocation or expiry. A grant is saved as expired first and becomes active,
+  // on disk and in memory, only after its end line.
   #change(
     sessionId: string,
     event: DirectoryGrantEvent,
@@ -417,19 +425,24 @@ export class DirectoryGrants {
     next: readonly DirectoryGrant[],
     previous: readonly DirectoryGrant[],
   ): void {
+    const apply = (): void => {
+      this.#store.save(sessionId, next);
+      this.#cache.set(sessionId, next);
+    };
     this.#pair(
       event,
       subject,
-      () => {
-        this.#store.save(sessionId, next);
-        this.#cache.set(sessionId, next);
-      },
+      event === "grant"
+        ? (): void => {
+            this.#store.save(sessionId, replace(next, { ...subject, state: "expired" }));
+          }
+        : apply,
       () => {
         this.#cache.set(sessionId, previous);
         try {
           this.#store.save(sessionId, previous);
         } catch (error: unknown) {
-          // Disk still holds the new list. A refused grant must not apply, so memory keeps
+          // Disk still holds the new list. A refused grant is on disk as expired and memory keeps
           // the previous list (the next write drops it from disk); a revocation or expiry
           // narrows, so memory keeps it. #pair logs the undo failure.
           if (event !== "grant") {
@@ -438,12 +451,14 @@ export class DirectoryGrants {
           throw error;
         }
       },
+      event === "grant" ? apply : undefined,
     );
   }
 
   // The begin line, the work, then the end line. A throwing begin line stops the work; a throwing work writes its end line with
   // the failure code and rethrows; a throwing end line after finished work runs the undo and rethrows.
-  #pair(event: DirectoryGrantEvent, subject: DirectoryGrant, work: () => void, undo?: () => void): void {
+  // The commit runs after the end line; when it throws, the undo runs and a second end line carries its failure code.
+  #pair(event: DirectoryGrantEvent, subject: DirectoryGrant, work: () => void, undo?: () => void, commit?: () => void): void {
     const correlationId = this.#correlationId();
     const lifetime =
       subject.lifetime.kind === "standing" || subject.lifetime.expiresAt === undefined
@@ -467,16 +482,27 @@ export class DirectoryGrants {
       line("end", codeOf(error));
       throw error;
     }
-    try {
-      line("end", "ok");
-    } catch (error: unknown) {
+    const revert = (): void => {
       try {
         undo?.();
       } catch (undoError: unknown) {
         // Contained like sweep's per-record failures: the undo write failure is
-        // logged, never masks the audit failure that triggered the undo.
+        // logged, never masks the failure that triggered the undo.
         this.#warn("directory-grants.undo_failed", subject.sessionId, undoError);
       }
+    };
+    try {
+      line("end", "ok");
+    } catch (error: unknown) {
+      revert();
+      throw error;
+    }
+    try {
+      commit?.();
+    } catch (error: unknown) {
+      // The write can fail after it replaced the file (WriteNotAtomicError.replaced), so it is undone too.
+      revert();
+      line("end", codeOf(error));
       throw error;
     }
   }

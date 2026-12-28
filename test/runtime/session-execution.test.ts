@@ -33,6 +33,7 @@ import {
   sessionOfRealmSandbox,
   type OpenShellRunner,
   type OpenShellRunOutcome,
+  writePolicyDocument,
 } from "../../src/runtime/openshell.js";
 import {
   AGENTOS_WORKLOAD_BINARY,
@@ -720,6 +721,7 @@ void test("a healthy probe runs no gateway list call", async (t) => {
   );
   // A present, running container whose runner answers alive.
   f.store.add({ id: "probe-container", labels: {}, running: true });
+  writePolicyDocument(f.stateDir, "sess-healthy", EGRESS, "/usr/bin/agent");
   await f.supervisorFor("sess-healthy").start();
   assert.equal(await exec.probe("probe-container", realmSandboxName("sess-healthy")), "healthy");
   assert.deepEqual(listCalls, [], "a healthy tick runs no gateway call");
@@ -1596,8 +1598,8 @@ void test("F4: a create whose OpenShell run succeeds and whose label lookup then
   const f = await fixture(t);
   const client = new LibpodClient(join(f.base, "podman.sock"));
   let lookups = 0;
-  // The first label lookup is the create's check for an existing container. The second is the poll after the OpenShell create,
-  // and it fails with a non-transient libpod error.
+  // The first two label lookups are the create's checks for an outdated and for an existing container. The third is the poll
+  // after the OpenShell create, and it fails with a non-transient libpod error.
   const libpod: SessionContainers = {
     info: client.info.bind(client),
     inspectContainer: client.inspectContainer.bind(client),
@@ -1605,7 +1607,7 @@ void test("F4: a create whose OpenShell run succeeds and whose label lookup then
     removeContainer: client.removeContainer.bind(client),
     listContainersByLabel: (key, value) => {
       lookups += 1;
-      return lookups === 1 ? client.listContainersByLabel(key, value) : Promise.reject(makeRealmError("SCHEMA_INVALID"));
+      return lookups <= 2 ? client.listContainersByLabel(key, value) : Promise.reject(makeRealmError("SCHEMA_INVALID"));
     },
   };
   const exec = sessionExecWith(f, libpod);
@@ -2090,6 +2092,20 @@ void test("a running sandbox whose policy document cannot be read is refused at 
   await assertCode(f.exec.start(containerId, realmSandboxName(SESSION)), "OPENSHELL_START_FAILED");
   assert.equal(await f.exec.probe(containerId, realmSandboxName(SESSION)), "unhealthy");
   assert.equal(f.store.get(containerId)?.running, false, "the probe stopped the container");
+});
+
+void test("a running sandbox whose policy document is missing is refused at start, stopped by the probe, and replaced by the next create", async (t) => {
+  const f = await fixture(t);
+  const { containerId } = await createSession(f);
+  rmSync(join(f.stateDir, "runtime", `${SESSION}.policy.json`));
+
+  await assertCode(f.exec.start(containerId, realmSandboxName(SESSION)), "OPENSHELL_START_FAILED");
+  assert.equal(await f.exec.probe(containerId, realmSandboxName(SESSION)), "unhealthy");
+  assert.equal(f.store.get(containerId)?.running, false, "the probe stopped the container");
+
+  const replaced = await createSession(f);
+  assert.notEqual(replaced.containerId, containerId);
+  assert.equal(f.store.list().length, 1);
 });
 
 void test("an outdated sandbox whose delete fails is replaced only when the gateway no longer holds it", async (t) => {

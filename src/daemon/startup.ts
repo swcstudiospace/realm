@@ -4,7 +4,7 @@
 // and the report they produce (CRASH-01, CRASH-02, CRASH-04).
 
 import { statSync } from "node:fs";
-import { basename, dirname, isAbsolute, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { appendAudit } from "../audit/log.js";
 import { reconcileAuditLogs } from "../audit/reconcile.js";
 import type { Policy, SessionRecord } from "../contract/validate.js";
@@ -841,6 +841,8 @@ export function startupNoticeOf(report: Pick<StartupReport, "containersRemoved" 
 export interface AdoptionVerdictDeps {
   readonly libpod: SessionContainers;
   readonly stateDir: string;
+  // The canonical path of the configured workspace root, which holds the daemon's clean-room staging area.
+  readonly workspaceRoot: string;
   readonly logger: Logger;
   readonly image: string;
   readonly secretRoot: string | undefined;
@@ -863,7 +865,7 @@ export function adoptionVerdictOver(
 ): (record: SessionRecord, candidate: InspectedCandidate) => Promise<ReapVerdict<RemovalCause>> {
   return async (record: SessionRecord, candidate: InspectedCandidate): Promise<ReapVerdict<RemovalCause>> => {
     // A clean room lives for one request of the daemon that opened it, so a room left behind is never adopted.
-    if (basename(dirname(record.workspaceRoot)) === CLEAN_ROOM_STAGE_DIR) {
+    if (dirname(record.workspaceRoot) === join(deps.workspaceRoot, CLEAN_ROOM_STAGE_DIR)) {
       return { ok: false, property: "workspace-root", causeCode: "POLICY_DENIED" };
     }
     let resolved: ResolvedSelection;

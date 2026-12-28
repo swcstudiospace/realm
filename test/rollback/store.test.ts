@@ -113,6 +113,26 @@ void test("eviction drops the oldest bytes first and keeps the metadata", (t) =>
   assert.equal(fresh?.status, "stored");
 });
 
+void test("eviction does not count the bytes of a record whose bytes file is already gone", (t) => {
+  const stateDir = makeState(t);
+  const capture = (correlationId: string, second: number): void => {
+    capturePreImage(
+      { stateDir, sessionId: SESSION, correlationId, path: "a.txt", preImage: Buffer.alloc(8, "a"), existed: true, tooLarge: false },
+      new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString(),
+      16,
+    );
+  };
+  capture("first", 0);
+  capture("second", 1);
+  rmSync(join(stateDir, "rollback", SESSION, "first.bytes"));
+  capture("third", 2);
+  rmSync(join(stateDir, "rollback", SESSION, "second.bytes"));
+  capture("fourth", 3);
+  capture("fifth", 4);
+  const stored = ["first", "second", "third", "fourth", "fifth"].filter((id) => readPreImageBytes(stateDir, SESSION, id) !== null);
+  assert.deepEqual(stored, ["fourth", "fifth"]);
+});
+
 void test("the record cap removes the oldest captures of any status, bytes included", (t) => {
   const stateDir = makeState(t);
   const dir = join(stateDir, "rollback", SESSION);

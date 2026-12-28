@@ -110,7 +110,7 @@ real checkout this suite expects, without changing any test:
 Not targeted: `site/` (its own package, lockfile and CI job; excluded in `.bazelignore`) and
 `adapters/prime-agent` (no test target; its files ride along as data where the suite reads them).
 
-A note on parallelism: a full `bazelisk test //...` runs all 44 test targets concurrently; on a loaded host,
+A note on parallelism: a full `bazelisk test //...` runs all 45 test targets concurrently; on a loaded host,
 individual timing-sensitive tests can fail on contention alone (observed once at introduction: one test
 each in daemon, host and support, all green on the immediate re-run). The introduction receipt is the
 full-run exit code with that re-run recorded.
@@ -140,5 +140,5 @@ to full commit SHAs. The existing `ci.yml` is unchanged.
 ## Status
 
 Introduced in one change: the whole-tree compile, the native launcher, 41 per-area test targets, the
-scripts suite target, the two smoke targets and the `eslint.config.js` type-check — 44 test targets in
+scripts suite target, the two smoke targets and the `eslint.config.js` type-check — 45 test targets in
 `//...`, with `//:test_integration` the single declared-manual exclusion above.

@@ -514,13 +514,26 @@ function isHolderGone(pid: number, startTicks: number): boolean {
   return stat !== null && (stat.state === "Z" || (startTicks > 0 && stat.startTicks !== startTicks));
 }
 
+// The owner a lock names, or undefined when it cannot be read now: released meanwhile, or a path being replaced. The
+// contender tries again until its deadline.
+function readLockOwner(lockPath: string): string | undefined {
+  try {
+    return readFileSync(lockPath, "utf8");
+  } catch {
+    return undefined;
+  }
+}
+
 // Removes a lock left behind by a writer that is gone. Only the contender holding the take-over guard named after the
 // judged owner may remove it, and only while the lock still carries that owner: a gone owner never releases, and no
 // lock can be published while its own is in place, so a live writer's lock is never removed or moved. A guard left by
 // a contender that is gone is taken over the same way.
 function takeOverAbandoned(lockPath: string, candidate: string): void {
   try {
-    const owner = readFileSync(lockPath, "utf8");
+    const owner = readLockOwner(lockPath);
+    if (owner === undefined) {
+      return;
+    }
     const [pidText, ticksText] = owner.split(":");
     const pid = Number(pidText);
     const abandoned =
@@ -536,7 +549,7 @@ function takeOverAbandoned(lockPath: string, candidate: string): void {
       return;
     }
     try {
-      if (readFileSync(lockPath, "utf8") === owner) {
+      if (readLockOwner(lockPath) === owner) {
         rmSync(lockPath, { force: true });
       }
     } finally {

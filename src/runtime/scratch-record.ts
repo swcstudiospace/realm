@@ -2,8 +2,9 @@
 // (src/budgets/footprint.ts) can count the bytes written under /scratch without an engine call. The record is
 // <stateDir>/scratch-dirs/<sessionId>. A record whose directory is gone counts as zero bytes.
 
-import { mkdirSync, readFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, mkdirSync, openSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
+import { makeRealmError } from "../core/errors.js";
 import { atomicWriteFile, observeSha256 } from "../fs/atomic-write.js";
 import { bindRoot } from "../fs/root.js";
 import { recordFileName } from "../session/paths.js";
@@ -32,17 +33,28 @@ export function recordScratchDir(stateDir: string, sessionId: string, inspect: L
   atomicWriteFile(target, `${hostDir}\n`, { expectedPriorSha256: observeSha256(target) });
 }
 
-// The recorded directory, or undefined when none is recorded or the record does not name an absolute path.
+// The recorded directory, or undefined when none is recorded or the record does not name an absolute path. A record that
+// is a symbolic link, is not a regular file or cannot be read is SCHEMA_INVALID, so a planted link cannot choose the
+// directory the footprint walks.
 export function readScratchDir(stateDir: string, sessionId: string): string | undefined {
   recordFileName(sessionId);
+  let fd: number | undefined;
   let text: string;
   try {
-    text = readFileSync(join(stateDir, DIRECTORY, sessionId), "utf8");
+    fd = openSync(join(stateDir, DIRECTORY, sessionId), constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    if (!fstatSync(fd).isFile()) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    text = readFileSync(fd, "utf8");
   } catch (error: unknown) {
     if (error instanceof Error && "code" in error && error.code === "ENOENT") {
       return undefined;
     }
-    throw error;
+    throw makeRealmError("SCHEMA_INVALID");
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd);
+    }
   }
   const hostDir = text.trimEnd();
   return isAbsolute(hostDir) ? hostDir : undefined;
