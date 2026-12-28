@@ -80,3 +80,16 @@ being checked.
 
 [`scripts/continuum/`](../scripts/continuum/README.md) copies this ledger into the estate ledger and flow. It is run by
 an operator and is not part of the daemon.
+
+## Delta-thread reconciliation (v19.0, Phase 121)
+
+`reconcile.ts` is the pure rule that combines the edits several delta threads (worktree-bound sessions) made
+against one base text of a file. It never rejects a concurrent edit: disjoint edits all apply; edits whose
+ranges overlap (or an insertion on or inside a replaced span) form one group whose combined span is replaced
+by each member's text in arrival order (`seq`, then thread id). Two insertions at one point both land, in
+arrival order, with no notice. Every overlap group returns one notice naming its threads and its span on the
+base; the ledger record and the live steering notice are the caller's (the dispatcher write-path row joins
+the flows table when that wiring lands).
+
+Malformed input is `SCHEMA_INVALID`: an edit whose range lies outside the base, `end < start`, a non-integer
+or negative `seq`, an empty or over-long thread id, or two edits sharing one `(threadId, seq)` arrival key.
