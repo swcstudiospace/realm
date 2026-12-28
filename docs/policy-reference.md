@@ -1199,6 +1199,7 @@ proof states what Realm found, not who issued it.
     call names one root: mixing grants, or a grant and the workspace, is refused.
   - A sandbox built while the grant is active mounts it at `/grants/<directory name>-<id8>` at the grant's scope.
   - `realm ssh-session` adds it to the confined session's Landlock rules (`docs/integration/muse-ssh.md`).
+  - Rollback does not reach a granted directory: a write through a grant captures no pre-image, so a plan stops there.
 - **Revocation and expiry:** the tool router stops resolving the prefix at once. A confined session or a sandbox that
   already holds the directory keeps it until it exits or is next built, because Landlock rules are immutable and
   mounts of a live container are not changed.

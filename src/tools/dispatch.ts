@@ -450,7 +450,7 @@ export class ToolDispatcher {
     const route = this.#grantRoute(rawPath);
     return route === undefined
       ? { workspace, path: rawPath }
-      : { workspace: routedWorkspaceOf(workspace, route, rawPath, this.deps.admitPath), path: route.remainder };
+      : { workspace: routedWorkspaceOf(workspace, route, this.deps.admitPath), path: route.remainder };
   }
 
   // Dispatches by tool key. Every ToolCall member has a branch; a value that matches none is refused (TOOL-03).

@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSy
 import { dirname, join } from "node:path";
 import type { DirectoryGrant } from "../../src/contract/validate.js";
 import type { ReadResult } from "../../src/fs/read.js";
+import { readPreImage } from "../../src/rollback/store.js";
 import type { ToolOutcome } from "../../src/tools/dispatch.js";
 import { makeRealmError } from "../../src/core/errors.js";
 import type { PinnedRoot } from "../../src/fs/root.js";
@@ -236,4 +237,18 @@ void test("extra slashes after the grant prefix stay inside the grant", async (t
   assert.equal(outcome.outcome, "done", JSON.stringify(outcome));
   const value = (outcome as unknown as { value: ReadResult }).value;
   assert.equal(value.status === "found" && Buffer.from(value.content).toString("utf8"), "from the read-only grant");
+});
+
+void test("a write through a grant captures no pre-image, so rollback cannot take a workspace path for the granted file", async (t) => {
+  const { h, rwDir } = setup(t);
+  const granted = await h.dispatcher.call({ write: { path: `${RW_PREFIX}/shared.txt`, content: "changed through the grant" } });
+  assert.equal(granted.outcome, "done", JSON.stringify(granted));
+  const own = await h.dispatcher.call({ write: { path: "own.txt", content: "in the workspace" } });
+  assert.equal(own.outcome, "done", JSON.stringify(own));
+  const captured = h
+    .auditLines()
+    .filter((line) => line.tool === "write" && line.phase === "admission")
+    .map((line) => readPreImage(h.stateDir, SESSION, String(line.correlationId))?.path);
+  assert.deepEqual(captured, [undefined, "own.txt"]);
+  assert.equal(readFileSync(join(rwDir, "shared.txt"), "utf8"), "changed through the grant");
 });

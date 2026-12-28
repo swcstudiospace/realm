@@ -210,7 +210,7 @@ export function planRollback(input: PlanInput): RollbackPlan {
         seq: record.seq,
         correlationId: record.correlationId,
         tool: record.tool,
-        reason: "no pre-image: the call predates capture, or its record was pruned",
+        reason: "no pre-image: the call predates capture, wrote through a directory grant, or its record was pruned",
       };
       continue;
     }

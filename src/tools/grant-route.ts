@@ -114,28 +114,22 @@ export function admitUnder(
 }
 
 // The workspace deps one routed file call runs with: the grant's pinned root, its scope (the write refusal for a read-only
-// grant lives in workspace.ts), its id as the audit root fact, and the phase admission under the grant root. The pre-image
-// capture keeps the caller's original path, so a grant write is recorded under the path the caller named.
+// grant lives in workspace.ts), its id as the audit root fact, and the phase admission under the grant root. No pre-image
+// is captured: rollback replays against the workspace root and cannot reach a granted directory, so without a capture
+// its plan stops at a grant write instead of treating the workspace path of the same name as the file.
 export function routedWorkspaceOf(
   workspace: WorkspaceDeps,
   route: GrantRoute,
-  rawPath: string,
   admitPath: ((relPath: string, root?: PinnedRoot) => void) | undefined,
 ): WorkspaceDeps {
   const admit = admitUnder(admitPath, route);
-  const preWrite = workspace.preWrite;
+  const routable: { -readonly [Key in keyof WorkspaceDeps]: WorkspaceDeps[Key] } = { ...workspace };
+  delete routable.preWrite;
   return {
-    ...workspace,
+    ...routable,
     boundRoot: route.root,
     grantScopeAt: route.scopeAt,
     rootFact: route.grant.id,
     ...(admit === undefined ? {} : { admitPath: admit }),
-    ...(preWrite === undefined
-      ? {}
-      : {
-          preWrite: (observation) => {
-            preWrite({ ...observation, path: rawPath });
-          },
-        }),
   };
 }
