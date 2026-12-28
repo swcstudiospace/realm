@@ -350,7 +350,7 @@ void test("ssh-session threads a probed ABI 4 into the real rules: no CONNECT le
   assert.deepEqual(rules.connect, []);
   assert.ok(rules.readWrite.includes(fx.workspace));
   // The controlling terminal is writable; the shared /tmp is not.
-  assert.ok(rules.readWrite.includes("/dev/tty"));
+  assert.deepEqual(rules.devices, ["/dev/tty"]);
   assert.equal(rules.readWrite.includes("/tmp"), false);
   assert.deepEqual(result.confinement, { landlockAbi: 4, connect: false });
   const audit = readFileSync(join(fx.stateDir, "audit", fx.sessionId + ".jsonl"), "utf8");
