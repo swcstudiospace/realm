@@ -1,8 +1,8 @@
 // Realm Continuum delta-thread reconciliation (milestone v19.0, Phase 121): the pure rule that combines the edits
 // several delta threads made against one base text of a file. No concurrent edit is ever rejected: disjoint edits
 // all apply, and edits whose ranges overlap are combined (each edit's codeblock is added to the source in arrival
-// order) with one notice naming the threads. The caller owns I/O, the ledger record and the steering notice; this
-// module has no I/O and no clock. See docs/continuum.md.
+// order) with one notice naming the threads when more than one thread is involved. The caller owns I/O, the
+// ledger record and the steering notice; this module has no I/O and no clock. See docs/continuum.md.
 
 import { makeRealmError } from "../core/errors.js";
 import { isBoundedText } from "./machine.js";
@@ -31,7 +31,7 @@ export interface ReconcileResult {
   readonly text: string;
   /** The edits in the order their text was placed in the result. */
   readonly applied: readonly DeltaEdit[];
-  /** One notice for every combined overlap group; disjoint edits and two inserts at one point make none. */
+  /** One notice for every combined overlap group spanning more than one thread; same-thread overlaps make none. */
   readonly notices: readonly ReconcileNotice[];
 }
 
@@ -42,6 +42,10 @@ interface Group {
 }
 
 const THREAD_ID_MAX_CHARS = 128;
+// Input bounds consistent with the bounded-text floors elsewhere in src/continuum: a reconciliation over more
+// edits, or more total edit text, than this is malformed and fails closed before any grouping work.
+const MAX_EDITS = 1024;
+const MAX_TOTAL_TEXT_CHARS = 1_048_576;
 
 function invalid(): never {
   throw makeRealmError("SCHEMA_INVALID");
@@ -96,48 +100,42 @@ function checkEdit(raw: unknown, baseLength: number): DeltaEdit {
   return { threadId, seq, start, end, text };
 }
 
-// Two edits overlap when their replacement spans share a character, or an insertion sits inside or on the edge of
-// a replaced span. Two insertions at the same point do not overlap: both land, in arrival order, without a notice.
-function overlaps(a: DeltaEdit, b: DeltaEdit): boolean {
-  const aEmpty = a.start === a.end;
-  const bEmpty = b.start === b.end;
-  if (aEmpty && bEmpty) {
-    return false;
+// Whether `edit` overlaps the open group's span. The group's span is the continuous union of its members'
+// spans, so a non-empty edit overlaps it exactly when it starts before the span ends (edits arrive in position
+// order), and an insertion overlaps it exactly when it sits strictly inside the span. An insertion on a span's
+// edge, two insertions at one point, and two spans that only touch therefore stay separate groups.
+function overlapsGroup(group: Group, edit: DeltaEdit): boolean {
+  if (edit.start === edit.end) {
+    return group.start < edit.start && edit.start < group.end;
   }
-  if (aEmpty) {
-    return b.start <= a.start && a.start <= b.end;
-  }
-  if (bEmpty) {
-    return a.start <= b.start && b.start <= a.end;
-  }
-  return a.start < b.end && b.start < a.end;
+  return edit.start < group.end;
 }
 
-// Connected components of the overlap relation, in base-text order. An edit joins every overlapping group and
-// those groups merge, so a chain of overlaps (or an insertion on a shared boundary) stays one group.
+// Connected components of the overlap relation by one sweep in base-text order: only the last group can still
+// gain a member, because every later edit starts at or after the current edit's start. A boundary insertion
+// never bridges its two neighbours into one group.
 function groupEdits(edits: readonly DeltaEdit[]): Group[] {
   const groups: Group[] = [];
   for (const edit of [...edits].sort(byPosition)) {
-    const matching = groups.filter((group) => group.members.some((member) => overlaps(member, edit)));
-    const target = matching[0];
-    if (target === undefined) {
+    const target = groups[groups.length - 1];
+    if (target !== undefined && overlapsGroup(target, edit)) {
+      target.members.push(edit);
+      target.start = Math.min(target.start, edit.start);
+      target.end = Math.max(target.end, edit.end);
+    } else {
       groups.push({ members: [edit], start: edit.start, end: edit.end });
-      continue;
     }
-    target.members.push(edit);
-    for (const other of matching.slice(1)) {
-      target.members.push(...other.members);
-      target.start = Math.min(target.start, other.start);
-      target.end = Math.max(target.end, other.end);
-      groups.splice(groups.indexOf(other), 1);
-    }
-    target.start = Math.min(target.start, edit.start);
-    target.end = Math.max(target.end, edit.end);
   }
-  // Two insertions at one point stay separate groups: the earlier arrival goes first.
+  // An insertion group at a span's start lands before that span's text; two insertions at one point stay
+  // separate groups, and the earlier arrival goes first.
   return groups.sort((a, b) => {
     if (a.start !== b.start) {
       return a.start - b.start;
+    }
+    const aEmpty = a.start === a.end;
+    const bEmpty = b.start === b.end;
+    if (aEmpty !== bEmpty) {
+      return aEmpty ? -1 : 1;
     }
     return byArrival(earliest(a.members), earliest(b.members));
   });
@@ -164,12 +162,17 @@ function earliest(members: readonly DeltaEdit[]): DeltaEdit {
  * rejected for overlapping, every edit's text is in the result, and the same input always yields the same result.
  */
 export function reconcileDeltas(base: string, edits: readonly DeltaEdit[]): ReconcileResult {
-  if (typeof base !== "string" || !Array.isArray(edits)) {
+  if (typeof base !== "string" || !Array.isArray(edits) || edits.length > MAX_EDITS) {
     invalid();
   }
   const checked = edits.map((raw) => checkEdit(raw, base.length));
   const seen = new Set<string>();
+  let totalTextChars = 0;
   for (const edit of checked) {
+    totalTextChars += edit.text.length;
+    if (totalTextChars > MAX_TOTAL_TEXT_CHARS) {
+      invalid();
+    }
     const key = `${edit.threadId}\u0000${String(edit.seq)}`;
     if (seen.has(key)) {
       // Two edits with one arrival key have no defined order; refuse rather than guess.
@@ -190,13 +193,14 @@ export function reconcileDeltas(base: string, edits: readonly DeltaEdit[]): Reco
     }
     cursor = group.end;
     applied.push(...members);
-    if (members.length > 1) {
-      const threads: string[] = [];
-      for (const member of members) {
-        if (!threads.includes(member.threadId)) {
-          threads.push(member.threadId);
-        }
+    const threads: string[] = [];
+    for (const member of members) {
+      if (!threads.includes(member.threadId)) {
+        threads.push(member.threadId);
       }
+    }
+    // Only a cross-thread overlap is a reconciliation notice; one thread's own overlapping edits are not.
+    if (threads.length > 1) {
       notices.push({ kind: "overlap", threads, start: group.start, end: group.end });
     }
   }

@@ -69,6 +69,44 @@ void test("adjacent edits and a single insertion stay separate", () => {
   assert.deepEqual(inserted.notices, []);
 });
 
+void test("an insertion on the shared boundary of two replacements lands between them, with no notice", () => {
+  const left = edit("t1", 1, 0, 2, "AA");
+  const right = edit("t2", 2, 2, 4, "CC");
+  const between = edit("t3", 3, 2, 2, "-");
+  // Arrival order puts the insertion last; its position is between the two replacements.
+  const result = reconcileDeltas("abcd", [left, right, between]);
+  assert.equal(result.text, "AA-CC");
+  assert.deepEqual(result.applied, [left, between, right]);
+  assert.deepEqual(result.notices, []);
+
+  const inserted = edit("t2", 2, 0, 0, "X");
+  const replaced = edit("t1", 1, 0, 2, "YY");
+  const atStart = reconcileDeltas("ab", [replaced, inserted]);
+  assert.equal(atStart.text, "XYY");
+  assert.deepEqual(atStart.applied, [inserted, replaced]);
+  assert.deepEqual(atStart.notices, []);
+});
+
+void test("overlapping edits from one thread combine without an overlap notice", () => {
+  const replace = edit("t1", 1, 1, 3, "REPL");
+  const insert = edit("t1", 2, 2, 2, "INS");
+  const result = reconcileDeltas("abcd", [replace, insert]);
+  assert.equal(result.text, "aREPLINSd");
+  assert.deepEqual(result.applied, [replace, insert]);
+  assert.deepEqual(result.notices, []);
+});
+
+void test("more edits or more total edit text than the caps is SCHEMA_INVALID", () => {
+  const many = Array.from({ length: 1025 }, (_, seq) => edit("t1", seq, 0, 0, ""));
+  assert.throws(() => reconcileDeltas("ab", many), refused("SCHEMA_INVALID"));
+
+  const oversized = edit("t1", 1, 0, 0, "x".repeat(1_048_577));
+  assert.throws(() => reconcileDeltas("ab", [oversized]), refused("SCHEMA_INVALID"));
+
+  const overTotal = [edit("t1", 1, 0, 0, "x".repeat(600_000)), edit("t2", 2, 0, 0, "y".repeat(600_000))];
+  assert.throws(() => reconcileDeltas("ab", overTotal), refused("SCHEMA_INVALID"));
+});
+
 void test("no edits returns the base unchanged", () => {
   assert.deepEqual(reconcileDeltas("abc", []), { text: "abc", applied: [], notices: [] });
 });
