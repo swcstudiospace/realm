@@ -1,11 +1,12 @@
-// The warm sandbox pool (Realm 20, E7, SPE-51404). The pool keeps up to `warmPool.size` cap-counted warm slots ready so
-// that binding a session claims a slot that is already proven instead of starting from nothing.
+// The warm sandbox pool (Realm 20, E7, SPE-51404). The pool keeps up to `warmPool.size` cap-counted warm slots: recent
+// evidence that the platform probed ready for the pinned image.
 //
-// What this pool is, and is not. It is a readiness-evidence pool, not a pool of pre-started sandboxes: it gives a claimant no
-// start-latency benefit beyond skipping one platform probe, it has no wait queue at the cap (a request at the cap evicts a slot
-// or is refused at once), and no cold-versus-warm timing is measured. The age of a slot is wall-clock time persisted in its
-// file, so it is validated rather than trusted: a slot dated in the future beyond a small skew, or ready before it was
-// created, is never offered, and the size policy is enforced on every replenishment and claim, not only at start.
+// What this pool is, and is not. It is a readiness-evidence pool, not a pool of pre-started sandboxes: it gives a bind no
+// start-latency benefit (the bind re-probes the platform on every up since FF-K-5, so stale slot evidence can never mask a
+// typed platform refusal), it has no wait queue at the cap (a request at the cap evicts a slot or is refused at once), and
+// no cold-versus-warm timing is measured. The age of a slot is wall-clock time persisted in its file, so it is validated
+// rather than trusted: a slot dated in the future beyond a small skew, or ready before it was created, is never kept as
+// usable, and the size policy is enforced on every replenishment and at adopt, not only at start.
 //
 // What a warm slot is, and what it is not. The compute driver mounts a sandbox's workspace at create: the sandbox name
 // realm-<sessionId>, its scratch volume, its workspace registry entry and its seccomp and secret material are all keyed by
@@ -13,10 +14,9 @@
 // therefore serve only the one session id it was created for, so the pool pre-creates no container. A slot is the part of a
 // cold bind that does not depend on the workspace: a durable, cap-counted record (`<stateDir>/warm/w<12 hex>.json`) that the
 // container platform probed ready at fill time for the configured digest-pinned image. It holds no workspace, no pin, no
-// token and no path, so nothing from the warm period can leak into a claimant. A claim consumes the slot exactly once (an
-// atomic rename of its file) and hands its cap slot and its readiness evidence to the claimant's normal bind, which still
-// pins the claimant's workspace, builds its own handle and mints its own capability token. A driver verb that rebinds a
-// workspace would let slots carry containers later; the claim contract below would not change.
+// token and no path. No bind consumes a slot: the bind's own ledger reservation takes its capacity unit and it re-probes
+// the platform, so a slot leaves the pool only by eviction (a bound request at the cap, expiry, another image, a smaller
+// or disabled pool), each an atomic rename of its file.
 //
 // The cap. The pool owns no cap of its own: the daemon's AdmissionLedger counts the slot ids this module lists beside the
 // session records, so warm and bound sandboxes together can never exceed MAX_CONCURRENT_SESSIONS. The pool fills only while
@@ -49,23 +49,22 @@ const WARM_FILL_BACKOFF_MS = 500;
 // The default replenishment cadence.
 const WARM_TICK_MS = 15_000;
 // A slot's readiness time may lead the daemon's clock by this much (jitter between two processes) and still count as fresh,
-// at age 0. A slot dated further ahead is a stepped-back clock or a forged file: it proves nothing and is reaped. A claimed
+// at age 0. A slot dated further ahead is a stepped-back clock or a forged file: it proves nothing and is reaped. A kept
 // slot's evidence can therefore be up to maxAgeMs plus this skew old, measured from the writer's clock.
 const WARM_FUTURE_SKEW_MS = 30_000;
 
-// Why a slot left the pool without being claimed.
+// Why a slot left the pool.
 export type WarmEvictReason = "capacity" | "expired" | "image-changed" | "resized" | "malformed" | "disabled";
 
 // What the pool reports to its observer (the daemon turns each into one log line and one metric).
 export type WarmPoolEvent =
   | { readonly kind: "fill"; readonly slotId: string }
   | { readonly kind: "fill-failure"; readonly code: ErrorCode }
-  | { readonly kind: "claim"; readonly slotId: string; readonly ageMs: number }
   | { readonly kind: "evict"; readonly slotId: string; readonly reason: WarmEvictReason }
   | { readonly kind: "adopt"; readonly adopted: number; readonly reaped: number }
   | { readonly kind: "cleanup-failed"; readonly slotId: string; readonly code: ErrorCode };
 
-// The audit hooks of one claim or eviction attempt. begin runs before the slot is consumed (a throw aborts the attempt and
+// The audit hooks of one eviction attempt. begin runs before the slot is consumed (a throw aborts the attempt and
 // consumes nothing); end runs exactly once after every begin: "ok" when the slot was consumed, a catalogue code when the
 // attempt lost the slot to a concurrent consumer.
 export interface WarmAuditHooks {
@@ -79,13 +78,6 @@ export interface WarmSlot {
   readonly readyAtMs: number;
   // The digest-pinned image the platform was probed for.
   readonly image: string;
-}
-
-// What a claim returns: the slot's readiness evidence, for the claimant's bind and for the audit join.
-export interface WarmClaim {
-  readonly slotId: string;
-  readonly readyAtMs: number;
-  readonly ageMs: number;
 }
 
 export interface WarmFillReport {
@@ -178,7 +170,7 @@ function readSlot(dir: string, slotId: string): SlotRead {
 }
 
 // Reads every slot file under the state directory: the valid slots, and the ids of the corrupt ones. A slot that vanishes
-// between the listing and the read (a concurrent claim) is in neither. The doctor item reads the pool through this too.
+// between the listing and the read (a concurrent eviction) is in neither. The doctor item reads the pool through this too.
 export function scanWarmSlots(stateDir: string): { readonly valid: WarmSlot[]; readonly malformedIds: string[] } {
   const dir = warmPoolDirOf(stateDir);
   const valid: WarmSlot[] = [];
@@ -221,9 +213,9 @@ export class WarmPool {
   readonly #newSlotId: () => string;
   readonly #sleep: (ms: number) => Promise<void>;
   #inflight: Promise<WarmFillReport> | undefined;
-  // Slot files may exist on disk that the claim, eviction and replenishment paths of a disabled pool must remove. Set by a
+  // Slot files may exist on disk that the eviction and replenishment paths of a disabled pool must remove. Set by a
   // write and by every read of the directory (the ledger's slotIds() reads it on every reservation), and cleared when a read
-  // finds none. The consume paths (claim, evictOne, trim, reap) do not clear it: after they empty the directory the flag can
+  // finds none. The consume paths (evictOne, trim, reap) do not clear it: after they empty the directory the flag can
   // stay set until the next read, which costs one extra listing and never a wrong count. The cap count never relies on it.
   #held = false;
   #stopTimer: (() => void) | undefined;
@@ -250,28 +242,6 @@ export class WarmPool {
 
   count(): number {
     return this.slotIds().length;
-  }
-
-  // Claims one slot for a bound session, exactly once. Only a slot that is not expired and was probed for the current image
-  // is offered, freshest first; the consumption is an atomic rename of the slot's file, so two concurrent claimants (in this
-  // process or another) never take the same slot: the loser moves on to the next slot or returns undefined (a cold bind).
-  claim(hooks?: WarmAuditHooks): WarmClaim | undefined {
-    if (this.#disabled()) {
-      this.#retire();
-      return undefined;
-    }
-    const nowMs = this.#options.now();
-    this.#reapInvalid(nowMs);
-    this.#trimExcess(nowMs);
-    const offered = this.#usableByFreshness(nowMs);
-    for (const slot of offered) {
-      if (this.#consume(slot.slotId, hooks)) {
-        const ageMs = Math.max(0, nowMs - slot.readyAtMs);
-        this.#observe({ kind: "claim", slotId: slot.slotId, ageMs });
-        return { slotId: slot.slotId, readyAtMs: slot.readyAtMs, ageMs };
-      }
-    }
-    return undefined;
   }
 
   // Frees one cap slot for a bound request that would otherwise be refused for capacity: a corrupt or expired slot first (it
@@ -435,7 +405,7 @@ export class WarmPool {
     return this.#options.policy().size === 0;
   }
 
-  // The pool may hold slot files to claim or evict: it is on, or it is off and has slots left to remove.
+  // The pool may hold slot files to evict: it is on, or it is off and has slots left to remove.
   #active(): boolean {
     return !this.#disabled() || this.#held;
   }
@@ -464,7 +434,7 @@ export class WarmPool {
     return Math.min(slot.readyAtMs, nowMs);
   }
 
-  // The slots that may be offered (current image, inside the readiness window), freshest first.
+  // The slots that may be kept (current image, inside the readiness window), freshest first.
   #usableByFreshness(nowMs: number): WarmSlot[] {
     return this.#readAll()
       .valid.filter((slot) => this.#usable(slot, nowMs))
@@ -473,8 +443,8 @@ export class WarmPool {
 
   // Enforces the policy size on the usable slots that remain: the freshest `size` are kept and the rest are consumed (a
   // smaller or disabled pool). Only usable slots are ranked, so a stale or wrong-image slot never takes a place a usable one
-  // needed (reapInvalid removes those). Run at adopt, at every replenishment and at every claim, so a slot count beyond the
-  // size, however it came about, does not outlive the next of those.
+  // needed (reapInvalid removes those). Run at adopt and at every replenishment, so a slot count beyond the size, however it
+  // came about, does not outlive the next of those.
   #trimExcess(nowMs: number): { readonly kept: number; readonly trimmed: number } {
     const target = this.#options.policy().size;
     const keep = this.#usableByFreshness(nowMs);

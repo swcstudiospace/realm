@@ -753,8 +753,8 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
         throw makeRealmError("STARTUP_BUDGET_EXCEEDED");
       }
     }
-    // A new session claims one warm slot first (E7): its cap slot and its proven platform readiness pass to this bind.
-    const claimed = entry === null && !ledger.isCommitted(sessionId) ? warm.claimFor(sessionId) : undefined;
+    // A bind claims no warm slot (E7): the reservation below takes its own capacity unit (at the bound, the ledger's
+    // warm.evict frees one first), and the probe runs on every bind (FF-K-5), so consuming a slot would only shrink the pool.
     const fresh = reserveAdmission(ledger, sessionId);
     // A reservation this request created is released when no container can exist for the id.
     const releaseFresh = (): void => {
@@ -763,17 +763,16 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
       }
     };
     try {
-      const probeResult = claimed === undefined ? await probe() : { ok: true as const };
+      const probeResult = await probe();
       if (!probeResult.ok) {
         throw makeRealmError(probeResult.code);
+      }
+      if (isDownRequested()) {
+        throw makeRealmError("REALM_STOPPING");
       }
     } catch (error: unknown) {
       releaseFresh();
       throw error;
-    }
-    if (isDownRequested()) {
-      releaseFresh();
-      throw makeRealmError("REALM_STOPPING");
     }
     let current = entry;
     if (current === null) {

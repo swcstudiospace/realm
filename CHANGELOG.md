@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.68] - 2026-12-28
+
+### Fixed
+- fix(warm-pool): a warm claim no longer replaces the platform probe (FF-K-5) (#490) (a593606b)
+
 ## [0.18.67] - 2026-12-27
 
 ### Changed
