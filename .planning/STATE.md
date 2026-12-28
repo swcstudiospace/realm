@@ -846,3 +846,17 @@ Incident note, not a decision: while reading usage, I ran `state.signal-waiting`
 - Branch pushed 2026-12-01 (owner-authorized 'merge it is'): origin/feat/stage-70-desktop-image at 11ae91b (2 commits: feat(desktop) 1851eec + docs(planning) 11ae91b; fast-forward, no force). NOT opened: PR into main (human opens; ship flow decides merge method; breaking-change guard runs on the PR — no '!' markers in subjects, nothing breaking). NOT merged (human merges only; never gh pr merge by agent). After merge + live-tree deploy: resume 64-U7, 71-U5, 72-76. Run63b second drill dispatched; P9 + tracker mirrors still open.
 
 - Autonomous 2026-12-01 session (dual-host program continuation): kickoff q1-q4 persisted into sessions/01a23156-…xml (validated host identity, rootless container, fail-closed fast, existing trackers). Graph ut-0fecf98e5e executed in 4 waves (n1 dual-host-requirements.md, n3 startup-options.md (C opt-in layered), n5 ambiguities.md (q1-q4 CLOSED), n2 decomposition.md (U1-U7), n4 verification.md, n6 risks.md, n7 execution-plan.md). Waves 2-6 code landed in commits 94dabed (U5 validate/redact, 16 tests), dc1a5a9 (U1 host-context gate, 9 tests), db0f919 (U2 lifecycle+U3 dormant, 32 tests), ebdb82a (U4 Autonogrammer session, 14 tests), 0e01c6d (U6 status, 10 tests), e21e996 (Wave 6 review suite, 12 cases; 96/96 green overall), 71e9baa (export-usage allowlist +8 seams/-2 stale), a12cef4 (Phase 72 Input path, 7 tests), 86959b6 (Phase 73 Autonogrammer interface, 16 tests). Corrections via corrective units: redact lint (sink), empty-options TypeError, audit spread exactOptionalPropertyTypes, TS readonly push, 16 literal-comparison lint sites. PR #285: PR body breaking-declaration fixed ([x] -> [ ]), Verify red case fixed (doctor desktop-last contract, 4 test files), Run63c 63-VERIFICATION.md committed. Phase 70 G5 + Phase 71 U5 live runs remain gated on merge + live-tree deploy.
+
+## v19.0 kickoff — Multi-agent Realm fabric (2026-12-28)
+
+- Commissioned by the owner on 2026-12-28: several Agents, Bots and Super Intelligences connect to the Dedicated
+  Server; a project folder becomes one Realm shared through delta threads (worktrees); concurrent file edits are
+  reconciled by the Realm Continuum and announced by live session steering (never rejected); isolation gains a
+  `standard` tier (host-wide, air-gapped, Substrate MCP as the only door) beside `workspace`; sandboxes run as
+  Kata guests scheduled by Nomad inside the HashiCorp suite; a public MCP gateway at realm.swcstudio.space/mcp
+  hands bots their scoped credentials.
+- Milestone v19.0 added to `.planning/ROADMAP.md` with phases 119-125 (unchecked) and FAB-01..FAB-20 in
+  `.planning/REQUIREMENTS.md`; each phase carries a PRD file under `.planning/phases/<N>-<slug>/<N>-PRD.md`.
+  v18.0 stays as recorded (owner-held, audit DRAFT) and is not re-opened or completed by this kickoff.
+- No phase is claimed complete and no deploy is claimed; the first build slice is Phase 121
+  (`src/continuum/reconcile.ts`, pure reconciliation core) on branch `feat/realm-fabric-v19`.

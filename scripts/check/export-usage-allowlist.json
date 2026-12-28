@@ -1556,6 +1556,16 @@
       "file": "src/runtime/driver/sandbox-binding.ts",
       "name": "grantDestinationOf",
       "reason": "Realm for AI Surfaces test-only seam: the pure grant-destination derivation the create and both verifiers share, referenced by the grant mount tests"
+    },
+    {
+      "file": "src/continuum/reconcile.ts",
+      "name": "DeltaEdit",
+      "reason": "v19 P121 test-only seam: the edit shape reconcileDeltas consumes; the write-path wiring in the next unit imports it, the reconciliation tests exercise it first"
+    },
+    {
+      "file": "src/continuum/reconcile.ts",
+      "name": "reconcileDeltas",
+      "reason": "v19 P121 test-only seam: the delta-thread reconciliation core, pinned by test/continuum/reconcile.test.ts; the dispatcher write path that calls it lands in the same phase"
     }
   ]
 }
