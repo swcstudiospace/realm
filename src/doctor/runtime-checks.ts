@@ -3,6 +3,7 @@
 // require manual recovery, not reinitialization. This module reads no process environment: the caller hands env in.
 
 import { lstatSync, readFileSync } from "node:fs";
+import { isIP } from "node:net";
 import { connect as tlsConnect } from "node:tls";
 import { isAbsolute, dirname } from "node:path";
 import { dialWithin } from "../core/timeout.js";
@@ -115,7 +116,10 @@ export function defaultConnectGateway(endpoint: string, caPath: string, timeoutM
     const port = url.port === "" ? 443 : Number(url.port);
     // The certificate must chain to the configured CA and name the endpoint host. Node verifies both by default, and `ca`
     // replaces the system roots, so only REALM_DRIVER_GATEWAY_CA is trusted.
-    const socket = tlsConnect({ host: url.hostname, port, servername: url.hostname, ca });
+    // TLS refuses an IP address as a server name (Node 26 throws), and URL keeps an IPv6 literal's brackets. Without a
+    // server name Node checks the certificate against the address itself.
+    const host = url.hostname.replace(/^\[(.*)\]$/, "$1");
+    const socket = tlsConnect({ host, port, ...(isIP(host) === 0 ? { servername: host } : {}), ca });
     const timer = setTimeout(() => {
       socket.destroy();
       reject(makeRealmError("OPENSHELL_GATEWAY_LOST"));
