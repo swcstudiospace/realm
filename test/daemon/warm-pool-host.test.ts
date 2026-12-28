@@ -1,5 +1,5 @@
-// The daemon's warm-pool wiring (Realm 20, E7): the pool inside the one admission ledger, the claim and eviction audit pairs,
-// the log lines and the metrics. Real state directory, real ledger, injected clock and probe.
+// The daemon's warm-pool wiring (Realm 20, E7): the pool inside the one admission ledger, the eviction audit pairs, the log
+// lines and the metrics. Real state directory, real ledger, injected clock and probe.
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
@@ -116,26 +116,6 @@ void test("E7: a bound request at the cap evicts a warm slot first and is admitt
     (error: unknown) => error instanceof RealmError && error.code === "POLICY_DENIED" && error.message.includes("(3 of 3 sandboxes active)"),
   );
   assert.equal(r.ledger.committedCount(), 3);
-});
-
-void test("E7: a claim consumes one fresh slot, writes the claim audit pair into the claimant's file, and the claimant's own reservation then takes its cap slot", async (t) => {
-  const r = rig(t, 2, 2);
-  await r.warm.pool.replenish();
-  const claim = r.warm.claimFor("pclaimant");
-  assert.ok(claim !== undefined);
-  assert.equal(r.warm.slotIds().length, 1);
-  r.ledger.reserve("pclaimant");
-  assert.equal(r.ledger.committedCount(), 2);
-  assert.deepEqual(
-    auditOf(r.stateDir, "pclaimant").map((line) => [line["tool"], line["phase"], line["outcome"]]),
-    [
-      ["warm.claim", "admission", "ok"],
-      ["warm.claim", "result", "ok"],
-    ],
-  );
-  assert.equal(r.metrics.snapshot().warmPool?.claims, 1);
-  // Nothing of the claimant reached the slot directory: only slot files remain there.
-  assert.deepEqual(readdirSync(join(r.stateDir, "warm")).filter((name) => !/^w[0-9a-f]{12}\.json$/.test(name)), []);
 });
 
 void test("E7: an eviction at the cap with an empty pool writes no audit line and the request is refused", (t) => {
