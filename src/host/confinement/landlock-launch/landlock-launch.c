@@ -67,6 +67,7 @@
 #define KIND_CONNECT 3
 #define KIND_LIST 4
 #define KIND_FILE_RO 5
+#define KIND_DEV 6
 
 /* enum landlock_rule_type value, spelled as a literal so older headers work. */
 #define REALM_RULE_PATH_BENEATH 1
@@ -151,6 +152,9 @@ static int kind_from_token(const char *token) {
 	}
 	if (strcmp(token, "CONNECT") == 0) {
 		return KIND_CONNECT;
+	}
+	if (strcmp(token, "DEV") == 0) {
+		return KIND_DEV;
 	}
 	return -1;
 }
@@ -283,6 +287,19 @@ static uint64_t fs_access_for(const struct realm_rule *rule, int abi, bool is_di
 			fail("FILE_RO rule names a directory; FILE_RO grants one exact file");
 		}
 		return LANDLOCK_ACCESS_FS_READ_FILE;
+	case KIND_DEV: {
+		if (is_dir) {
+			fail("DEV rule names a directory; DEV grants one exact device file");
+		}
+		uint64_t access = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE;
+		if (abi > 2) {
+			access |= LANDLOCK_ACCESS_FS_TRUNCATE;
+		}
+		if (abi > 4) {
+			access |= LANDLOCK_ACCESS_FS_IOCTL_DEV;
+		}
+		return access;
+	}
 	default:
 		fail("internal error: bad rule kind");
 	}
@@ -292,8 +309,9 @@ static uint64_t fs_access_for(const struct realm_rule *rule, int abi, bool is_di
  * Every filesystem right this kernel's ABI knows, as the handled set:
  * deny-by-default for all of them, then re-grant per path through rules.
  * REFER is omitted on ABI 1, where the kernel handles it implicitly anyway.
- * IOCTL_DEV (ABI 5) is handled and no rule kind ever grants it: a device file
- * opened inside the confinement, /dev/tty included, takes no device ioctl
+ * IOCTL_DEV (ABI 5) is handled and granted only by the DEV kind, which names
+ * one exact device file (the session rules grant it on /dev/tty alone): every
+ * other device file opened inside the confinement takes no device ioctl
  * (TIOCSTI among them). Descriptors inherited across exec are not covered.
  */
 static uint64_t handled_fs_access(int abi) {
@@ -324,7 +342,7 @@ static void add_path_rule(int ruleset_fd, const struct realm_rule *rule, int abi
 			return;
 		}
 		if (
-			rule->kind == KIND_RW && strcmp(rule->path, "/dev/tty") == 0 &&
+			(rule->kind == KIND_RW || rule->kind == KIND_DEV) && strcmp(rule->path, "/dev/tty") == 0 &&
 			(errno == ENOENT || errno == ENXIO)
 		) {
 			/* Optional terminal device: no device node (ENOENT) or no controlling

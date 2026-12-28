@@ -63,5 +63,6 @@ export function gitConfinementRules(grants: GitGrants, env: EnvironmentLike): Co
     refer: [],
     listOnly: [],
     fileReadOnly: fileReadOnly.filter((path) => existsSync(path)),
+    devices: [],
   };
 }
