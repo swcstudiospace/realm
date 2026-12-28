@@ -67,6 +67,8 @@ export interface SshSessionInput {
   // discovery is unavailable and the pin form is a usage refusal, while the
   // explicit `--workspace` form is unaffected.
   readonly cwd?: string;
+  // The configured secret and sandbox state roots, which no directory grant may cover.
+  readonly protectedRoots?: readonly string[];
 }
 
 export type { SpawnConfinedRequest } from "./ssh-spawn.js";
@@ -630,7 +632,7 @@ export async function runSshSession(words: readonly string[], input: SshSessionI
       }
       const resolvedGrants = resolveEffectiveGrants(grantRecords, selection.workspaceRoot, grantsNow);
       // buildRules compares paths as given; a protected directory behind a symlink is caught here by its real path.
-      const neverGrantable = neverGrantablePaths(input.stateDir, [broker.socketPath], home, input.env["XDG_CONFIG_HOME"]);
+      const neverGrantable = neverGrantablePaths(input.stateDir, [broker.socketPath, ...(input.protectedRoots ?? [])], home, input.env["XDG_CONFIG_HOME"]);
       if (resolvedGrants.grants.some((grant) => overlapsProtectedPath(grant.path, neverGrantable))) {
         throw makeRealmError("POLICY_DENIED");
       }

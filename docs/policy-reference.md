@@ -1183,12 +1183,12 @@ proof states what Realm found, not who issued it.
   `--ttl` above `maxTtlSeconds` is refused. A `--standing` grant outlives the session and needs `standingAllowed`
   true.
 - **What `add` refuses:** a path that is not a directory; `/`; a directory that contains the workspace root; one that
-  overlaps the state directory, the policy file, the control socket, the Muse configuration directory, the agent state
-  directory or the agent bin directory; one that overlaps an active grant (revoke that one first); more than
+  overlaps the state directory, the policy file, the control socket, the configured `secretRoot` or
+  `sandboxStateRoot`, the Muse configuration directory, the agent state directory or the agent bin directory; one that overlaps an active grant (revoke that one first); more than
   `maxGrantsPerSession` active grants; and any grant while the policy sets `allowUnrestrictedUnixSockets` to `true`,
   because a muse-ssh session could then dial the daemon socket. `revoke` under that setting needs a single-use proof
   file that `realm grant-dir revoke` writes in the state directory, which a confined session cannot.
-  A directory inside the workspace root widens nothing.
+  A directory inside the workspace root widens nothing: the file tools give it no `grants/<id8>/` path.
   A grant is pinned to the directory's device and inode: a different directory swapped into the path is not granted.
 - **Using a grant:**
   - The file tools and `git` reach it as `grants/<id8>/<path>`, where `<id8>` is the first eight characters of the

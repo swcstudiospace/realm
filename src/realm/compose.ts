@@ -238,7 +238,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     ...(options.substrate !== undefined ? { substrate: options.substrate } : {}),
     ...(directoryGrantsService === undefined
       ? {}
-      : { grantsForSession: (sessionId: string) => directoryGrantsService.activeFor(sessionId) }),
+      : { grantsForSession: (sessionId: string) => directoryGrantsService.activeFor(sessionId, boundRoot.realPath) }),
     onAuditLine: () => {
       ledger.observe();
     },

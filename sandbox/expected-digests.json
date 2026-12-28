@@ -12,7 +12,7 @@
   },
   "agentosProbe": {
     "path": "/usr/local/lib/realm/agentos-probe.js",
-    "sha256": "54e0e4b296b67edbd3e344e6430d6fe1eb6abb287b47598f5e8a77520c6736f5"
+    "sha256": "49e5eb280420a3551c8f415df4d840248c668d52c0ffc915d718a280c652408a"
   },
   "runCode": {
     "path": "/usr/local/lib/realm/run-code",

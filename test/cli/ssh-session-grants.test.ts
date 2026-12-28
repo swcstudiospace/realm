@@ -79,12 +79,12 @@ interface Run {
   readonly audit: string;
 }
 
-async function run(fx: Fixture, grants: SshSessionOptions["directoryGrants"]): Promise<Run> {
+async function run(fx: Fixture, grants: SshSessionOptions["directoryGrants"], protectedRoots: readonly string[] = []): Promise<Run> {
   const spawns: SpawnConfinedRequest[] = [];
   const inputs: ConfinementInput[] = [];
   const result = await runSshSession(
     ["--workspace", fx.workspace, "--", "muse"],
-    { env: { HOME: fx.home, PATH: "/usr/bin:/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath },
+    { env: { HOME: fx.home, PATH: "/usr/bin:/bin" }, stateDir: fx.stateDir, socketPath: fx.socketPath, protectedRoots },
     {
       attach: () => ({ client: new FakeDaemon({ root: fx.workspace }), refusal: null }),
       spawnConfined: (request) => {
@@ -117,6 +117,14 @@ void test("an active grant folds into the confinement input at its scope and is 
   assert.match(result.audit, /"grants":\[\{"id":"dg-0123456789ab"/);
   assert.ok(result.audit.includes(`"path":"${fx.other}"`), "the admission line records the granted path in the clear");
   assert.match(result.audit, /"scope":"read-only","lifetime":"session"/);
+});
+
+void test("a stored grant over a configured secret root refuses the session before any spawn", async () => {
+  const fx = fixture();
+  const result = await run(fx, () => [grantFor(fx, fx.other, "read-only")], [fx.other]);
+  assert.equal(result.exitCode, 1);
+  assert.match(result.stderr, /POLICY_DENIED/);
+  assert.equal(result.spawns.length, 0);
 });
 
 void test("a swapped directory behind a grant record refuses the session before any spawn", async () => {

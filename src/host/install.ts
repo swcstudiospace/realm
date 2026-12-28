@@ -670,7 +670,7 @@ function writeChanges(plan: HostPlan, ctx: HostEngineContext, createdAt: string)
     if (
       plan.op === "install" &&
       plan.prior !== null &&
-      plan.changes.every((change) => change.action === "noop" || observeSha256(join(home, change.path)) === change.beforeSha256)
+      plan.changes.every((change) => isUntouched(home, change))
     ) {
       writeReceipt(ctx.stateDir, plan.prior.receipt, { expectedPriorSha256: receiptSha });
     }
@@ -683,6 +683,19 @@ function writeChanges(plan: HostPlan, ctx: HostEngineContext, createdAt: string)
     removeReceipt(ctx.stateDir, plan.hostId, plan.prior.sha256);
   }
   return plan.prior?.sha256;
+}
+
+// Whether the disk still holds what the plan found. A target that cannot be observed (replaced by a symlink, say) proves
+// nothing, and must not replace the failure being reported.
+function isUntouched(home: string, change: HostPlan["changes"][number]): boolean {
+  if (change.action === "noop") {
+    return true;
+  }
+  try {
+    return observeSha256(join(home, change.path)) === change.beforeSha256;
+  } catch {
+    return false;
+  }
 }
 
 // Bookkeeping for a plan with nothing to change on disk: it touches no host file and is not audited.

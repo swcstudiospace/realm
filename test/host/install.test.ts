@@ -326,6 +326,22 @@ void test("an upgrade that changes nothing puts the earlier receipt back", async
   assert.equal(readFileSync(receiptPath(r.host.stateDir, "claude"), "utf8"), installed);
 });
 
+void test("a target that can no longer be observed keeps the upgrade's own failure", async (t) => {
+  const r = rig(t);
+  await run(r, "install", fixtureRecipe("json-merge"));
+  const file = join(r.host.configHome, "settings.json");
+  const failing = makeCtx(r.host, r.log, {
+    stageHook: (stage) => {
+      if (stage === "after-pending-receipt") {
+        rmSync(file);
+        symlinkSync(join(r.host.configHome, "elsewhere.json"), file);
+        throw new Error("disk full");
+      }
+    },
+  });
+  await assert.rejects(run(r, "install", UPGRADED_VALUE, false, failing), (error: unknown) => code(error) === "WRITE_NOT_ATOMIC");
+});
+
 void test("an upgrade refused for a concurrent write still knows the installed entry: a retry and an uninstall work", async (t) => {
   for (const next of ["install", "uninstall"] as const) {
     const r = rig(t);

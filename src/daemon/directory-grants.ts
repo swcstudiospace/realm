@@ -39,16 +39,14 @@ import { appendAudit, type AuditEntryInput } from "../audit/log.js";
 import { redactString } from "../audit/redact.js";
 import type { DirectoryGrant, DirectoryGrantCeilingPolicy, DirectoryGrantLifetime, Policy } from "../contract/validate.js";
 import {
-  activeDirectoryGrants,
   assertGrantable,
   directoryGrantCeilingOf,
   directoryGrantDigest,
   grantStatusAt,
-  narrowOverlappingGrants,
-  overlapsProtectedPath,
   parseDirectoryGrantScope,
   parseGrantReason,
   parseGrantTtlSeconds,
+  resolveEffectiveGrants,
 } from "../core/directory-grants.js";
 import { makeRealmError, type ErrorCode } from "../core/errors.js";
 import { bindRoot } from "../fs/root.js";
@@ -169,21 +167,15 @@ export class DirectoryGrants {
     return actual.length === expected.length && timingSafeEqual(actual, expected);
   }
 
-  // The grants that widen the session's access now. The status is derived from the clock on
-  // every call, so an expired grant is never returned, whether or not its timer has fired.
-  // A store that cannot be read widens nothing (and is logged).
-  activeFor(sessionId: string): readonly DirectoryGrant[] {
+  // The grants that widen the session's access now, by the one derivation every enforcement
+  // uses: a grant inside the workspace root widens nothing and is dropped (routing into it
+  // would judge a path like .git relative to the grant and not the workspace), as is one that
+  // contains the root or overlaps the never-grantable set, however it was written. list()
+  // still reports the record itself. The status is derived from the clock on every call, so an
+  // expired grant is never returned. A store that cannot be read widens nothing (and is logged).
+  activeFor(sessionId: string, workspaceRoot: string): readonly DirectoryGrant[] {
     try {
-      const protectedPaths = withRealPaths(this.#options.protectedPaths);
-      // The enforcement-side lattice check: a stored record overlapping the
-      // never-grantable set widens nothing at the tool router either, however it was
-      // written. list() still reports the record itself.
-      // Stored overlaps are narrowed here as at the other enforcements.
-      return narrowOverlappingGrants(
-        activeDirectoryGrants(this.#records(sessionId), this.#nowMs()).filter(
-          (record) => !overlapsProtectedPath(record.path, protectedPaths),
-        ),
-      );
+      return resolveEffectiveGrants(this.#records(sessionId), workspaceRoot, this.#nowMs(), withRealPaths(this.#options.protectedPaths)).grants;
     } catch (error: unknown) {
       this.#warn("directory-grants.store_unreadable", sessionId, error);
       return [];
@@ -514,8 +506,8 @@ function replace(records: readonly DirectoryGrant[], next: DirectoryGrant): read
 
 // Builds the daemon's directory-grant service over its policy and state directory, with the
 // audit lines going to the session audit files and the expiry timers of every stored grant
-// armed. The state directory, the policy file and the control socket are protected paths:
-// no grant may cover or lie inside them. The confinement layer checks its full protected
+// armed. The state directory, the policy file, the control socket and the configured secret and
+// sandbox state roots are protected paths: no grant may cover or lie inside them. The confinement layer checks its full protected
 // lattice again when a session's rules are built.
 export function startDirectoryGrants(input: {
   readonly stateDir: string;
@@ -524,6 +516,9 @@ export function startDirectoryGrants(input: {
   readonly clock: () => Date;
   readonly logger: Pick<Logger, "warn">;
   readonly env?: EnvironmentLike | undefined;
+  // The configured roots that hold sandbox secrets and state; they may sit outside the state directory.
+  readonly secretRoot?: string | undefined;
+  readonly sandboxStateRoot?: string | undefined;
   readonly seams?: Partial<Pick<DirectoryGrantsOptions, "uid" | "timer" | "newId">> | undefined;
 }): DirectoryGrants {
   const { stateDir, policy } = input;
@@ -538,7 +533,7 @@ export function startDirectoryGrants(input: {
     // config / agent state / agent bin dirs the Landlock builder protects.
     protectedPaths: neverGrantablePaths(
       stateDir,
-      [input.policyPath, controlSocketPath(stateDir)],
+      [input.policyPath, controlSocketPath(stateDir), input.secretRoot, input.sandboxStateRoot].filter((path): path is string => path !== undefined),
       home !== undefined && home.startsWith("/") ? home : undefined,
       xdg !== undefined && xdg.startsWith("/") ? xdg : undefined,
     ),

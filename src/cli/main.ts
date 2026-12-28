@@ -37,7 +37,7 @@ import { applySafeFixes, FixRefusal, type FixAction } from "../doctor/fix.js";
 import { runHeal } from "../doctor/heal.js";
 import { runtimeChecks } from "../doctor/runtime-checks.js";
 import type { createMcpServer } from "../mcp/server.js";
-import { loadRuntimeConfig, retiredKeyNotes, type RuntimeConfig } from "../runtime/config.js";
+import { loadRuntimeConfig, retiredKeyNotes, runtimeRootsOf, type RuntimeConfig } from "../runtime/config.js";
 import { helpResult, isAbsoluteWorkspace, parseArgv, USAGE } from "./argv.js";
 import { readRuntimeConfigFile } from "../runtime/config-file.js";
 import { defaultPolicyPath, isDirectEntry, resolveConfigPath } from "../runtime/host-paths.js";
@@ -850,7 +850,7 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
   const socketPath = controlSocketPath(stateDir);
   switch (command) {
     case "ssh-session":
-      return runSshSession(parsed.words, { env: deps.env, stateDir, socketPath, cwd: process.cwd() }, sshSessionEntryOptions());
+      return runSshSession(parsed.words, { env: deps.env, stateDir, socketPath, cwd: process.cwd(), protectedRoots: [runtimeRootsOf(runtimeConfig).secretRoot, runtimeRootsOf(runtimeConfig).sandboxStateRoot] }, sshSessionEntryOptions());
     case "up":
     case "mcp":
     case "acp": {

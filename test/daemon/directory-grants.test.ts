@@ -143,7 +143,7 @@ void test("add grants one directory, pinned and canonical, with the audit pair c
   assert.deepEqual(record.lifetime, { kind: "session", expiresAt: T0 + 86_400_000 });
   assert.equal(record.grantorUid, UID);
   assert.equal(record.state, "active");
-  assert.deepEqual(h.service.activeFor(SESSION), [record]);
+  assert.deepEqual(h.service.activeFor(SESSION, h.workspace), [record]);
   assert.deepEqual(h.store.load(SESSION), [record]);
   assert.deepEqual(
     h.audits.map((line) => [line.tool, line.phase, line.outcome]),
@@ -204,7 +204,7 @@ void test("a failed audit begin stops the grant; a failed audit end reverts it",
   });
   assert.throws(() => endFails.add(SESSION, h.workspace, { path: h.other, reason: "r" }));
   assert.deepEqual(h.store.load(SESSION), [], "the end-line failure puts the previous list back");
-  assert.deepEqual(endFails.activeFor(SESSION), []);
+  assert.deepEqual(endFails.activeFor(SESSION, h.workspace), []);
 });
 
 void test("revoke ends a grant at once, is an audit pair, and a second revoke refuses", (t) => {
@@ -213,7 +213,7 @@ void test("revoke ends a grant at once, is an audit pair, and a second revoke re
   const revoked = h.service.revoke(SESSION, record.id);
   assert.equal(revoked.state, "revoked");
   assert.equal(revoked.revokedByUid, UID);
-  assert.deepEqual(h.service.activeFor(SESSION), [], "the grant stops applying on the same call");
+  assert.deepEqual(h.service.activeFor(SESSION, h.workspace), [], "the grant stops applying on the same call");
   assert.equal(codeOf(() => h.service.revoke(SESSION, record.id)), "POLICY_DENIED");
   assert.equal(codeOf(() => h.service.revoke(SESSION, "dg-ffffffffffff")), "SCHEMA_INVALID");
   assert.ok(h.audits.some((line) => line.tool === "grant-dir.revoke.end" && line.outcome === "ok"));
@@ -222,9 +222,9 @@ void test("revoke ends a grant at once, is an audit pair, and a second revoke re
 void test("expiry is derived from the clock at every use, recorded by the sweep, and survives a restart unresurrected", (t) => {
   const h = harness(t);
   const record = add(h, h.other, { lifetime: { kind: "ttl", ttlSeconds: 60 } });
-  assert.equal(h.service.activeFor(SESSION).length, 1);
+  assert.equal(h.service.activeFor(SESSION, h.workspace).length, 1);
   h.jump(61_000);
-  assert.deepEqual(h.service.activeFor(SESSION), [], "a late timer never lets an expired grant apply");
+  assert.deepEqual(h.service.activeFor(SESSION, h.workspace), [], "a late timer never lets an expired grant apply");
   assert.equal(h.store.load(SESSION)[0]?.state, "active", "the stored record is untouched until the sweep records the expiry");
   h.service.sweep(SESSION);
   assert.equal(h.store.load(SESSION)[0]?.state, "expired");
@@ -232,7 +232,7 @@ void test("expiry is derived from the clock at every use, recorded by the sweep,
   // A fresh service over the same store (a daemon restart) restores without resurrecting.
   const restarted = h.make();
   restarted.restore();
-  assert.deepEqual(restarted.activeFor(SESSION), []);
+  assert.deepEqual(restarted.activeFor(SESSION, h.workspace), []);
   assert.equal(record.state, "active", "the record the caller holds is the stored past; status is derived, never stored stale");
 });
 
@@ -248,7 +248,7 @@ void test("an unreadable store widens nothing and is logged; a mutating call on 
   add(h, h.other);
   writeFileSync(grantsFileOf(h.stateDir, SESSION), "not json");
   const fresh = h.make();
-  assert.deepEqual(fresh.activeFor(SESSION), []);
+  assert.deepEqual(fresh.activeFor(SESSION, h.workspace), []);
   assert.ok(h.warnings.includes("directory-grants.store_unreadable"));
   assert.equal(codeOf(() => fresh.add(SESSION, h.workspace, { path: h.third, reason: "r" })), "SCHEMA_INVALID");
 });
@@ -283,14 +283,14 @@ void test("a failed undo write is contained and logged, and never masks the audi
   });
   assert.ok(h.warnings.includes("directory-grants.undo_failed"), "the undo failure is logged");
   assert.deepEqual(
-    service.activeFor(SESSION).map((record) => record.path),
+    service.activeFor(SESSION, h.workspace).map((record) => record.path),
     [h.other],
     "the refused grant is not live although disk still holds it",
   );
   const restarted = h.make({ store: new DirectoryGrantStore(h.stateDir) });
   restarted.restore();
   assert.deepEqual(
-    restarted.activeFor(SESSION).map((record) => record.path),
+    restarted.activeFor(SESSION, h.workspace).map((record) => record.path),
     [h.other],
     "a restart does not bring the refused grant back",
   );
@@ -309,8 +309,8 @@ void test("a grant whose activating write fails is not granted, and a second end
     }
   };
   assert.equal(codeOf(() => add(h, h.other)), "WRITE_NOT_ATOMIC");
-  assert.deepEqual(h.service.activeFor(SESSION), []);
-  assert.deepEqual(h.make({ store: new DirectoryGrantStore(h.stateDir) }).activeFor(SESSION), []);
+  assert.deepEqual(h.service.activeFor(SESSION, h.workspace), []);
+  assert.deepEqual(h.make({ store: new DirectoryGrantStore(h.stateDir) }).activeFor(SESSION, h.workspace), []);
   assert.deepEqual(
     h.audits.map((line) => line.outcome),
     ["ok", "ok", "WRITE_NOT_ATOMIC"],
@@ -339,17 +339,17 @@ void test("a revocation whose audit end and undo both fail stays revoked in memo
     originalSave(sessionId, records);
   };
   assert.throws(() => service.revoke(SESSION, record.id));
-  assert.deepEqual(service.activeFor(SESSION), []);
+  assert.deepEqual(service.activeFor(SESSION, h.workspace), []);
 });
 
 void test("a session grant stops applying maxTtlSeconds after the grant, and one stored without an expiry never applies", (t) => {
   const h = harness(t);
   const record = add(h, h.other);
   h.jump(86_400_000);
-  assert.deepEqual(h.service.activeFor(SESSION), []);
+  assert.deepEqual(h.service.activeFor(SESSION, h.workspace), []);
   h.store.save(SESSION, [{ ...record, lifetime: { kind: "session" } }]);
   const restarted = h.make();
-  assert.deepEqual(restarted.activeFor(SESSION), []);
+  assert.deepEqual(restarted.activeFor(SESSION, h.workspace), []);
   assert.equal(restarted.list(SESSION)[0]?.state, "expired");
 });
 
@@ -358,7 +358,7 @@ void test("retiring a session's grants ends the session-lifetime ones only, audi
   add(h, h.other);
   const ttl = add(h, h.third, { lifetime: { kind: "ttl", ttlSeconds: 60 } });
   h.service.retireSessionGrants(SESSION);
-  assert.deepEqual(h.service.activeFor(SESSION), [ttl]);
+  assert.deepEqual(h.service.activeFor(SESSION, h.workspace), [ttl]);
   assert.deepEqual(
     h.store.load(SESSION).map((record) => record.state),
     ["expired", "active"],
@@ -382,7 +382,7 @@ void test("a stored overlap is narrowed to read-only for the tool router", (t) =
   const outer = add(h, h.other, { scope: "read-write" });
   h.store.save(SESSION, [outer, { ...outer, id: "dg-ffffffffffff", path: join(h.other, "sub"), scope: "read-only" }]);
   assert.deepEqual(
-    h.make().activeFor(SESSION).map((record) => record.scope),
+    h.make().activeFor(SESSION, h.workspace).map((record) => record.scope),
     ["read-only", "read-only"],
   );
 });
@@ -406,7 +406,7 @@ void test("a policy that allows unrestricted unix sockets refuses add, keeps lis
   assert.equal(codeOf(() => service.add(SESSION, h.workspace, { path: h.third, reason: "r" })), "POLICY_DENIED");
   assert.equal(service.list(SESSION).length, 1);
   assert.equal(codeOf(() => service.revoke(SESSION, record.id)), "POLICY_DENIED");
-  assert.equal(service.activeFor(SESSION).length, 1);
+  assert.equal(service.activeFor(SESSION, h.workspace).length, 1);
   // A revoke with the proof an unconfined CLI writes is taken, once.
   const proof = writeOwnerProof(h.stateDir);
   assert.equal(codeOf(() => service.revoke(SESSION, record.id, "0".repeat(32))), "POLICY_DENIED");
@@ -443,7 +443,7 @@ void test("activeFor excludes a stored grant inside the protected lattice, thoug
   const h = harness(t);
   add(h, h.other);
   const filtered = h.make({ protectedPaths: [h.other] });
-  assert.deepEqual(filtered.activeFor(SESSION), []);
+  assert.deepEqual(filtered.activeFor(SESSION, h.workspace), []);
   assert.equal(filtered.list(SESSION).length, 1);
 });
 
@@ -454,9 +454,9 @@ void test("a protected path behind a symlink refuses add and use by its real pat
   const alias = join(h.base, "alias");
   const service = h.make({ protectedPaths: [join(alias, "inner")] });
   const record = service.add(SESSION, h.workspace, { path: inner, reason: "r" });
-  assert.deepEqual(service.activeFor(SESSION), [record]);
+  assert.deepEqual(service.activeFor(SESSION, h.workspace), [record]);
   symlinkSync(h.other, alias);
-  assert.deepEqual(service.activeFor(SESSION), []);
+  assert.deepEqual(service.activeFor(SESSION, h.workspace), []);
   service.revoke(SESSION, record.id);
   assert.equal(codeOf(() => service.add(SESSION, h.workspace, { path: inner, reason: "r" })), "POLICY_DENIED");
 });
@@ -469,4 +469,35 @@ void test("list and status report the ceiling and the counts that hold now", (t)
   const status = h.service.status(SESSION);
   assert.deepEqual(status, { maxGrantsPerSession: 4, standingAllowed: false, maxTtlSeconds: 86_400, active: 1, finished: 1 });
   assert.equal(h.service.list(SESSION).length, 2);
+});
+
+void test("the tool router gets no grant that lies inside the workspace root or contains it", (t) => {
+  const h = harness(t);
+  const inside = join(h.workspace, ".git");
+  mkdirSync(inside);
+  const record = add(h, inside, { scope: "read-write" });
+  assert.deepEqual(h.service.activeFor(SESSION, h.workspace), []);
+  h.store.save(SESSION, [{ ...record, path: h.base }]);
+  assert.deepEqual(h.make().activeFor(SESSION, h.workspace), []);
+});
+
+void test("the configured secret and sandbox state roots can be neither granted nor used", (t) => {
+  const h = harness(t);
+  const policy = validate("policy", {});
+  assert.ok(policy.ok);
+  const service = startDirectoryGrants({
+    stateDir: h.stateDir,
+    policy: policy.value,
+    policyPath: join(h.base, "policy.json"),
+    clock: () => new Date(T0),
+    logger: { warn: () => undefined },
+    env: { HOME: join(h.base, "home") },
+    secretRoot: h.other,
+    sandboxStateRoot: h.third,
+  });
+  t.after(() => {
+    service.dispose();
+  });
+  assert.equal(codeOf(() => service.add(SESSION, h.workspace, { path: h.other, reason: "r" })), "POLICY_DENIED");
+  assert.equal(codeOf(() => service.add(SESSION, h.workspace, { path: h.third, reason: "r" })), "POLICY_DENIED");
 });
