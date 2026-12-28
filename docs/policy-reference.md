@@ -1184,7 +1184,8 @@ proof states what Realm found, not who issued it.
   true.
 - **What `add` refuses:** a path that is not a directory; `/`; a directory that contains the workspace root; one that
   overlaps the state directory, the policy file, the control socket, the configured `secretRoot` or
-  `sandboxStateRoot`, the Muse configuration directory, the agent state directory or the agent bin directory; one that overlaps an active grant (revoke that one first); more than
+  `sandboxStateRoot`, the Muse configuration directory, the agent state directory or the agent bin directory, or
+  `/run/user` or `/run/podman`, where service sockets listen; one that overlaps an active grant (revoke that one first); more than
   `maxGrantsPerSession` active grants; and any grant while the policy sets `allowUnrestrictedUnixSockets` to `true`,
   because a muse-ssh session could then dial the daemon socket. `revoke` under that setting needs a single-use proof
   file that `realm grant-dir revoke` writes in the state directory, which a confined session cannot.

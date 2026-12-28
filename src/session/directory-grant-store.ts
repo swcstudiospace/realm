@@ -18,10 +18,14 @@ import { openCanonical } from "../fs/canonicalize.js";
 import { bindRoot, PinnedRoot, verifyPinnedAt } from "../fs/root.js";
 import { grantsDirOf, grantsFileOf, isSessionId } from "./paths.js";
 
+// Where per-user services and the container engines listen.
+const HOST_SOCKET_DIRS: readonly string[] = ["/run/user", "/run/podman"];
+
 // The never-grantable lattice every enforcement checks (core/directory-grants.ts (d)):
 // the daemon state directory (which already contains the muse-ssh-active marker dir,
 // named explicitly because Landlock treats it as the one writable stateDir subtree),
 // the caller-named extras (policy file, control socket, sandbox state/secret roots),
+// the host's service sockets (a sandbox could connect to one through even a read-only mount),
 // and the home-derived Muse config, agent state and agent bin directories — the same
 // derivations the Landlock builder protects for a confined session. A grant overlapping
 // any member, in either direction, widens nothing, even for the owner. A grant's path is a
@@ -32,7 +36,7 @@ export function neverGrantablePaths(
   home: string = homedir(),
   xdgConfigHome?: string,
 ): readonly string[] {
-  const paths = [stateDir, join(stateDir, "hosts", "muse-ssh-active"), ...extra];
+  const paths = [stateDir, join(stateDir, "hosts", "muse-ssh-active"), ...HOST_SOCKET_DIRS, ...extra];
   if (home.startsWith("/")) {
     paths.push(
       xdgConfigHome !== undefined && xdgConfigHome.startsWith("/") ? join(xdgConfigHome, "muse") : join(home, ".config", "muse"),

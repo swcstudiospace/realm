@@ -597,7 +597,7 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
     sandbox: sandboxEvidenceOver({ store, libpod, verdict: adoptionVerdictOver(adoptionDeps) }),
   };
 
-  const crews = createDaemonCrews({ stateDir, policy, clock, ...(options.leaseMonotonic === undefined ? {} : { leaseMonotonic: options.leaseMonotonic }), logger, events, quota: resolveQuotaLimits(config), registry, ledger, store: crewStore, resolveTarget });
+  const crews = createDaemonCrews({ stateDir, policy, clock, ...(options.leaseMonotonic === undefined ? {} : { leaseMonotonic: options.leaseMonotonic }), logger, events, quota: resolveQuotaLimits(config), registry, access, ledger, store: crewStore, resolveTarget });
   // The reconcile backoffs in progress. A stop ends them all, so no flight outlives the daemon asleep.
   const backoffs = new Set<() => void>();
   const backoff = (ms: number): Promise<void> =>

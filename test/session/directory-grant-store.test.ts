@@ -114,3 +114,8 @@ void test("a protected path behind a symlink is protected by its real path, abse
   assert.deepEqual(pinnedEffectiveGrants([record({ path: inside, dev, ino, lifetime })], "/work/ws", 0, paths).grants, []);
   assert.equal(pinnedEffectiveGrants([record({ path: inside, dev, ino, lifetime })], "/work/ws", 0).grants.length, 1);
 });
+
+void test("the directories where host service sockets listen are never grantable", (t) => {
+  const paths = neverGrantablePaths(scratch(t).stateDir);
+  assert.ok(paths.includes("/run/user") && paths.includes("/run/podman"));
+});

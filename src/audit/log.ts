@@ -472,16 +472,15 @@ function withAppendLock<T>(lockPath: string, run: () => T): T {
 }
 
 // Removes the lock only while it still carries this owner's token: a lock that is no longer ours must
-// keep excluding the next writer.
+// keep excluding the next writer. It never throws, because the append it follows is already on disk: a
+// lock it cannot release is left for the next writer, which waits and then fails, or takes it over.
 function releaseLock(lockPath: string, owner: string): void {
   try {
     if (readFileSync(lockPath, "utf8") === owner) {
       rmSync(lockPath, { force: true });
     }
-  } catch (error: unknown) {
-    if (!errnoIs(error, "ENOENT")) {
-      throw error;
-    }
+  } catch {
+    // Left in place; see above.
   }
 }
 

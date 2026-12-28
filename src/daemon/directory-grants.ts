@@ -162,7 +162,14 @@ export class DirectoryGrants {
     if (typeof presented !== "string") {
       return false;
     }
-    const expected = Buffer.from(readGrantOwnerKey(this.#options.stateDir));
+    let expected: Buffer;
+    try {
+      expected = Buffer.from(readGrantOwnerKey(this.#options.stateDir));
+    } catch (error: unknown) {
+      // No readable key admits nobody: the same refusal as a wrong one, and the cause goes to the log.
+      this.#options.logger.warn("directory-grants.owner_key_unreadable", { code: codeOf(error) });
+      return false;
+    }
     const actual = Buffer.from(presented);
     return actual.length === expected.length && timingSafeEqual(actual, expected);
   }

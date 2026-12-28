@@ -501,3 +501,9 @@ void test("the configured secret and sandbox state roots can be neither granted 
   assert.equal(codeOf(() => service.add(SESSION, h.workspace, { path: h.other, reason: "r" })), "POLICY_DENIED");
   assert.equal(codeOf(() => service.add(SESSION, h.workspace, { path: h.third, reason: "r" })), "POLICY_DENIED");
 });
+
+void test("a missing owner key admits nobody", (t) => {
+  const h = harness(t);
+  assert.equal(h.service.isOwnerKey("0".repeat(64)), false);
+  assert.deepEqual(h.warnings, ["directory-grants.owner_key_unreadable"]);
+});

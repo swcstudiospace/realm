@@ -229,3 +229,11 @@ void test("git takes no call on a read-only grant, nor on a grant whose reposito
   assert.equal(refusedCode(worktree), "POLICY_DENIED");
   assert.deepEqual(cwds, []);
 });
+
+void test("extra slashes after the grant prefix stay inside the grant", async (t) => {
+  const { h } = setup(t);
+  const outcome = await h.dispatcher.call({ read: { path: `${RO_PREFIX}//shared.txt`, maxBytes: 4096 } });
+  assert.equal(outcome.outcome, "done", JSON.stringify(outcome));
+  const value = (outcome as unknown as { value: ReadResult }).value;
+  assert.equal(value.status === "found" && Buffer.from(value.content).toString("utf8"), "from the read-only grant");
+});

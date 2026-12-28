@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { validate, type Policy } from "../../src/contract/validate.js";
 import { RealmError, type ErrorCode } from "../../src/core/errors.js";
 import { AdmissionLedger } from "../../src/daemon/admission.js";
+import { SessionAccessLocks } from "../../src/daemon/method-locks.js";
 import { createDaemonCrews, runCrewRequest, type CrewControlResult, type DaemonCrewsDeps } from "../../src/daemon/crew-host.js";
 import { resolveSelection, SessionRegistry, withSessionLock } from "../../src/daemon/sessions.js";
 import { bindRoot } from "../../src/fs/root.js";
@@ -27,6 +28,7 @@ interface Rig {
   readonly events: Emitted[];
   readonly ledger: AdmissionLedger;
   readonly service: ReturnType<typeof createDaemonCrews>;
+  readonly access: SessionAccessLocks;
 }
 
 function rig(t: TestContext, options: { readonly maxSessions?: number; readonly recorded?: () => readonly string[]; readonly crews?: Record<string, unknown> } = {}): Rig {
@@ -47,6 +49,7 @@ function rig(t: TestContext, options: { readonly maxSessions?: number; readonly 
   const ceiling = bindRoot(parent);
   const registry = new SessionRegistry();
   const ledger = new AdmissionLedger({ maxSessions: options.maxSessions ?? 10, recordedIds: options.recorded ?? (() => []) });
+  const access = new SessionAccessLocks();
   const events: Emitted[] = [];
   const service = createDaemonCrews({
     stateDir: state,
@@ -56,11 +59,12 @@ function rig(t: TestContext, options: { readonly maxSessions?: number; readonly 
     events: { emit: (event) => { events.push(event); } },
     quota: resolveQuotaLimits({}),
     registry,
+    access,
     ledger,
     store: new CrewStore(state),
     resolveTarget: (selection) => resolveSelection({ selection, policy, ceiling, registry }),
   });
-  return { state, roots, sessions: roots.map((root) => sessionIdOfWorkspace(root)), events, ledger, service };
+  return { state, roots, sessions: roots.map((root) => sessionIdOfWorkspace(root)), events, ledger, service, access };
 }
 
 function memberParams(r: Rig, slots: readonly number[]): { readonly op: "create"; readonly members: readonly { readonly role: string; readonly workspaceRoot: string }[] } {
@@ -183,4 +187,26 @@ void test("E13: a handoff through the daemon wiring waits for the session lock o
   assert.ok(done.grant.token > token);
   assert.equal(done.receipt.crewId, crewId);
   assert.equal(r.events.filter((event) => event.name === "realm.crew.handoff.completed").length, 1);
+});
+
+void test("E13: a handoff waits for a call that is using a member's sandbox", async (t) => {
+  const r = rig(t);
+  writeFileSync(join(r.roots[0] ?? "", "work.txt"), "the plan\n");
+  const { crewId, token } = created(await runCrewRequest(r.service, memberParams(r, [0, 1, 2])));
+  let release: () => void = () => undefined;
+  const held = r.access.run(
+    r.sessions[1] ?? "",
+    "shared",
+    60_000,
+    () =>
+      new Promise<void>((resolve) => {
+        release = resolve;
+      }),
+  );
+  const running = runCrewRequest(r.service, { op: "handoff", crewId, token });
+  await new Promise<void>((resolve) => setTimeout(resolve, 50));
+  assert.equal(r.events.some((event) => event.name === "realm.crew.handoff.completed"), false);
+  release();
+  await held;
+  assert.equal((await running).op, "handoff");
 });

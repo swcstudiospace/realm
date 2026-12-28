@@ -56,7 +56,7 @@ export function grantRouteOf(
   return {
     grant,
     root,
-    remainder: slash === -1 ? "." : rest.slice(slash + 1) || ".",
+    remainder: (slash === -1 ? "" : rest.slice(slash + 1).replace(/^\/+/, "")) || ".",
     scopeAt: (target) => narrowedBy((other) => isPathInside(other.path, target)),
     treeScope: narrowedBy((other) => isPathInside(other.path, grant.path) || isPathInside(grant.path, other.path)),
   };
