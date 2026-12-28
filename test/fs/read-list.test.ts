@@ -2,7 +2,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RealmError, type ErrorCode } from "../../src/core/errors.js";
@@ -131,6 +131,31 @@ void test("listing a regular file is PATH_ESCAPE and listing a missing directory
   const { root } = fixture(t);
   assertRejectsWith(() => listDir(root, "a.txt", { credentialAllow: [] }), "PATH_ESCAPE");
   assert.deepEqual(listDir(root, "missing", { credentialAllow: [] }), { status: "absent" });
+});
+
+const canBeRefused = process.getuid?.() !== 0;
+
+void test("an unreadable subdirectory leaves the listing marked truncated, and an unreadable target is PATH_ESCAPE", { skip: canBeRefused ? false : "root reads every directory" }, (t) => {
+  const { ws, root } = fixture(t);
+  const locked = join(ws, "d");
+  chmodSync(locked, 0o000);
+  // Restored in the body: the fixture's own cleanup hook runs before any registered here, and needs to read the tree.
+  try {
+    const listing = expectListed(listDir(root, "", { credentialAllow: [], depth: 2 }));
+    assert.equal(listing.truncated, true);
+    assert.equal(listing.entries.some((entry) => entry.name === "d"), true);
+    assert.equal(listing.entries.some((entry) => entry.name.startsWith("d/")), false);
+    assertRejectsWith(() => listDir(root, "d", { credentialAllow: [] }), "PATH_ESCAPE");
+  } finally {
+    chmodSync(locked, 0o700);
+  }
+});
+
+void test("a list names an entry that is neither file, directory nor link as other", (t) => {
+  const { ws, root } = fixture(t);
+  execFileSync("mkfifo", [join(ws, "pipe")]);
+  const listing = expectListed(listDir(root, "", { credentialAllow: [] }));
+  assert.equal(listing.entries.find((entry) => entry.name === "pipe")?.kind, "other");
 });
 
 void test("list descends to the requested depth without following links or entering credential directories", (t) => {

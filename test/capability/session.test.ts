@@ -122,6 +122,23 @@ void test("clients of one host hold their own records: a rekey supersedes only i
   assert.equal(registry.consult(SESSION, "claude", "fp-b", 1_500).state, "closed");
 });
 
+void test("a signed attach (siws) supersedes every client's token for the pair, so a stolen one is revoked", () => {
+  const registry = createVerifiedSessionRegistry();
+  const signed = (fingerprint: string, clientId: string) => ({
+    ...establishInput(fingerprint, 2_000, clientId),
+    did: "did:key:zHost",
+  });
+  registry.establish(signed("fp-stolen", "a"));
+  registry.establish({ ...signed("fp-omp", "a"), host: "omp" });
+  registry.establish(signed("fp-new", "b"));
+  assert.equal(registry.consult(SESSION, "claude", "fp-stolen", 1_500).state, "superseded");
+  assert.equal(registry.consult(SESSION, "claude", "fp-new", 1_500).state, "current");
+  assert.equal(registry.recordOf(SESSION, "claude", "a"), undefined);
+  // Another host's pair keeps its own record, and the same client's rekey still counts generations.
+  assert.equal(registry.consult(SESSION, "omp", "fp-omp", 1_500).state, "current");
+  assert.equal(registry.establish(signed("fp-new2", "b")).generation, 2);
+});
+
 void test("a pair holds a bounded number of client records and drops the least recently established one", () => {
   const registry = createVerifiedSessionRegistry();
   for (let index = 0; index < MAX_CLIENTS_PER_PAIR; index += 1) {

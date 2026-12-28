@@ -1,6 +1,7 @@
 // The verified-session registry (Anda programme n2-2): the gate's record of the live verified sessions, one per
-// client instance of a (sessionId, host) pair. Attach establishes a record, a re-attach of the same client rekeys
-// it (that client's previous token is superseded at once; other clients keep theirs), check consults the records
+// client instance of a (sessionId, host) pair, or one per pair when the attach was signed (auth "siws"). Attach
+// establishes a record, a re-attach of the same client rekeys it (that client's previous token is superseded at
+// once; other label-auth clients keep theirs), check consults the records
 // after the token verifies, and the daemon closes them when the session is destroyed. A pair holds at most
 // MAX_CLIENTS_PER_PAIR records; the least recently established one is dropped beyond that. "On = verified" is
 // such a record: a token that verifies cryptographically but is no client's current token authorises nothing.
@@ -70,6 +71,11 @@ export function createVerifiedSessionRegistry(): VerifiedSessionRegistry {
       const clients = pairs.get(key) ?? new Map<string, VerifiedSessionRecord>();
       pairs.set(key, clients);
       const previous = clients.get(input.clientId);
+      // A record with a DID was proven by a signature (auth "siws"), where rekey is how the host revokes a token it no
+      // longer trusts: the new attach supersedes every client's token for the pair, so a stolen one dies with it.
+      if (input.did !== undefined) {
+        clients.clear();
+      }
       const record: VerifiedSessionRecord = Object.freeze({
         ...input,
         generation: previous === undefined ? 1 : previous.generation + 1,

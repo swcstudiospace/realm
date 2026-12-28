@@ -410,7 +410,9 @@ These are constants, not policy keys.
   verifies but has no current record (superseded, dropped, closed, or issued
   before a daemon restart) is refused `POLICY_DENIED` with the cause code
   `CAPABILITY_SESSION_STALE`; the daemon client then attaches again and sends
-  the call once more (nothing had run).
+  the call once more (nothing had run). Under `auth: "siws"` a session holds
+  one record per host instead: a signed attach supersedes every client's
+  earlier token, so re-attaching revokes a token that leaked.
 - **Renewal:** the client renews 120 seconds before expiry and keeps using the
   held token, for as long as it is valid, if the renewal fails.
 - **Audit bound:** attach lines and refusal lines are bounded separately per
