@@ -1,47 +1,51 @@
-<!-- openwiki:v1 {"module":"src/session (4/4)","sourcesHash":"a3420fcef905fddbf39fe616bdb523f503b9f1e0f7cc29ded0fb26b6f7978c08","sourceSha":"21168a1ef876ead69cce7ae8c64d695986cf5461","sources":["src/session/workspace-binding.ts","src/session/workspace-pin.ts","src/session/workspace-registry.ts","src/session/workspace-scan-rules.ts","src/session/worktree-claim.ts","src/session/worktree-registry.ts"]} -->
+<!-- openwiki:v1 {"module":"src/session (4/4)","sourcesHash":"d09fd65d1f0fbd7f2ab21a7ccac7ace0f1c1360d84777bfc18cc6caae3ce44d5","sourceSha":"a593606b9042069503935172af870575ec152027","sources":["src/session/store.ts","src/session/tar-extract.ts","src/session/warm-pool.ts","src/session/workspace-binding.ts","src/session/workspace-pin.ts","src/session/workspace-registry.ts","src/session/workspace-scan-rules.ts","src/session/worktree-claim.ts","src/session/worktree-registry.ts"]} -->
 # src/session (4/4)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This module persists workspace and worktree identity under a state directory and arbitrates which live process binds a workspace or claims a worktree.
+This part of the codebase persists session-scoped state under a state directory and coordinates workspace identity, cross-process ownership, warm-slot evidence, and bounded archive extraction.
 
 ## Interface
 
-- `src/session/workspace-binding.ts`: `acquireBinding(stateDir, sessionId, BindingOptions)` returns `BindingHandle` asynchronously; `tryAcquireBinding` returns `BindingHandle | undefined` without waiting; `releaseBinding(lockPath)` returns `{ok:true} | {ok:false, error}`; `bindingIsLive(lockPath)` returns `boolean`; `bindingRemoval` is a mutable `{unlink}` object used by `releaseBinding`. `BindingOptions` carries `waitMs`, `dev`, and `ino`.
-- `src/session/workspace-pin.ts`: `workspacePinDirOf`, `writeWorkspacePin(stateDir, pinned, sessionId)`, `readWorkspacePin` returning `WorkspacePin | null`, and `removeWorkspacePin`.
-- `src/session/workspace-registry.ts`: `workspaceRegistryDirOf`, `workspaceEntryOf(pinned, sessionId)`, `writeWorkspaceEntry`, `readWorkspaceEntry` returning `WorkspaceEntry | null`, `removeWorkspaceEntry`, `listWorkspaceEntryIds`, and `verifyWorkspaceEntry`.
-- `src/session/worktree-claim.ts`: `claimsDirOf`, `claimLockPathOf`, `tryAcquireWorktreeClaim` returning `WorktreeClaimAttempt` (`acquired` with handle, or `held`), `acquireWorktreeClaim`, and `releaseWorktreeClaim(lockPath): void`. `claimLockPathOf` and both acquire functions reject ids outside `/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/` with `SCHEMA_INVALID`.
-- `src/session/worktree-registry.ts`: `worktreeRegistryDirOf`, `worktreeEntryOf(pinned, graphId, runtimeId)`, `registerWorktreeEntry`, `readWorktreeEntry` returning `WorktreeEntry | null`, `removeWorktreeEntry`, `listWorktreeEntryIds`, and `verifyWorktreeEntry`.
-- `src/session/workspace-scan-rules.ts`: constant `CLEAN_ROOM_STAGE_DIR` (`".realm-clean-rooms"`), `isExcludedRootEntry(name)`, interface `ScanNote` (`path`, `code: "PATH_ESCAPE" | "POLICY_DENIED"`), and `noteWarning(note)`.
+- `src/session/store.ts` exports `QUARANTINE_RETENTION_MS`, `LoadedSessionRecord`, and `SessionStore` with `save`, `load`, `loadWithHash`, `list`, `delete`, `quarantine`, `listQuarantined`, and `pruneQuarantine`.
+- `src/session/workspace-pin.ts` exports `WorkspacePin`, `workspacePinDirOf`, `writeWorkspacePin`, `readWorkspacePin`, and `removeWorkspacePin`.
+- `src/session/workspace-registry.ts` exports `WorkspaceEntry`, `workspaceRegistryDirOf`, `workspaceEntryOf`, `writeWorkspaceEntry`, `readWorkspaceEntry`, `removeWorkspaceEntry`, `listWorkspaceEntryIds`, and `verifyWorkspaceEntry`.
+- `src/session/worktree-registry.ts` exports the analogous `WorktreeEntry`, `worktreeRegistryDirOf`, `worktreeEntryOf`, `registerWorktreeEntry`, `readWorktreeEntry`, `removeWorktreeEntry`, `listWorktreeEntryIds`, and `verifyWorktreeEntry`.
+- `src/session/workspace-binding.ts` exports `BindingOptions`, `BindingHandle`, `bindingRemoval`, `acquireBinding`, `tryAcquireBinding`, `releaseBinding`, and `bindingIsLive`. `src/session/worktree-claim.ts` exports `claimsDirOf`, `claimLockPathOf`, `tryAcquireWorktreeClaim`, `acquireWorktreeClaim`, and `releaseWorktreeClaim`.
+- `src/session/warm-pool.ts` exports `WarmPool`, `scanWarmSlots`, and the `WarmSlot`, `WarmPoolStatus`, `WarmFillReport`, `WarmPoolEvent`, `WarmAuditHooks`, `WarmEvictReason`, `WarmTimer`, and `WarmPoolOptions` types.
+- `src/session/tar-extract.ts` exports `extractTar(archive, destination)`. `src/session/workspace-scan-rules.ts` exports `CLEAN_ROOM_STAGE_DIR`, `isExcludedRootEntry`, `ScanNote`, and `noteWarning`.
+- No callers outside these files are shown in the provided source.
 
 ## Contracts
 
-- Both lock files in `src/session/workspace-binding.ts` and `src/session/worktree-claim.ts` are created by writing and `fsyncSync`-ing a temporary file in the lock directory (mode `0o600`, directory `0o700`) then `linkSync` to the lock path; `EEXIST` from `linkSync` means held, other `linkSync` errors become `CLEANUP_FAILED`. Owner records are schema `1` JSON with `pid`, `startTicks` as string, `bootId`, and the session or worktree id; binding records also carry `dev`/`ino`.
-- An owner is treated as gone only when `currentBootId()` is `null` or differs from the record, `process.kill(pid, 0)` raises `ESRCH`, or `startTicksOf(pid)` is defined and differs. `EPERM` and unreadable start times count as live. Non-regular, empty, or malformed lock files throw `LOCK_CONFLICT` from the read/parse paths and are not taken over; takeover is capped at 3 attempts (`LOCK_TAKEOVER_ATTEMPTS` / `CLAIM_TAKEOVER_ATTEMPTS`) before `LOCK_CONFLICT`.
-- `acquireBinding` queues per lock path on an in-process FIFO chain held for the whole wait; with `waitMs <​= 0` it throws `LOCK_CONFLICT` at the deadline, with `waitMs > 0` an expired wait throws `TOOL_TIMEOUT`. `acquireWorktreeClaim` defaults `waitMs` to `0` and throws `LOCK_CONFLICT` on expiry in both cases. Both poll with exponential backoff from 25ms to 250ms plus up to 20% jitter, preparing one synced temp file before the loop and probing by `lstatSync` first. In `src/session/workspace-binding.ts`, a cached probe re-runs `ownerProvablyGone` on every poll; in `src/session/worktree-claim.ts`, a cached probe reuses its stored `gone` verdict until the stat key (`dev`, `ino`, `mtimeMs`, `size`) changes.
-- Temp-file removal failure is returned/thrown as `CLEANUP_FAILED`; if the lock was published, the lock is released first. `releaseBinding` maps `ENOENT` to `{ok:true}` and other unlink errors to `{ok:false, error: CLEANUP_FAILED}`. `releaseWorktreeClaim` catches and discards all unlink errors.
-- `src/session/workspace-pin.ts`, `src/session/workspace-registry.ts`, and `src/session/worktree-registry.ts` require directories that are non-symlink directories at mode `0o700` (`PATH_ESCAPE` if not a real directory, `POLICY_DENIED` on mode mismatch) and write via `atomicWriteFile` with `expectedPriorSha256: observeSha256(target)`. Stored JSON must have exactly the sorted field set and types checked in `pinFrom`/`entryFrom` (schema `1`, `Number.isSafeInteger` for `dev`/`ino`), otherwise `SCHEMA_INVALID`. Pin and registry records additionally require the session/worktree id to equal `sessionIdOfWorkspace` of the stored path, pin records require `workspaceRoot === realPath`, and worktree entries require `sessionId === worktreeId` and `sandboxName === sandboxNameOfSession(worktreeId)`.
-- absent pin/entry files read as `null` and absent directories read as `null`/`[]`. `removeWorkspacePin` uses `rmSync(..., {force:true})` with no existence check on the directory; `removeWorkspaceEntry` and `removeWorktreeEntry` `rmSync` with `force:true` then `syncDirectory`, wrapping non-`RealmError` failures in `WriteNotAtomicError(true)`. `registerWorktreeEntry` requires a normalized absolute path (POSIX normalize equals input, no trailing `/` except root) and non-empty `graphId`/`runtimeId`, returns an existing identical entry unchanged, and throws `SCHEMA_INVALID` for a differing entry under the same id.
-- `noteWarning` in `src/session/workspace-scan-rules.ts` replaces non-printable ASCII with `?`, truncates the path to 200 characters, and formats `${code}: ${path} (${what})` where `what` differs by code. `isExcludedRootEntry` matches only the exact name `.realm-clean-rooms`.
+- `src/session/store.ts` validates records with `validate("sessionRecord", ...)` before writing, writes fields in a fixed order via `orderedFields`, and passes `expectedPriorSha256` to `atomicWriteFile`. `loadWithHash` hashes the exact text read. Listing functions filter by regular file, `.json` suffix, and `isSessionId`, without parsing contents. Quarantine rejects non-directories, symlinks, inode mismatches, and files over 1,048,576 bytes, using `PATH_ESCAPE`, `SCHEMA_INVALID`, `LOCK_CONFLICT`, or `CLEANUP_FAILED` as applicable; `pruneQuarantine` is bounded by entry count, deadline, and `QUARANTINE_RETENTION_MS` by default.
+- Pin and registry records require schema `1`, exact field sets, safe-integer `dev`/`ino`, and identity derived from the canonical path; mismatches throw `SCHEMA_INVALID`. Registry directories must be non-symlink directories at mode `0700`, otherwise `PATH_ESCAPE` or `POLICY_DENIED`. Writes use `observeSha256` as the expected prior hash.
+- `src/session/worktree-registry.ts` additionally requires normalized absolute paths and non-empty `graphId`/`runtimeId`; re-registering an identical entry returns it, while a different entry for the same id throws `SCHEMA_INVALID`.
+- Both lock modules publish a synced temporary owner file with `linkSync`; existing locks yield contention handling, malformed or non-regular locks throw `LOCK_CONFLICT`, and takeover requires differing boot, dead pid, or differing start ticks, capped at three attempts. `src/session/workspace-binding.ts` returns `TOOL_TIMEOUT` only when `waitMs > 0` expires and `LOCK_CONFLICT` when `waitMs` is zero; `src/session/worktree-claim.ts` returns `LOCK_CONFLICT` on expiry in both cases. Binding release returns a result object; claim release swallows removal errors.
+- `src/session/warm-pool.ts` accepts slot IDs matching `w[0-9a-f]{12}`, requires `readyAtMs >= createdAtMs`, rejects slots more than 30,000 ms in the future or older than policy `maxAgeMs`, consumes slots by rename to a `.taken-` name, and limits each replenishment to three probe failures with backoff.
+- `src/session/tar-extract.ts` accepts only regular files, directories, and symlinks; rejects absolute paths, empty/`.`/`..` segments, duplicate names, paths under created symlinks, unsupported entry types, archives over 200,000 entries, and extracted file content over 512 MiB.
 
 ## Connections
 
-- All files import `makeRealmError` (and `RealmError` where caught) from `../core/errors.js`.
-- `src/session/workspace-binding.ts` and `src/session/worktree-claim.ts` depend on `../fs/canonicalize.js` (`errnoOf`, `openVerified`), `./checkpoint-lock.js` (`removeSeenLock`), `./proc-identity.js` (`currentBootId`, `startTicksOf`), `node:crypto`, `node:fs`, and `node:path`; the binding also uses `./paths.js` (`bindingsDirOf`, `bindingLockPathOf`).
-- The pin and registries depend on `../fs/atomic-write.js` (`atomicWriteFile`, `observeSha256`, plus `syncDirectory`/`WriteNotAtomicError` in the registries), `../fs/canonicalize.js` (`openCanonical`), `../fs/root.js` (`bindRoot`, `PinnedRoot`, `verifyPinnedAt`), and `./paths.js` (`recordFileName`, `isSessionId`, `sessionIdOfWorkspace`, `sandboxNameOfSession`).
-- `src/session/workspace-scan-rules.ts` has no imports.
+- These files depend on `../contract/validate.js` for `SessionRecord`, `Tenancy`, and `WarmPoolPolicy`; `../core/errors.js` for `RealmError` and `makeRealmError`; `../fs/atomic-write.js`, `../fs/canonicalize.js`, and `../fs/root.js` for atomic writes, canonical opens, pinned roots, and directory sync; and `./paths.js`, `./prune-stranded.js`, `./checkpoint-lock.js`, and `./proc-identity.js` within `src/session`.
+- `src/session/warm-pool.ts` also uses `../core/timeout.js`. All files otherwise use Node `node:fs`, `node:crypto`, and `node:path` APIs directly.
 
 ## Review notes
 
-- Check any change to record fields against all three places that must agree: the record constructor, the exact sorted field string, and `parseOwner`/`pinFrom`/`entryFrom`.
-- Check divergence between the two lock implementations deliberately, especially wait-expiry error (`TOOL_TIMEOUT` vs `LOCK_CONFLICT`), cached-probe liveness re-checking, FIFO queueing (binding only), and `release` throwing versus returning versus swallowing.
-- Check takeover paths still capture the inode before reading the owner (`lstatSync` then `removeSeenLock(lockPath, ino)`) and that new error paths still remove the temp file and release a lock published by the same call.
-- Check that list functions still filter only by regular file, `.json` suffix, and `isSessionId` without opening files, and that `verifyWorkspaceEntry`/`verifyWorktreeEntry` still route through `verifyPinnedAt`.
+- Check any change to record field sets, ordering, file locations, or suffix handling against every parser and listing filter in the same file.
+- Preserve descriptor-based identity checks (`dev`/`ino`), `O_NOFOLLOW` opens, pinned-directory checks, and identity-bound unlinks in quarantine, prune, locks, and registry code.
+- Note the probe-cache difference: `src/session/workspace-binding.ts` re-proves owner liveness on cached hits, while `src/session/worktree-claim.ts` caches the `gone` boolean.
+- Verify lock changes still remove temporary files on every exit and keep the three-takeover cap.
+- For `src/session/warm-pool.ts`, check that no `await` is introduced between the final `#wanted()` recheck and `#write()`, and that `committed()`/`maxSessions` accounting remains external to the pool.
+- For `src/session/tar-extract.ts`, test pax `path`/`linkpath`, checksum and octal failures, duplicate entries, symlinked ancestors, and both size limits.
 
 <!-- openwiki:generated -->
 
 ## Files
 
+- `src/session/store.ts`
+- `src/session/tar-extract.ts`
+- `src/session/warm-pool.ts`
 - `src/session/workspace-binding.ts`
 - `src/session/workspace-pin.ts`
 - `src/session/workspace-registry.ts`

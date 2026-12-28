@@ -1,43 +1,43 @@
-<!-- openwiki:v1 {"module":"src/runtime/driver (1/3)","sourcesHash":"0eb97ecf667dc4d01c4e66cbfddaa0801bd9c7fb4c22404d1fafdae13cfac482","sourceSha":"58247bcf2a2bcfb4386a1b17a9251a3778df4522","sources":["src/runtime/driver/admission.ts","src/runtime/driver/channel.ts","src/runtime/driver/compute-driver-create.ts","src/runtime/driver/compute-driver-output.ts","src/runtime/driver/compute-driver-state.ts","src/runtime/driver/compute-driver.ts","src/runtime/driver/fs-guards.ts","src/runtime/driver/grpc-status.ts","src/runtime/driver/isolation/json.ts","src/runtime/driver/isolation/launch.ts","src/runtime/driver/lifecycle-guards.ts"]} -->
+<!-- openwiki:v1 {"module":"src/runtime/driver (1/3)","sourcesHash":"18a5f3d3975ddb4d9069bde450712eb78f91b3c648fb3d9a423cc903e7482d6e","sourceSha":"a593606b9042069503935172af870575ec152027","sources":["src/runtime/driver/admission.ts","src/runtime/driver/channel.ts","src/runtime/driver/compute-driver-create.ts","src/runtime/driver/compute-driver-output.ts","src/runtime/driver/compute-driver-state.ts","src/runtime/driver/compute-driver.ts","src/runtime/driver/fs-guards.ts","src/runtime/driver/grpc-status.ts","src/runtime/driver/isolation/json.ts","src/runtime/driver/isolation/launch.ts","src/runtime/driver/lifecycle-guards.ts","src/runtime/driver/lifecycle-helpers.ts"]} -->
 # src/runtime/driver (1/3)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This module implements the realm's OpenShell ComputeDriver gRPC service and validates, prepares, and cleans up sandbox containers, runtime channels, and launch material on the host.
+This module implements the realm's OpenShell ComputeDriver gRPC service and the host-side preparation, validation, and reporting for sandbox containers.
 
-## Interface (exported names and what calls them)
+## Interface
 
-- `src/runtime/driver/admission.ts` exports `DRIVER_ADMISSION_ACKNOWLEDGEMENT`, returned verbatim as `resource_admission_policy` by `ComputeDriver.getCapabilities`.
-- `src/runtime/driver/compute-driver.ts` exports `COMPUTE_DRIVER_SERVICE_NAME`, `isImplementationVersion`, `loadComputeDriverService`, `protoIncludeDirectory`, `ComputeDriver`, `computeDriverImplementation`, and the `ComputeDriverConfig`, `RuntimeHost`, and `ComputeDriverDeps` types. `computeDriverImplementation` binds `GetCapabilities`, `AuthenticateSandbox`, `ValidateSandboxCreate`, `GetSandbox`, `ListSandboxes`, `CreateSandbox`, `StopSandbox`, `StartSandbox`, `DeleteSandbox`, `WatchSandboxes`, `EnsureWorkspace`, and `DeleteWorkspace` to driver methods; `AuthenticateSandbox` always rejects as unimplemented.
-- `src/runtime/driver/compute-driver-create.ts` exports `isDesktopImageRef`, `atStage`, `planCreate`, and `runtimeKeysOf`; `ComputeDriver.validateSandboxCreate` and `createSandbox` call `planCreate`.
-- `src/runtime/driver/channel.ts` exports `channelPathsOf`, `makeChannelDirectory`, `generateRuntimeTls`, `writeRuntimeFiles`, `fixRootfulChannelOwnership`, `assertSocketPathsFit`, `awaitRuntimeListener`, `removeKeyFile`, and `removeTlsWorkDirectory`, used by the create path.
-- `src/runtime/driver/compute-driver-output.ts` exports `sandboxOut` and `holdsWorkspace`; `src/runtime/driver/compute-driver-state.ts` and `src/runtime/driver/fs-guards.ts` export directory, naming, cleanup, recording, and path-containment helpers.
-- `src/runtime/driver/isolation/json.ts` exports `JsonNumber`, `integerOf`, and `parseJsonDocument`; `src/runtime/driver/isolation/launch.ts` exports `decodeLaunchAuthentication`, used to validate launch material before channel construction.
-- `src/runtime/driver/lifecycle-guards.ts` exports state-directory, binding, overlap, socket, and workspace-tree guards. `src/runtime/driver/grpc-status.ts` exports `DRIVER_STATUS`, `DriverStatusError`, `driverFailureOf`, and `toServerError` for mapping thrown failures to gRPC responses.
+- `src/runtime/driver/compute-driver.ts` exports `ComputeDriver`, `computeDriverImplementation`, `loadComputeDriverService`, `protoIncludeDirectory`, `COMPUTE_DRIVER_SERVICE_NAME`, `isImplementationVersion`, and the `ComputeDriverConfig`, `ComputeDriverDeps`, `RuntimeHost`, `DriverSandboxMessage`, `DriverSandboxOut`, and `SandboxRecord` types. `computeDriverImplementation` binds `GetCapabilities`, `AuthenticateSandbox`, `ValidateSandboxCreate`, `GetSandbox`, `ListSandboxes`, `CreateSandbox`, `StopSandbox`, `StartSandbox`, `DeleteSandbox`, `WatchSandboxes`, `EnsureWorkspace`, and `DeleteWorkspace` to driver methods.
+- `src/runtime/driver/admission.ts` exports `DRIVER_ADMISSION_ACKNOWLEDGEMENT`, returned as `resource_admission_policy` by `getCapabilities`.
+- `src/runtime/driver/channel.ts` exports `ChannelPaths`, `ListenerTrust`, `channelPathsOf`, `makeChannelDirectory`, `generateRuntimeTls`, `writeRuntimeFiles`, `fixRootfulChannelOwnership`, `assertSocketPathsFit`, `awaitRuntimeListener`, `removeKeyFile`, and `removeTlsWorkDirectory`; `ComputeDriver.buildSandbox` calls most of them.
+- `src/runtime/driver/compute-driver-create.ts` exports `CreatePlan`, `DriverResourceConfig`, `isDesktopImageRef`, `atStage`, `planCreate`, and `runtimeKeysOf`; `validateSandboxCreate` and `createSandbox` call `planCreate`.
+- `src/runtime/driver/compute-driver-output.ts` exports `sandboxOut` and `holdsWorkspace`. `src/runtime/driver/compute-driver-state.ts` exports name, directory, cleanup, logging, and root-separation helpers used by `ComputeDriver`.
+- `src/runtime/driver/grpc-status.ts` exports `DRIVER_STATUS`, `DriverStatusError`, `driverNotFound`, `driverUnimplemented`, `driverFailureOf`, and `toServerError`, used by the RPC wrappers in `src/runtime/driver/compute-driver.ts`.
+- `src/runtime/driver/isolation/json.ts` exports `JsonNumber`, `JsonValue`, `integerOf`, and `parseJsonDocument`. `src/runtime/driver/isolation/launch.ts` exports `VerificationKey`, `LaunchAuthentication`, and `decodeLaunchAuthentication`, called by `planCreate`.
+- `src/runtime/driver/fs-guards.ts`, `src/runtime/driver/lifecycle-guards.ts`, and `src/runtime/driver/lifecycle-helpers.ts` export path, tree, inspect, volume, and secret-plan helpers consumed by driver and lifecycle code.
 
-## Contracts (invariants and failure behaviour the code enforces)
+## Contracts
 
-- `ComputeDriver`'s constructor refuses non-absolute configured roots and supervisor paths, an invalid implementation version or gateway id, a workspace root that is missing, not a directory, a symlink target checked by `lstat`, or not owned by the process uid, and state or secret roots that equal or contain the workspace root or vice versa.
-- `planCreate` performs checks without libpod calls or writes. It refuses a missing sandbox or spec, an invalid identity or workspace id, a desktop-proof image, any image other than `config.sandboxImage`, GPU requirements, platform or driver configuration, environment entries, `user_namespaces`, an isolation-backend selection, empty command arguments, and socket paths longer than 107 UTF-8 bytes. Resource requests must parse, have agreeing request and limit values where both are set, and remain within the profile returned by `profileResources`.
-- `ValidateSandboxCreate` may omit launch material; `CreateSandbox` refuses when it is absent. Present material must decode for the configured gateway, including strict JSON structure, field allowlists, identifier and token rules, integer ranges, session-id rules, and parseable Ed25519 verification keys.
-- A sandbox name is reserved before the first await in `createSandbox`, creates and deletes for one container name are serialized, and a live container holding the workspace refuses another create. Failed creates remove prepared state, secrets, supervisors, and containers as applicable, record cleanup failures, and rethrow the original error with cleanup notes added to a `RealmError`.
-- `writePrivateFile` in `src/runtime/driver/channel.ts` opens with `O_CREAT|O_EXCL|O_NOFOLLOW` at mode `0600`, `fchmod`s to `0600`, writes all bytes, and `fsync`s. `awaitRuntimeListener` requires a completed TLS handshake, not merely an existing socket, before `createSandbox` removes the runtime private key.
-- `sandboxOut` reports `Ready=True` only for inspect status `running` with `supervisorExited` false. `WatchSandboxes` emits an explicit deletion immediately when the registry entry is gone; otherwise it requires three confirmed omissions, with a bounded veto for snapshots omitting more than half of previously known sandboxes.
+- `ComputeDriver` construction rejects non-absolute roots and supervisor paths, an invalid `implementationVersion`, or a `gatewayId` failing `GATEWAY_ID_PATTERN`, with `SCHEMA_INVALID`; it also applies `assertPinnedWorkspaceRoot` and `assertApart` to workspace, secret, and state roots.
+- `planCreate` rejects missing sandbox, identity, workspace, or spec fields; a non-matching image; GPU; non-empty platform or driver config; `user_namespaces`; isolation selection; environment entries; and empty command arguments. Desktop-image references are rejected through `refuseAttach`. Resource requests must parse, agree between request and limit, be integral, and stay within `profileResources()`; otherwise the refusal is `SCHEMA_INVALID`. Present launch material must decode for `config.gatewayId` on both create RPCs.
+- `src/runtime/driver/channel.ts` creates directories at `0700` and files at `0600` with `O_EXCL|O_NOFOLLOW`, rejects socket paths over 107 UTF-8 bytes, runs `openssl` via `execFile` without a shell, polls for a completed TLS handshake for up to 15,000 ms, and maps failures to `SCHEMA_INVALID`, `OPENSHELL_START_FAILED`, or `CLEANUP_FAILED`.
+- `src/runtime/driver/isolation/json.ts` rejects invalid UTF-8, duplicate keys, lone surrogates, trailing text, and nesting deeper than 128. `src/runtime/driver/isolation/launch.ts` rejects unknown fields, missing fields, out-of-range integers, invalid session or generation values, empty or whitespace-containing tokens, negative expiries, and non-Ed25519 or duplicate verification keys.
+- `createSandbox` requires launch material, reserves the sandbox name, serializes work per container name, rejects a live container holding the workspace, prepares state, secret, and channel material, and removes prepared or created resources on failure while rethrowing the original error. `stopSandbox`, `startSandbox`, and `deleteWorkspace` throw `REALM_INVALID_TRANSITION`. `AuthenticateSandbox` rejects with `UNIMPLEMENTED`. Unknown thrown values become `INTERNAL` with fixed details in `src/runtime/driver/grpc-status.ts`.
+- `WatchSandboxes` emits deletions immediately only when the registry entry is gone; otherwise it requires 3 consecutive omissions, with mass-omission snapshots vetoed up to that bound.
 
-## Connections (what it depends on)
+## Connections
 
-- The module depends on `../../core/errors.js` for `RealmError` catalogue codes and `../../core/timeout.js` for polling and timeouts.
-- Container operations are injected through `../libpod-client.js` types and `DriverLifecycle`; host runtime and supervisor effects are injected through `RuntimeHost`.
-- It uses `../hardening.js` for profile resources, workload ownership, and evidence digests, `../openshell.js` and `../gateway-config.js` for names, labels, and gateway-id validation, and workspace registry functions from `../../session/workspace-registry.js`.
-- It loads the vendored `compute_driver.proto` with `@​grpc/proto-loader` and serves it with `@​grpc/grpc-js`. TLS creation shells out only through `execFile("openssl", ...)` with an argument array, and TLS probing uses `node:tls`.
+- Core and realm modules: `../../core/errors.js`, `../../core/timeout.js`, `../../fs/root.js`, `../../session/paths.js`, `../../session/workspace-registry.js`, `../desktop-attach.js`, `../hardening.js`, `../libpod-client.js`, `../libpod-routes.js`, `../openshell.js`, `../gateway-config.js`, and `../sweep.js`.
+- Driver-internal modules: `./secret-store.js`, `./runtime-channel.js`, `./sandbox-binding.js`, `./refusal.js`, `./lifecycle.js`, `./lifecycle-guards.js`, `./supervisor.js`, `./sandbox-serial.js`, and `./isolation/launch.js`.
+- External runtime dependencies shown: `@​grpc/grpc-js`, `@​grpc/proto-loader`, Node `fs`, `path`, `tls`, `child_process`, `crypto`, and the `openssl` executable. Container operations go through the injected `LibpodClient` subset and `DriverLifecycle`; supervisor and listener effects go through injected `RuntimeHost`.
 
-## Review notes (what to check when it changes)
+## Review notes
 
-- Check every new refusal keeps a catalogue code, is logged through the refusal scope without values or paths, and is mapped in `DRIVER_STATUS` or deliberately handled as `NOT_FOUND` or `UNIMPLEMENTED`.
-- Check changes to `planCreate` against ordering: desktop-image refusal precedes exact-image comparison, socket-path checks precede writes, and launch decoding precedes channel creation.
-- Check path changes with real-path, `lstat`, symlink, ownership, and containment cases, including equal paths, sibling prefixes, `..` segments, missing ancestors, and foreign-device workspace directories.
-- Check cleanup changes for all create stages, `SANDBOX_NAME_IN_USE`, unconfirmed container removal, supervisor stop failure, and stale-directory reclaim preconditions.
-- Check `WatchSandboxes` changes against reappearance resetting miss counts, registry deletion being trusted immediately, suspect snapshots not emitting deletions, and cancellation stopping timers and in-flight writes.
+- Check any change to `DRIVER_ADMISSION_ACKNOWLEDGEMENT`, `SUPPORTED_CAPABILITIES`, proto loading, or `DRIVER_STATUS` against all `ErrorCode` values and the gRPC method names bound in `computeDriverImplementation`.
+- Check create changes for ordering: validation before writes or libpod calls, name reservation before the first await, per-container serialization, stale-directory reclaim conditions, and cleanup that records unremoved containers.
+- Check channel changes for modes, `O_EXCL|O_NOFOLLOW`, socket-length limits, CA-key and server-key removal, handshake-based readiness, and error paths that expose no paths or key material.
+- Check launch and JSON changes for field allowlists, integer text handling, depth limits, gateway pinning, and key parsing.
+- Check watch changes for the 3-poll confirmation, registry-gone fast path, mass-omission veto cap, and cancellation behaviour.
 
 <!-- openwiki:generated -->
 
@@ -54,3 +54,4 @@ This module implements the realm's OpenShell ComputeDriver gRPC service and vali
 - `src/runtime/driver/isolation/json.ts`
 - `src/runtime/driver/isolation/launch.ts`
 - `src/runtime/driver/lifecycle-guards.ts`
+- `src/runtime/driver/lifecycle-helpers.ts`

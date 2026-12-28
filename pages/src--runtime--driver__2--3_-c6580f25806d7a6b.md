@@ -1,45 +1,48 @@
-<!-- openwiki:v1 {"module":"src/runtime/driver (2/3)","sourcesHash":"6f8aab6719e795bfdbf2b00eda65e7d5b1d45a8f2fb0cc054c28c1b1dc9be150","sourceSha":"b845c37beed783e9de8020f24a32017270168346","sources":["src/runtime/driver/lifecycle.ts","src/runtime/driver/main.ts","src/runtime/driver/refusal.ts","src/runtime/driver/registry-rebuild.ts","src/runtime/driver/runtime-channel.ts","src/runtime/driver/sandbox-binding.ts","src/runtime/driver/sandbox-serial.ts","src/runtime/driver/seccomp-delivery.ts","src/runtime/driver/seccomp-profile.ts","src/runtime/driver/secret-store.ts","src/runtime/driver/server.ts"]} -->
+<!-- openwiki:v1 {"module":"src/runtime/driver (2/3)","sourcesHash":"fc4acce3ce1e084de0bb22c7d7b12fedb94ae0eb40e79ee37789c214a814be5b","sourceSha":"a593606b9042069503935172af870575ec152027","sources":["src/runtime/driver/lifecycle.ts","src/runtime/driver/main.ts","src/runtime/driver/refusal.ts","src/runtime/driver/registry-rebuild.ts","src/runtime/driver/runtime-channel.ts","src/runtime/driver/sandbox-binding.ts","src/runtime/driver/sandbox-serial.ts","src/runtime/driver/seccomp-delivery.ts","src/runtime/driver/seccomp-profile.ts","src/runtime/driver/secret-store.ts"]} -->
 # src/runtime/driver (2/3)
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part of the codebase implements the compute driver's container lifecycle, startup, registry rebuild, runtime-channel construction, secret storage, socket server, and seccomp delivery.
+This part of the codebase is the compute driver’s container lifecycle, process entry point, startup registry rebuild, runtime channel construction, and supporting secret, seccomp, binding, and serialisation code.
 
-Interface
+## Interface
 
-- `src/runtime/driver/lifecycle.ts` exports `DriverLifecycle` with `create`, `adoptSurvivors`, `delete`, `stop`, `restartAdopted`, and `requireSwept`, plus `HardeningRefusal`, `ADOPTION_CAUSES`, `LifecycleLibpod`, `BeforeStart`, `DriverLifecycleOptions`, `AdoptionRoots`, `DriverAdoption`, and `LifecycleProperty`. `src/runtime/driver/main.ts` constructs it inside `startDriver`.
-- `src/runtime/driver/main.ts` exports `DRIVER_ENV`, `DriverProcessConfig`, `DriverStartSeams`, `loadDriverProcessConfig`, `readPackageVersion`, `runtimeHostOf`, `startDriver`, and `main`. `startDriver` wires the lifecycle, `ComputeDriver`, socket server, adoption, and registry rebuild.
-- `src/runtime/driver/registry-rebuild.ts` exports `rebuildRegistry`, `AdoptedSurvivor`, and `RegistryRebuildDeps`; `startDriver` calls it after adoption.
-- `src/runtime/driver/refusal.ts` exports `refusalScope`, `refusal`, `logStageRefusal`, `logAdoptionKept`, `logAdoptionRemoved`, and supervisor log functions. `src/runtime/driver/main.ts` calls the adoption log functions; `src/runtime/driver/registry-rebuild.ts` calls `refusalScope`.
-- `src/runtime/driver/runtime-channel.ts` exports `buildRuntimeChannel`, `assertRuntimeFilesAgree`, `runtimeServerName`, `supervisorArguments`, `supervisorEnvironment`, `serializeJson`, `CONTAINER_CONTROL_SOCKET`, and related types. `src/runtime/driver/sandbox-binding.ts` exports `sandboxBindingOf`, `SandboxRoots`, and `SandboxBinding`, used by the lifecycle.
-- `src/runtime/driver/sandbox-serial.ts` exports `SandboxSerial.run`. `src/runtime/driver/seccomp-delivery.ts` exports `installSeccompProfile` and `SECCOMP_DIRECTORY_NAME`, called by `startDriver`. `src/runtime/driver/seccomp-profile.ts` exports `SECCOMP_PROFILE`, `SECCOMP_PROFILE_TEXT`, `SECCOMP_PROFILE_SHA256`, `SECCOMP_PROFILE_FILE_NAME`, and upstream digest constants.
-- `src/runtime/driver/secret-store.ts` exports secret file and directory names, `secretDirOf`, `secretDirExists`, `writeLaunchMaterial`, `presentSecretEntries`, `presentTeardownEntries`, `removeSecretEntries`, `removeSecretDirIfEmpty`, `removeSandboxSecrets`, and `secretDirsUnder`. `src/runtime/driver/server.ts` exports `startSocketServer`, `accountUid`, `prepareParent`, `SHUTDOWN_GRACE_MS`, `BoundService`, and `SocketServer`.
+- `src/runtime/driver/lifecycle.ts` exports `DriverLifecycle` with `adoptSurvivors`, `create`, `delete`, `stop`, `restartAdopted`, and `requireSwept`, plus `HardeningRefusal`, `ADOPTION_CAUSES`, `LifecycleLibpod`, `BeforeStart`, `DriverLifecycleOptions`, `AdoptionRoots`, `DriverAdoption`, `LifecycleProperty`, `AdoptionCause`, `Adoption`, `Removal`, `VolumePlan`, and `SecretPlan`. `startDriver` in `src/runtime/driver/main.ts` constructs it and passes it to `ComputeDriver`; `rebuildRegistry` uses its `delete` and `restartAdopted`.
+- `src/runtime/driver/main.ts` exports `DRIVER_ENV`, `DriverProcessConfig`, `loadDriverProcessConfig`, `readPackageVersion`, `runtimeHostOf`, `DriverStartSeams`, `startDriver`, and `main`. `main` runs only when `isDirectEntry` matches.
+- `src/runtime/driver/registry-rebuild.ts` exports `AdoptedSurvivor`, `RegistryRebuildDeps`, and `rebuildRegistry`, called by `startDriver` after adoption.
+- `src/runtime/driver/refusal.ts` exports `refusalScope`, `refusal`, `logStageRefusal`, `logAdoptionKept`, `logAdoptionRemoved`, supervisor log functions, and the `DriverRpc`, `RefusalCheck`, `RefusalLog`, and `RefusalScope` types. `startDriver` calls the adoption log functions; `registry-rebuild.ts` calls `refusalScope`.
+- `src/runtime/driver/runtime-channel.ts` exports `buildRuntimeChannel`, `assertRuntimeFilesAgree`, `runtimeServerName`, `supervisorArguments`, `supervisorEnvironment`, `serializeJson`, `CONTAINER_CONTROL_SOCKET`, and channel-related types. `registry-rebuild.ts` calls the first three named functions.
+- `src/runtime/driver/sandbox-binding.ts` exports `sandboxBindingOf` and its root/binding types, called by `DriverLifecycle.create` and `rebuildBinding`.
+- `src/runtime/driver/sandbox-serial.ts` exports `SandboxSerial.run`; no caller appears in the given sources.
+- `src/runtime/driver/seccomp-delivery.ts` exports `installSeccompProfile` and `SECCOMP_DIRECTORY_NAME`; `startDriver` calls the former. `src/runtime/driver/seccomp-profile.ts` exports the frozen `SECCOMP_PROFILE`, its serialised text, digest, file name, upstream digest, and profile types.
+- `src/runtime/driver/secret-store.ts` exports secret/channel file-name constants and `secretDirOf`, `secretDirExists`, `writeLaunchMaterial`, `presentSecretEntries`, `presentTeardownEntries`, `removeSecretEntries`, `removeSecretDirIfEmpty`, `removeSandboxSecrets`, and `secretDirsUnder`; lifecycle and registry-rebuild code call several of these.
 
-Contracts
+## Contracts
 
-- `DriverLifecycle.requireSwept` throws `REALM_NOT_ACTIVE` until `adoptSurvivors` resolves; `create`, `delete`, and `stop` call it first. Adopted names refuse `create` until `delete` clears the record.
-- `create` validates the spec, realm name, session, binding, state directory, overlaps, workspace sockets, name reuse, and scratch-volume reuse before container creation. Non-`409` creation, before-start, start, or verification failures discard the created container or volume and rethrow; `SANDBOX_NAME_IN_USE` failures do not discard by that path.
-- Post-start verification runs `verifyInspect`, `liveCapabilityFailures`, workspace mount-option checks requiring `noexec`, `nosuid`, and `nodev`, and a `Tty === false` check. Any failure, missing inspect, or thrown check removes the container and throws `HardeningRefusal` or `OPENSHELL_START_FAILED`.
-- `adoptSurvivors` lists, inspects, and reads retained artifacts before removals. Unproven container or volume removals throw `REALM_STOPPING`. Survivors need a matching name, rebuilt binding, launch material, workspace inside the ceiling, and the same post-start checks.
-- `delete` only stops and removes containers carrying both managed labels and matching inspected name, then removes the scratch volume, state directory, secret entries, and empty secret directory.
-- `src/runtime/driver/secret-store.ts` and `src/runtime/driver/server.ts` reject symlinks and wrong entry kinds, require private directory modes, write launch material through staging and rename, bind sockets under umask `0177`, and refuse live sockets with `LOCK_CONFLICT` while removing stale owned sockets.
-- `src/runtime/driver/seccomp-delivery.ts` refuses a same-named profile file whose observed SHA-256 differs from `SECCOMP_PROFILE_SHA256`. `SandboxSerial.run` rejects waiting operations with `LOCK_CONFLICT` after `waitMs` and isolates rejections per key.
+- `DriverLifecycle` constructor rejects a non-absolute `sandboxStateRoot` with `SCHEMA_INVALID` and validates `secretRoot` through `assertSecretRoot`. `create`, `delete`, `stop`, and `restartAdopted` call `requireSwept`, which throws `REALM_NOT_ACTIVE` until `adoptSurvivors` resolves; `adoptSurvivors` resets `swept` at entry.
+- `create` validates the spec, realm sandbox name, session derivation, binding, state directory, overlaps, clear state, and workspace sockets before `libpod.info`, name/volume existence checks, volume creation, container creation, `checkBeforeStart`, optional `beforeStart`, and `startAndVerify`. Name or volume collisions throw `SANDBOX_NAME_IN_USE`; non-collision creation failures attempt owned-container or volume discard and rethrow the original error.
+- `HardeningRefusal` is a `RealmError` with code `OPENSHELL_START_FAILED`; its `property` is the first failed property and its message lists all failed properties in order. `startAndVerify` and `checkBeforeStart` discard the container by id before refusing.
+- `adoptSurvivors` lists and inspects containers and reads secret directories before removals. Removal is unproven if a later container listing still contains a removed id, or a later volume listing still contains a planned volume; both cases throw `REALM_STOPPING`. It clears `adopted` and `unprovenAdopted` only after listing, info, and inspection awaits.
+- A stopped survivor’s live failures may be waived only when both raw and attached inspects are explicitly stopped and identity-matching, and the failure is not evidenced by kernel status or capability data; such sandboxes are added to `unprovenAdopted`. `create` and `stop` reject unproven adopted names with `REALM_NOT_ACTIVE`; `delete` does not apply that gate. `restartAdopted` clears `unprovenAdopted` only after successful `startAndVerify`, or after that step discards the container.
+- `delete` checks state and secret directories before touching containers, stops and force-removes only label- and name-matching containers, removes the scratch volume with listing proof before removing state or secrets, and deletes adopted/unproven records before volume removal.
+- `rebuildRegistry` respawns all supervisors before registering any record. On a respawn failure it stops already-started supervisors, deletes that survivor, and throws the original `RealmError` or `OPENSHELL_START_FAILED` unless deletion itself returns a `RealmError`.
+- `installSeccompProfile` throws `SCHEMA_INVALID` for a non-absolute socket path, symlink/non-directory/wrong-owner/group-or-world-writable seccomp directory, unsuitable existing profile file, or an existing file whose observed SHA-256 differs from `SECCOMP_PROFILE_SHA256`.
+- `secretDirOf` throws `SCHEMA_INVALID` unless the name passes both realm-name and container-id-pattern checks. `writeLaunchMaterial` refuses an existing sandbox directory, writes through an exclusive staging file, and on failure attempts cleanup. `removeSecretEntries` validates that every path is a direct child before removing any.
 
-Connections
+## Connections
 
-- The lifecycle depends on the libpod client subset in `LifecycleLibpod`, `verifyInspect` and channel checks from `src/runtime/hardening.ts`, evidence attachment from `src/runtime/create-evidence.ts`, kernel-capability and OCI readers, workspace-registry functions, sweep listing, and guards in `src/runtime/driver/lifecycle-guards.ts`, `src/runtime/driver/fs-guards.ts`, and `src/runtime/driver/sandbox-binding.ts`.
-- `src/runtime/driver/main.ts` depends on runtime config and host-path helpers, `LibpodClient`, `ComputeDriver`, channel listener waiting, supervisor spawning, seccomp installation, and the socket server.
-- `src/runtime/driver/registry-rebuild.ts` depends on launch decoding, channel and TLS helpers, runtime-channel builders, secret-store functions, supervisor launching, and `ComputeDriver.adoptSandbox`.
-- `src/runtime/driver/refusal.ts` depends only on catalogue errors and `ADOPTION_CAUSES` in the shown imports.
+- `src/runtime/driver/lifecycle.ts` depends on the closed `LibpodClient` shape through `LifecycleLibpod`, `verifyInspect`, `channelOptionFailures`, `attachRuntimeEvidence`, `liveCapabilityFailures`, workspace-registry functions, `listRealmContainers`, openshell naming helpers, `secret-store.ts`, `fs-guards.ts`, `lifecycle-guards.ts`, `sandbox-binding.ts`, and helpers imported from `lifecycle-helpers.ts` at the end of the file.
+- `src/runtime/driver/main.ts` depends on runtime config and host paths, `LibpodClient`, `ComputeDriver`, socket server, seccomp delivery, lifecycle, registry rebuild, refusal logging, and supervisor helpers.
+- `src/runtime/driver/registry-rebuild.ts` depends on channel/TLS file builders, launch authentication decoding, runtime-channel construction, secret-store entries, lifecycle restart/delete, and supervisor launch.
+- `src/runtime/driver/runtime-channel.ts` depends only on hashing, realm errors, hardening profile values, gateway-config backend name, JSON number handling, and secret-store file names in the given source.
 
-Review notes
+## Review notes
 
-- Check ordering in `startDriver`: seccomp installation, socket claim, adoption, registry rebuild, and `rebuilt` gating must remain before requests act.
-- Check every new lifecycle failure path for discard behaviour, proof-by-listing, survivor reporting, and whether foreign containers or volumes can be removed.
-- Check label, name, root-containment, symlink, ownership, and mode checks before any filesystem or libpod mutation.
-- Check refusal and supervisor log additions against the closed RPC, check, cause, and identifier patterns; they must not interpolate paths or values.
-- Check `SECCOMP_PROFILE` changes for duplicate syscall names, rule order, architecture conditions, digest-derived filename, and exact serialized text.
-- Check `SandboxSerial` tail replacement and cleanup so failed operations do not block or delete newer queued work.
+- Check ordering changes in `adoptSurvivors`, `create`, `delete`, and `startDriver`: several guarantees rely on reads and validations occurring before the first removal or libpod mutation.
+- Check any change to the stopped-container waiver in `verificationFailure`, especially explicitly-stopped detection, container identity matching, and evidenced versus unevidenced capability/status handling.
+- Check that new log lines in `src/runtime/driver/refusal.ts` use only closed-set RPC, check, cause, and validated container-id values; out-of-set values throw `SCHEMA_INVALID`.
+- Check path derivation changes against `secretDirOf`, `sandboxBindingOf`, `assertStrictlyInside`, and secret-entry kind checks, particularly symlink and direct-child handling.
+- Check seccomp changes as data plus delivery together: profile text, digest, file name, and existing-file comparison must remain consistent.
 
 <!-- openwiki:generated -->
 
@@ -55,4 +58,3 @@ Review notes
 - `src/runtime/driver/seccomp-delivery.ts`
 - `src/runtime/driver/seccomp-profile.ts`
 - `src/runtime/driver/secret-store.ts`
-- `src/runtime/driver/server.ts`
