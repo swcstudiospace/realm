@@ -68,3 +68,21 @@ The v18.0 milestone audit (`.planning/v18.0-MILESTONE-AUDIT-DRAFT.md`) stays a D
 - The 66 fix-forward issues are addressed on `main` (see Fix-forward status); nine are partial with their reasons stated there. This planning write-back ran no code, tests or builds, so no fix is verified here.
 - Accounting in Linear (SPE-52109) is for the owner to apply; the status corrections above have not been made by this phase.
 - Deploy of the resident daemon and every live proof remain owner operations.
+
+## W4 write-back (SI Waves, 2026-12-28) — nine findings dispositioned against current code
+
+Owner ruling recorded 2026-12-27 16:31 AEDT and reaffirmed for this programme: Realm is OFF; this work is findings only — NO deploy, NO live proof, and v18.0 completion stays owner-held (the audit remains a DRAFT; the milestone is not completed or archived by this write-back).
+
+Each of the nine partial findings was re-read in 116-DELIVERABLE-B.md and checked against current main code by the SI Waves W4 seat (full audit in the programme record, W4-RECORD.md section 2):
+
+- FF-C-1: reporting implemented — the egress-phase reply carries appliedToSandbox + sandboxPhase (src/daemon/egress-phase.ts). A live policy set is impossible (no OpenShell verb). REMAINDER (named, owner-held): recreate-at-seam is a destructive-seam product decision.
+- FF-C-5: implemented — the loader verifies the graph digest at load (src/core/policy.ts); per-phase paths/tools/brokers scoping exists (confinement-graph.ts); compare() consumes an environment-parity inventory when one is provided and says so when it is not (confinement-derive.ts); the confinement-proof control path exists for the retirement receipt.
+- FF-C-7: implemented to the extent in-repo mechanisms allow — single-use ticket layer (src/daemon/broker-tickets.ts): a credential is never delivered by the asking request; tickets are seconds-lived, bound to capability/host/exact path, consumed on first presentation; the sandbox helper never persists. REMAINDER (named): it is not a host-side proxy; a full proxy is a product build, documented in docs/policy-reference.md.
+- FF-K-5: CLOSED by PR #490 (merged 2026-12-28, merge commit a593606b, at genuine Muse Code Review 5/5 — reviewer 5/5, driver 5/5, 0 findings outstanding; CI and Bazel green on the merged head): a warm claim no longer replaces the platform probe. No wait queue and no cold-vs-warm timing exist, as documented.
+- FF-K-10: code side implemented and verified — per-RUN apt snapshot check and corepack +sha512 hash check (scripts/image/determinism-manifest.mjs); the manifest check returns ok. REMAINDER (named): the two-build comparison was NOT run — podman storage sits on the root filesystem and the owner standing rule forbids new root writes; the comparison runs after podman storage lands on /data.
+- FF-L-4: implemented by PR #439 for the methods its closure named; PR #489 (merged 2026-12-27, merge commit 8370839e, at genuine 5/5) documents the remaining fence boundary for up, down and crew. An up-fence was implemented, tested and REVERTED on evidence: held/fenced sessions must still start for inspection, recovery and handoff (5 e2e failures when fenced, 0 on main).
+- FF-L-5: implemented — hosts acquire via src/host/host-lease.ts wired through attach/boot-driver/stdio-host/Omp (opt-in by policy leases.hostAcquire, documented in docs/leases.md); leases.maxLifeMs bounds renewal lifetime.
+- FF-L-10: implemented — lease records are sealed with the daemon key (state-seal.ts); unreadable records fail closed and are recovered by realm lease recover; modes 0700/0600 enforced; doctor and CLI wired. Residual is inherent and documented: the seal is tamper evidence, not a boundary against the daemon own user.
+- FF-R-11: implemented — binding receipts are Ed25519-signed and issuance is recorded in a monotonic issuance register (src/session/receipt-register.ts) which verify consults to bound the window (src/cli/preflight.ts).
+
+This write-back ran no code, tests or builds; the dispositions above rest on the W4 seat code audit and the two PR merges cited. Deploy and every live proof remain owner operations, and Realm stays OFF.
