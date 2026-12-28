@@ -558,12 +558,11 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
     }
   }
   const grantsOutsideRoot = additionalDirs.filter((grant) => !isWithinOrEqual(root, grant.path));
-  // Overlapping grants compose to the narrower scope: a grant contained in another takes
-  // the intersection of both scopes, so no arrangement of grants widens past the narrowest
-  // grant that covers a path.
+  // Overlapping grants compose to the narrower scope: a grant at or inside a read-only one is
+  // read-only, so no arrangement of grants widens past the narrowest grant that covers a path.
   const effectiveGrantScope = (grant: { readonly path: string; readonly scope: DirectoryGrantScope }): DirectoryGrantScope =>
     additionalDirs.some(
-      (other) => other.path !== grant.path && isWithinOrEqual(other.path, grant.path) && other.scope === "read-only",
+      (other) => isWithinOrEqual(other.path, grant.path) && other.scope === "read-only",
     )
       ? "read-only"
       : grant.scope;

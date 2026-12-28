@@ -143,6 +143,18 @@ void test("overlapping grants compose to the narrower scope at the ruleset too",
   assert.equal(rules.readWrite.includes(`${OTHER}/sub`), false);
 });
 
+void test("one directory granted in both scopes is read-only at the ruleset", () => {
+  const rules = rulesOf({
+    ...BASE_INPUT,
+    additionalDirs: [
+      { path: OTHER, scope: "read-write" },
+      { path: OTHER, scope: "read-only" },
+    ],
+  });
+  assert.ok(rules.readOnly.includes(OTHER));
+  assert.equal(rules.readWrite.includes(OTHER), false);
+});
+
 void test("under write-deny a read-only grant adds no line and a read-write grant stays the only added write", () => {
   const input: ConfinementInput = { ...BASE_INPUT, writeDenyRootRead: true };
   const rules = rulesOf({
