@@ -7,7 +7,6 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { DirectoryGrant, DirectoryGrantCeilingPolicy } from "../../src/contract/validate.js";
 import {
-  activeDirectoryGrants,
   assertGrantable,
   classifyGrantPath,
   directoryGrantCeilingOf,
@@ -117,7 +116,7 @@ void test("status is derived from the clock at every use: a TTL grant past its i
   assert.equal(grantStatusAt(ttl, NOW), "active");
   assert.equal(grantStatusAt(ttl, NOW + 1000), "expired");
   assert.equal(grantStatusAt(ttl, NOW + 60_000), "expired");
-  assert.deepEqual(activeDirectoryGrants([ttl], NOW + 60_000), []);
+  assert.deepEqual(resolveEffectiveGrants([ttl], ROOT, NOW + 60_000).grants, []);
   const revoked = grant({ state: "revoked", revokedAt: NOW, revokedByUid: 1000 });
   assert.equal(grantStatusAt(revoked, NOW), "revoked");
 });

@@ -128,7 +128,7 @@ export function grantStatusAt(record: DirectoryGrant, nowMs: number): DirectoryG
 }
 
 // The grants of one session that widen anything at nowMs, in the order given.
-export function activeDirectoryGrants(records: readonly DirectoryGrant[], nowMs: number): readonly DirectoryGrant[] {
+function activeDirectoryGrants(records: readonly DirectoryGrant[], nowMs: number): readonly DirectoryGrant[] {
   return records.filter((record) => grantStatusAt(record, nowMs) === "active");
 }
 
@@ -215,7 +215,7 @@ export function intersectionScope(a: DirectoryGrantScope, b: DirectoryGrantScope
 // Stored grants that overlap (grant time refuses it, so only a record written otherwise can)
 // all take the intersection scope: if any grant under one outermost directory is read-only,
 // every grant under it is, so no enforcement's union of rules or mounts widens any of them.
-export function narrowOverlappingGrants(grants: readonly DirectoryGrant[]): readonly DirectoryGrant[] {
+function narrowOverlappingGrants(grants: readonly DirectoryGrant[]): readonly DirectoryGrant[] {
   const readOnlyTrees = grants
     .filter((top) => !grants.some((other) => other.path !== top.path && isPathInside(other.path, top.path)))
     .filter((top) => grants.some((grant) => grant.scope === "read-only" && isPathInside(top.path, grant.path)));
