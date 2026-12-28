@@ -226,12 +226,12 @@ jobs:
       # actions/install-qwen-cli, actions/install-omp-cli and actions/qwen-auth
       # for org workflows that check out ./.org-ci. Nothing these steps write
       # lands in the workspace, so the exclude list above needs no additions.
-      # The lockfile comes from the base branch, never from the pull request: this job holds review credentials and runs
-      # what the lockfile installs, so a pull request must not choose it. A change to the lockfile takes effect once merged.
+      # The lockfile comes from the default branch, never from the pull request or the branch it targets: this job holds
+      # review credentials and runs what the lockfile installs. A change to the lockfile takes effect once merged there.
       - name: Checkout locked CI tools
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha || github.event.repository.default_branch }}
+          ref: ${{ github.event.repository.default_branch }}
           path: .ci-tools
           sparse-checkout: .github/tools
           persist-credentials: false
@@ -240,7 +240,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ ! -d .ci-tools/.github/tools/qwen-cli ]; then
-            echo "::notice::the base branch has no locked Qwen CLI yet; the review runs without it"
+            echo "::notice::the default branch has no locked Qwen CLI yet; the review runs without it"
             exit 0
           fi
           cp -R .ci-tools/.github/tools/qwen-cli "$RUNNER_TEMP/qwen-cli"

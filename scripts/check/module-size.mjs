@@ -43,6 +43,12 @@ export function checkModuleSizes({ files, limit, allowlist }) {
   return violations;
 }
 
+// True for a YYYY-MM-DD that names a real day: 2027-99-99 has the shape and would never expire.
+function isCalendarDate(text) {
+  const time = /^\d{4}-\d{2}-\d{2}$/.test(text) ? Date.parse(`${text}T00:00:00Z`) : Number.NaN;
+  return !Number.isNaN(time) && new Date(time).toISOString().startsWith(text);
+}
+
 // One violation per ceiling raised above the base allowlist (a file absent from it has the limit as its ceiling)
 // without a waiver that covers the new ceiling, gives a reason and has not expired. `today` is YYYY-MM-DD.
 export function checkCeilingIncreases({ base, allowlist, waivers, today, limit }) {
@@ -58,7 +64,7 @@ export function checkCeilingIncreases({ base, allowlist, waivers, today, limit }
       waiver.ceiling >= ceiling &&
       typeof waiver.reason === "string" &&
       waiver.reason.trim() !== "" &&
-      /^\d{4}-\d{2}-\d{2}$/.test(waiver.expires) &&
+      isCalendarDate(waiver.expires) &&
       waiver.expires >= today;
     if (!current) {
       violations.push({ file, ceiling, previous });

@@ -16,7 +16,9 @@ const MAX_AGE_MS = 15_000;
 function isFresh(path: string): boolean {
   try {
     const uptimeOf = (file: string): number => Number.parseFloat(readFileSync(file, "utf8"));
-    const ageMs = (uptimeOf("/proc/uptime") - uptimeOf(path)) * 1000;
+    // The beat is read first: one written between the two reads must not date after "now" and read as stale.
+    const beat = uptimeOf(path);
+    const ageMs = (uptimeOf("/proc/uptime") - beat) * 1000;
     return ageMs >= 0 && ageMs <= MAX_AGE_MS;
   } catch {
     return false;

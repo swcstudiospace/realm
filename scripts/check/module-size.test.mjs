@@ -55,7 +55,7 @@ test("a raised or new ceiling fails without a current waiver, and lowering one p
 
   assert.deepEqual(check({}), ["src/legacy.ts", "src/new.ts"]);
   assert.deepEqual(check({ "src/legacy.ts": waiver }), ["src/new.ts"]);
-  for (const invalid of [{ expires: "2026-06-14" }, { expires: "soon" }, { reason: " " }, { ceiling: 1299 }]) {
+  for (const invalid of [{ expires: "2026-06-14" }, { expires: "soon" }, { expires: "2027-99-99" }, { expires: "2027-02-30" }, { reason: " " }, { ceiling: 1299 }]) {
     assert.deepEqual(check({ "src/legacy.ts": { ...waiver, ...invalid } }), ["src/legacy.ts", "src/new.ts"], JSON.stringify(invalid));
   }
 });
