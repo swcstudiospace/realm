@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { tmpdir } from "node:os";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { runSshSession, type SpawnConfinedRequest } from "../../src/cli/ssh-session.js";
 import { defaultSpawnConfined } from "../../src/cli/ssh-spawn.js";
 import { brokerSocketPathFor, type StartBrokerOptions } from "../../src/cli/ssh-broker.js";
@@ -34,7 +35,8 @@ function fixture(): Fixture {
   const stateDir = join(base, "state");
   mkdirSync(stateDir);
   const home = join(base, "home");
-  mkdirSync(home);
+  // The broker root under HOME is refused when HOME is group- or world-writable, which a umask of 002 would make it.
+  mkdirSync(home, { mode: 0o700 });
   const launcherPath = join(base, "landlock-launch");
   writeFileSync(launcherPath, "#!/bin/sh\n");
   chmodSync(launcherPath, 0o755);
@@ -573,13 +575,17 @@ void test("ssh-session derives the realm install read dirs and pre-creates the a
   assert.equal(result.exitCode, 0, result.stderr);
   assert.equal(rulesInputs.length, 1);
   const derived = rulesInputs[0]?.installReadDirs ?? [];
-  // The built layout derives the dist tree and its sibling node_modules from this
-  // module's realpath: two directories under one install root, never a fixture path.
-  assert.equal(derived.length, 2);
-  const [distDir, nmDir] = derived as [string, string];
-  assert.equal(distDir.endsWith("/dist"), true);
-  assert.equal(nmDir.endsWith("/node_modules"), true);
-  assert.equal(distDir.startsWith(nmDir.replace(/\/node_modules$/, "/")), true);
+  // The built layout derives the dist tree and its sibling node_modules from the
+  // module's realpath, never a fixture path. A node_modules that resolves outside
+  // the install root (the Bazel runfiles bridge links it) is never granted.
+  // This file runs as <install>/dist/test/cli/ssh-session.test.js.
+  const installRoot = realpathSync(fileURLToPath(new URL("../../..", import.meta.url)));
+  const nodeModules = realpathSync(join(installRoot, "node_modules"));
+  const expected = [join(installRoot, "dist")];
+  if (nodeModules.startsWith(`${installRoot}/`)) {
+    expected.push(nodeModules);
+  }
+  assert.deepEqual(derived, expected);
   const call = rec.calls[0];
   assert.ok(call !== undefined);
   const rules = call.rules as ConfinementRules;
