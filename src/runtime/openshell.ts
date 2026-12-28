@@ -287,6 +287,16 @@ export function buildExecArgv(sessionId: string, argv: readonly string[]): reado
   ]);
 }
 
+// The argv that replaces a running sandbox's policy and waits for the sandbox to load it. Only network_policies takes
+// effect live; the filesystem and process sections are fixed at create.
+export function buildPolicySetArgv(sessionId: string, policyPath: string): readonly string[] {
+  recordFileName(sessionId);
+  if (!isAbsolute(policyPath)) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  return Object.freeze([OPENSHELL_BINARY, "policy", "set", `${REALM_SANDBOX_NAME_PREFIX}${sessionId}`, "--policy", policyPath, "--wait", "--timeout", "30"]);
+}
+
 // Creates the sandbox for one session and returns its container id (D-56, CORE-06).
 //
 // Flow: look up the labelled container first and return it without running anything if it

@@ -10,7 +10,7 @@
 
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
-import { closeSync, constants, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fchmodSync, fsyncSync, lstatSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { makeRealmError, type ErrorCode } from "../core/errors.js";
 import { AUDIT_GENESIS_PREV, AUDIT_LINE_MAX_BYTES, MalformedAuditTailError, readChainHead, type ChainHead } from "./chain.js";
@@ -338,6 +338,10 @@ function writeAuditLine(stateDir: string, sessionId: string, fields: Record<stri
   const dirStat = lstatSync(dir);
   if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
     throw new Error("audit directory is not a real directory");
+  }
+  // A fenced session (CF-REALM-08, src/audit/fence.ts) has a damaged segment: nothing is appended until it is resealed.
+  if (existsSync(join(dir, `${sessionId}.fence`))) {
+    throw new Error("the audit segment is fenced");
   }
   const file = join(dir, `${sessionId}.jsonl`);
   const { fd, created } = openAuditFile(file);

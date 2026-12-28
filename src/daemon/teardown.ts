@@ -13,6 +13,13 @@ export interface StopSessionsResult {
   readonly failedTeardowns: number;
 }
 
+// Ends a session's data plane once its sandbox is gone or stopped: the runtime's timer stops, and substrate is told the
+// session ended, which releases its claims and leases. Neither close throws.
+export async function closeDataplane(handle: Pick<SessionEntry["handle"], "runtime" | "dataplane">): Promise<void> {
+  await handle.runtime?.close();
+  await handle.dataplane?.close();
+}
+
 // Stops each entry in iteration order: its health loop first, then its controller under boundMs. The wait is bounded; expiry is
 // REALM_STOPPING, the code the controller reports for its own teardown bound (the catalogue has no teardown-timeout code), and a
 // stage that ran out of its own bound reports that stage's code. A rejection adds one to failedTeardowns and the first code is kept.
@@ -36,6 +43,7 @@ export async function stopSessions(
         causeCode = error instanceof RealmError ? error.causeCode : undefined;
       }
     }
+    await closeDataplane(entry.handle);
   }
   return { failure, causeCode, failedTeardowns };
 }

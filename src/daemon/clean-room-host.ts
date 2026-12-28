@@ -19,6 +19,7 @@ import { isCleanRoomSource, removeStagedTree, stageCleanRoom, type GitArchiveRun
 import { CLEAN_ROOM_STAGE_DIR } from "../session/workspace-scan-rules.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
 import { catalogueCode, type SessionEntry, type SessionRegistry } from "./sessions.js";
+import { closeDataplane } from "./teardown.js";
 import type { AdmissionLedger } from "./admission.js";
 import type { PodmanProbeResult } from "../runtime/podman-probe.js";
 import { removeWorkspacePin } from "../session/workspace-pin.js";
@@ -118,6 +119,7 @@ export function cleanRoomSeamsOver(source: CleanRoomSeamSources): CleanRoomSeams
         ledger.markUnproven(sessionId);
         throw error;
       }
+      await closeDataplane(room.handle);
       source.discardSession(sessionId, room);
       removeWorkspacePin(source.stateDir, sessionId);
     },

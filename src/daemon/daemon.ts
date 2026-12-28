@@ -76,6 +76,8 @@ import {
 import { runSnapshotBoundary } from "./boundary.js";
 import { startDaemonBudgetMonitor, type DaemonBudgetOptions } from "./budget-wiring.js";
 import { runSessionBudgets } from "./session-budgets.js";
+import { runDataplaneControl } from "./dataplane-control.js";
+import { startDaemonDataplane } from "./dataplane-ops.js";
 import { desktopAttachReply } from "./desktop-attach-control.js";
 import { createEventFabric, emitReapCompleted } from "../events/fabric.js";
 import { startBreakGlass, type BreakGlassOptions } from "./break-glass.js";
@@ -118,7 +120,7 @@ import {
   type StatusResult,
   type AnchorCadenceSources,
 } from "./seams.js";
-import { stopSessions } from "./teardown.js";
+import { closeDataplane, stopSessions } from "./teardown.js";
 import {
   catalogueCode,
   catalogueCauseOf,
@@ -137,6 +139,9 @@ import {
   type ResolvedSelection,
   type SessionEntry,
 } from "./sessions.js";
+import { SWARM_ANNOUNCE_MS, swarmReceiverFor } from "./swarm-receiver.js";
+import { releaseCrewClaims } from "../knowledge/dataplane.js";
+import { createDataplaneClient } from "../knowledge/dataplane-client.js";
 import {
   adoptionVerdictOver,
   runStartupMaintenance,
@@ -263,6 +268,8 @@ export function buildDaemonHandle(options: BuildDaemonHandleOptions): RealmHandl
     sessionId: options.sessionId,
     exec,
     ...(egress === undefined ? {} : { egress }),
+    // The rules a live policy set starts from: the phase in force and any live break-glass grant.
+    egressBase: () => egress?.effective() ?? options.breakGlass?.widenEgress(options.sessionId, policy.egressAllow) ?? policy.egressAllow,
     clock,
     runOpenShell,
     env: options.env ?? {},
@@ -328,6 +335,16 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     evictWarm: (claimantId) => warm.evictFor(claimantId),
   });
   const registry = new SessionRegistry();
+  // The receiving side of the swarm's foreign dispatch, when the operator configured a realm and its key.
+  const swarm = swarmReceiverFor(options.env ?? {});
+  const announceSwarm = (): void => {
+    swarm?.announce().catch(() => {
+      options.logger?.warn("swarm.announce_failed");
+    });
+  };
+  announceSwarm();
+  const swarmTimer = swarm === undefined ? undefined : setInterval(announceSwarm, SWARM_ANNOUNCE_MS);
+  swarmTimer?.unref();
   // The correlation id of the up that last reached the create of each session. Its tool calls and its lifecycle transitions
   // name it; the transitions of a create fire before the create settles, so the id is set before create runs.
   const upIds = new Map<string, string>();
@@ -532,6 +549,16 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
   };
 
   const crews = createDaemonCrews({ stateDir, policy, clock, ...(options.leaseMonotonic === undefined ? {} : { leaseMonotonic: options.leaseMonotonic }), logger, events, quota: resolveQuotaLimits(config), registry, ledger, store: crewStore, resolveTarget });
+  // Tells the data plane who formed a crew: the recorder is the only one that may revoke a member's path claim
+  // (CF-REALM-07). A substrate that cannot be told leaves revocation to an operator.
+  const crewLedger = options.substrate?.dataplane === true ? createDataplaneClient(options.substrate) : undefined;
+  const announceCrew = async (crewId: string, sessionId: string): Promise<void> => {
+    try {
+      await crewLedger?.emit(sessionId, "note", "crew formed", { action: "realm.crew.formed", crewId });
+    } catch {
+      logger.warn("crew.formed_unreported", { crewId });
+    }
+  };
   // Builds the entry of a new session: its pin, its handle, its workspace entry and its health loop. The pin is written
   // first: up binds the current directory identity at the path into the pin before the handle exists. Nothing is created
   // yet, so a failure here leaves no container.
@@ -782,6 +809,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
       ledger.markUnproven(sessionId);
       throw error;
     }
+    await closeDataplane(entry.handle);
     discardSession(sessionId, entry);
   };
 
@@ -807,6 +835,39 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     }
     return withUsage(selectedResult(unboundSnapshot(clock), pinned, sessionId), sessionId);
   };
+
+  // The substrate data plane's own work (opt-in): its periodic pass, and the fork and export ops. A fork's sandbox is
+  // admitted and destroyed exactly as an up and a down of its workspace are.
+  const dataplaneOps = startDaemonDataplane({
+    substrate: options.substrate,
+    stateDir,
+    credentialAllow: policy.credentialAllow,
+    logger,
+    now: clock,
+    sessions: () => registry.values(),
+    host: {
+      entry: (sessionId) => registry.get(sessionId),
+      up: async (workspaceRoot) => {
+        const realPath = bindRoot(workspaceRoot).realPath;
+        const sessionId = sessionIdOfWorkspace(realPath);
+        const result = await withSessionLock(sessionId, () => admitUp(realPath, sessionId, newCorrelationId(), false, performance.now()), upWaitMs);
+        if (result.snapshot.state !== "active") {
+          throw makeRealmError("REALM_NOT_ACTIVE");
+        }
+      },
+      down: (sessionId) =>
+        withSessionLock(
+          sessionId,
+          async () => {
+            const entry = registry.get(sessionId);
+            if (entry !== undefined) {
+              await destroyEntry(entry, sessionId);
+            }
+          },
+          downWaitMs,
+        ),
+    },
+  });
 
   const endSocket = (socket: Socket, reply: ControlReply): void => {
     if (completed.has(socket)) {
@@ -852,8 +913,12 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     leases.stop();
     healthMonitor?.stop();
     budgetMonitor?.stop();
+    dataplaneOps?.stop();
     warm.pool.stop();
     breakGlass.dispose();
+    if (swarmTimer !== undefined) {
+      clearInterval(swarmTimer);
+    }
     downRequested = true;
     draining = true;
     await drainOthers();
@@ -1023,8 +1088,20 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
           result: await cleanRoomGuard.run(bound.sessionId, params, () => runVerifyClean({ ...cleanRoomDeps, workspace: bound.pinned, workspaceSessionId: bound.sessionId }, params)),
         };
       }
-      case "crew":
-        return { id, result: await runCrewRequest(crews, params) };
+      case "crew": {
+        const result = await runCrewRequest(crews, params);
+        if (result.op === "create") {
+          await announceCrew(result.crew.crewId, result.crew.holder.sessionId);
+        } else if (result.op === "handoff" && crewLedger !== undefined) {
+          try {
+            await releaseCrewClaims(crewLedger, result.receipt.crewId, result.receipt.fromSessionId);
+          } catch {
+            // The claims still lapse on their own deadlines.
+            logger.warn("crew.claims_unreleased", { crewId: result.receipt.crewId });
+          }
+        }
+        return { id, result };
+      }
       case "snapshot-boundary": {
         const target = resolveTarget(requireSelection(selection));
         controlAdmission.admit({ method: "snapshot-boundary", sessionId: target.sessionId, params });
@@ -1102,6 +1179,29 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
         const resolved = resolveTarget(requireSelection(selection));
         return runSessionBudgets(id, { stateDir }, resolved.sessionId, resolved.entry?.handle, params);
       }
+      case "dataplane": {
+        const resolved = resolveTarget(requireSelection(selection));
+        const entry = resolved.entry;
+        if (entry === null) {
+          throw makeRealmError("REALM_NOT_ACTIVE");
+        }
+        // Listing changes nothing, so it needs no fence; every other op does.
+        const op = isRecord(params) ? params["op"] : undefined;
+        if (op !== "exec-list" && op !== "service-list") {
+          controlAdmission.admit({ method: "dataplane", sessionId: resolved.sessionId, params });
+        }
+        return runDataplaneControl(
+          id,
+          {
+            sessionId: resolved.sessionId,
+            workspaceRoot: entry.pinned.realPath,
+            handle: entry.handle,
+            swarm,
+            ...(dataplaneOps === undefined ? {} : { daemonOps: (frame: unknown) => dataplaneOps.control(entry, frame) }),
+          },
+          params,
+        );
+      }
       case "egress-phase": {
         const resolved = resolveTarget(requireSelection(selection));
         if (resolved.entry === null) { throw makeRealmError("REALM_NOT_ACTIVE"); }
@@ -1162,12 +1262,13 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
 
   // Methods a pipelined frame may run without waiting for the frames ahead of it on the same
   // connection: tool (the dispatcher bounds each call; per-path locks and the synchronous audit
-  // append keep concurrent calls safe), lease (one synchronous store operation, so a heartbeat never waits behind an up) and
+  // append keep concurrent calls safe), dataplane (it steers running execs, so it cannot wait for them; its fork work takes the
+  // session locks), lease (one synchronous store operation, so a heartbeat never waits behind an up) and
   // the read-only status, metrics, doctor and broker. Every other
   // method (up, down, host-boot, capability-attach, desktop-attach, rollback-plan,
   // rollback-execute, snapshot-boundary, break-glass, break-glass-approve, confinement-proof, crew, session-budgets) is an ordering barrier: it waits for every connection's in-flight dispatches
   // to settle, runs alone, and no later frame is read until its reply is written.
-  const CONCURRENT_METHODS: readonly string[] = ["tool", "status", "metrics", "doctor", "broker", "lease"];
+  const CONCURRENT_METHODS: readonly string[] = ["tool", "status", "metrics", "doctor", "broker", "lease", "dataplane"];
   // The most concurrent-method dispatches the daemon may have in flight at once,
   // counted across every connection: a frame read past the bound waits for a
   // slot before it is fired, so opening more connections (sendRequest dials a
