@@ -978,11 +978,6 @@
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
-      "file": "src/tools/dispatch.ts",
-      "name": "TOOL_CALL_TIMEOUT_MS",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
       "file": "src/omp/status-render.ts",
       "name": "PaintedBucket",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
@@ -1331,11 +1326,6 @@
       "file": "src/cli/rollback.ts",
       "name": "ROLLBACK_USAGE",
       "reason": "Rollback n2-4 test-only seam: the CLI usage string pinned by CLI contract tests"
-    },
-    {
-      "file": "src/rollback/replay.ts",
-      "name": "ROLLBACK_EXECUTE_MAX_STEPS",
-      "reason": "Rollback n2-4 test-only seam: the per-replay step cap pinned by plan tests; the daemon bound covers it"
     },
     {
       "file": "src/rollback/replay.ts",

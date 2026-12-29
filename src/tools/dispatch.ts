@@ -562,6 +562,7 @@ export class ToolDispatcher {
       throw makeRealmError(state.code);
     }
     workspace.admitPath?.(params.path);
+    lease?.recheck(); // A fenced-out caller is not admitted to substrate either.
     const admitted = await dataplane.admitWrite(dataplaneNameOf(workspace.rootFact, params.path), currentSha256(workspace, params.path), params.content);
     lease?.recheck();
     const written = writeWorkspaceFile(
