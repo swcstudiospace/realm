@@ -54,6 +54,9 @@ export interface SubstrateConfig {
   // The substrate surface of the agent whose writes this daemon makes (REALM_SUBSTRATE_WRITER_SURFACE). A change held
   // for review may not be approved by it; unset, only an operator may approve.
   readonly writerSurface?: string;
+  // The operator opted this daemon into reporting a tool receipt per finished call (REALM_SUBSTRATE_RECEIPTS="1",
+  // src/knowledge/receipts.ts).
+  readonly receipts?: boolean;
 }
 
 const DEFAULT_TIMEOUT_MS = 5_000;
@@ -112,11 +115,12 @@ export function resolveSubstrateConfig(env: EnvironmentLike): SubstrateConfig | 
   if (env[SUBSTRATE_ALLOW_LOOPBACK_BEARER_ENV] !== "1") {
     return undefined;
   }
+  const base: SubstrateConfig = { url: parsed.href, token, ...(env["REALM_SUBSTRATE_RECEIPTS"]?.trim() === "1" ? { receipts: true } : {}) };
   if (env["REALM_SUBSTRATE_DATAPLANE"]?.trim() !== "1") {
-    return { url: parsed.href, token };
+    return base;
   }
   const writerSurface = env["REALM_SUBSTRATE_WRITER_SURFACE"]?.trim();
-  return { url: parsed.href, token, dataplane: true, ...(writerSurface === undefined || writerSurface === "" ? {} : { writerSurface }) };
+  return { ...base, dataplane: true, ...(writerSurface === undefined || writerSurface === "" ? {} : { writerSurface }) };
 }
 
 // One lessons search against substrate memory: tools/call memory_search{query, limit: 20}, normalized to the local
