@@ -326,13 +326,17 @@ async function changedFiles(run: (argv: readonly string[]) => Promise<GitRunOutc
 
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
+// An unborn HEAD (an empty repository) has no commit to diff against: the empty tree is then the base, so a first
+// checkout or pull lists the target's files instead of being refused.
+async function hasHead(run: (argv: readonly string[]) => Promise<GitRunOutcome>): Promise<boolean> {
+  return (await run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).exitCode === 0;
+}
+
 // The files a checkout of `name` rewrites. A name with no local commit is the remote branch git would create it from.
 async function checkoutFiles(run: (argv: readonly string[]) => Promise<GitRunOutcome>, name: string): Promise<readonly string[]> {
   const local = await run(["rev-parse", "--verify", "--quiet", `${name}^{commit}`]);
-  // An unborn HEAD (an empty repository) has no commit to diff against: the empty tree is the base,
-  // so a first checkout lists the target's files instead of being refused.
-  const head = await run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
-  return changedFiles(run, [head.exitCode === 0 ? "HEAD" : EMPTY_TREE, local.exitCode === 0 ? name : `refs/remotes/origin/${name}`]);
+  const base = (await hasHead(run)) ? "HEAD" : EMPTY_TREE;
+  return changedFiles(run, [base, local.exitCode === 0 ? name : `refs/remotes/origin/${name}`]);
 }
 
 // Journals what a push will move before running it, and records one that left the remote ref as it was. A remote whose
@@ -465,7 +469,7 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
         return fetched;
       }
       // pull is that fetch and a fast-forward of its own, so the work tree changes only where git runs no program.
-      await rewrite(() => changedFiles(run, [`HEAD...${tracking}`]));
+      await rewrite(async () => changedFiles(run, (await hasHead(run)) ? [`HEAD...${tracking}`] : [EMPTY_TREE, tracking]));
       return run(["merge", "--ff-only", tracking]);
     }
     // A push to a URL moves no tracking ref, so the pushed commit is recorded after it succeeds.

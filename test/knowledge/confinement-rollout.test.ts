@@ -65,19 +65,24 @@ void test("the applied epoch admits only its commands, by path or name, and only
 void test("a command is refused when substrate does not admit writes or holds a path for review", async () => {
   const { rollout, replies } = rig();
   await rollout.admitCommand(["ls"]);
-  // Transient substrate failures do not block an unrestricted session.
-  for (const reply of [{ ok: false }, { ok: true }]) {
-    replies.admits = reply;
-    await rollout.admitCommand(["ls"]);
-  }
-  for (const reply of [{ ok: true, result: { writes: false } }, { ok: true, result: { writes: true, reviewPaths: ["src"] } }]) {
+  // No answer is a refusal even before any epoch: a review hold could not be seen.
+  for (const reply of [
+    { ok: false, code: "dataplane.unavailable" },
+    { ok: true },
+    { ok: true, result: { writes: false } },
+    { ok: true, result: { writes: true, reviewPaths: ["src"] } },
+  ]) {
     replies.admits = reply;
     await assert.rejects(rollout.admitCommand(["ls"]), denied);
   }
-  // ...but a restricted (epoch-applied) session fails closed on a transient failure.
-  const restricted = rig({ applied: confined() });
-  restricted.replies.admits = { ok: false };
-  await assert.rejects(restricted.rollout.admitCommand(["ls"]), denied);
+});
+
+void test("a rewrite is refused while substrate cannot answer, with or without write paths", async () => {
+  for (const state of [{}, { applied: confined({ commands: ["node"] }) }]) {
+    const { rollout, replies } = rig(state);
+    replies.admits = { ok: false, code: "dataplane.unavailable" };
+    await assert.rejects(rollout.admitRewrite(() => Promise.resolve(["src/a.ts"])), denied);
+  }
 });
 
 void test("a rewrite that touches a path held for review is refused", async () => {

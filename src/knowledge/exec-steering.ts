@@ -139,14 +139,15 @@ export class ExecSteering {
     if (typeof storedSeq === "number") {
       exec.seq = storedSeq;
     }
+    if (stored.state === "exited" || stored.state === "lost") {
+      // Substrate closed the record, so there is nothing to report, but the group may still be running or frozen (a
+      // resume or stop that failed): it is killed before tracking is dropped.
+      await this.#signal(execId, "KILL");
+      exec.state = "exited";
+      this.#execs.delete(execId);
+      return;
+    }
     if (exec.retry === "resync") {
-      if (stored.state === "exited" || stored.state === "lost") {
-        // Substrate closed the record: nothing to resync, and a group left frozen by the failed resume must not stay.
-        await this.#signal(execId, "KILL");
-        exec.state = "exited";
-        this.#execs.delete(execId);
-        return;
-      }
       if (stored.state === "paused") {
         await this.#signal(execId, "STOP");
         exec.state = "paused";
@@ -178,8 +179,6 @@ export class ExecSteering {
       // Substrate never took the stop it was told of: stop it there now instead of dropping tracking.
       exec.state = "running";
       await this.#stop(execId, exec, exec.seq + 1, "the exec deadline passed while paused");
-    } else if (stored.state === "exited" || stored.state === "lost") {
-      // Substrate already closed the record; nothing remains to reap.
     } else {
       return;
     }

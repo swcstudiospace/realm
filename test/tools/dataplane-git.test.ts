@@ -64,6 +64,27 @@ void test("a first checkout in an empty repository diffs against the empty tree"
   assert.ok(diffs.some((argv) => argv.includes("4b825dc642cb6eb9a060e54bf8d69288fbee4904")));
 });
 
+void test("a restricted session can pull into an empty repository, judged against the empty tree", async (t) => {
+  const epoch = { epoch: 2, egress: null, commands: [], writePaths: ["src"] };
+  const { deps } = confined(t, { applied: epoch }, "src/a.ts");
+  const ran: string[][] = [];
+  const custom: GitToolDeps = {
+    ...deps,
+    policy: { gitCredentials: { enabled: true, hosts: ["github.com"], repos: ["o/r"] } } as unknown as Policy,
+    runGit: (argv) => {
+      ran.push([...argv]);
+      // An unborn HEAD: no commit to resolve, and no three-dot diff from it.
+      if ((argv[0] === "rev-parse" && argv.includes("HEAD^{commit}")) || argv.some((arg) => arg.startsWith("HEAD..."))) {
+        return Promise.resolve({ exitCode: 128, stdout: "", stderr: "" });
+      }
+      const stdout = argv[0] === "symbolic-ref" ? "main\n" : argv[0] === "remote" ? "https://github.com/o/r.git\n" : argv[0] === "diff" ? "src/a.ts\0" : "";
+      return Promise.resolve({ exitCode: 0, stdout, stderr: "" });
+    },
+  };
+  await executeGitCall(custom, { op: "pull" });
+  assert.deepEqual(ran.at(-1), ["merge", "--ff-only", "refs/remotes/origin/main"]);
+});
+
 void test("a checkout may only rewrite files inside the epoch's write paths", async (t) => {
   const epoch = { epoch: 2, egress: null, commands: [], writePaths: ["src"] };
   const outside = confined(t, { applied: epoch }, "docs/a.md");

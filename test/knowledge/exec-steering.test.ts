@@ -230,6 +230,20 @@ void test("a failed re-freeze keeps the resume's refusal, and a record substrate
   await finish(0);
 });
 
+void test("a failed deadline stop whose record substrate closed still kills the frozen group", async () => {
+  const { steering, runs, fake, refused } = rig();
+  const { execId, finish } = await held(steering);
+  await steering.directive("exec-pause", execId, 1);
+  refused.add("stop");
+  await finish(124);
+  const record = fake.records.get(`s1:${execId}`);
+  assert.ok(record);
+  fake.records.set(record.key, { ...record, state: "lost" });
+  await steering.reconcile();
+  assert.equal(runs.at(-1), `realm-signal REALM_EXEC_ID=${execId} KILL`);
+  assert.deepEqual(steering.list(), []);
+});
+
 void test("a deadline kill a generic error interrupts is retried, and a running record is stopped, not dropped", async () => {
   const { steering, ports, fake, session, actions } = rig();
   const { execId, finish } = await held(steering);

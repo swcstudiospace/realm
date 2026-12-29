@@ -69,15 +69,7 @@ export class ConfinementRollout {
   // path is held for review.
   async admitCommand(argv: readonly string[]): Promise<void> {
     this.admit(argv);
-    const review = await this.#reviewPaths();
-    if (review === undefined) {
-      // Substrate unavailable: fail closed only for a restricted (epoch-applied) session.
-      if (this.#file.state.applied !== null) {
-        throw makeRealmError("POLICY_DENIED");
-      }
-      return;
-    }
-    if (review.length > 0) {
+    if ((await this.#reviewPaths()).length > 0) {
       throw makeRealmError("POLICY_DENIED");
     }
   }
@@ -87,13 +79,6 @@ export class ConfinementRollout {
   async admitRewrite(changes: () => Promise<readonly string[]>): Promise<void> {
     this.admit();
     const review = await this.#reviewPaths();
-    if (review === undefined) {
-      // Substrate unavailable: fail closed only when write paths restrict this rewrite.
-      if ((this.#file.state.applied?.writePaths.length ?? 0) > 0) {
-        throw makeRealmError("POLICY_DENIED");
-      }
-      return;
-    }
     if (review.length === 0 && (this.#file.state.applied?.writePaths.length ?? 0) === 0) {
       return;
     }
@@ -105,15 +90,12 @@ export class ConfinementRollout {
     }
   }
 
-  // The paths substrate holds for review. Undefined when substrate cannot answer (transient);
-  // throws only on an explicit answer that writes are not admitted.
-  async #reviewPaths(): Promise<string[] | undefined> {
+  // The paths substrate holds for review; throws when it does not admit writes. A substrate that cannot answer may be
+  // holding any path, whatever this session has applied, so that refuses too.
+  async #reviewPaths(): Promise<string[]> {
     const reply = await this.#ports.client.query(EPOCHS, "admits", { sessionId: this.#ports.sessionId });
     const result = reply.result;
-    if (!reply.ok || !isRecord(result)) {
-      return undefined;
-    }
-    if (result["writes"] !== true) {
+    if (!reply.ok || !isRecord(result) || result["writes"] !== true) {
       throw makeRealmError("POLICY_DENIED");
     }
     return strings(result["reviewPaths"]);
