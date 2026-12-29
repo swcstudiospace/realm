@@ -2,7 +2,7 @@
 // directive on the control socket can freeze, resume or stop exactly its processes inside the sandbox. A directive is
 // applied only when its sequence is newer than the last one and substrate accepts it; it is never queued.
 
-import { makeRealmError, RealmError } from "../core/errors.js";
+import { makeRealmError } from "../core/errors.js";
 import { newCorrelationId } from "../observe/ids.js";
 import { EXEC_MARKER, parseStates, signalWorkload, type GroupSignal } from "../runtime/dataplane-scripts.js";
 import { recordOf, type StoredRecord } from "./dataplane-client.js";
@@ -136,9 +136,22 @@ export class ExecSteering {
     if (exec.retry === "resync") {
       if (stored.state === "paused") {
         await this.#signal(execId, "STOP");
+        exec.state = "paused";
       } else if (stored.state === "running") {
         await this.#signal(execId, "CONT");
         exec.state = "running";
+      } else if (stored.state === "pausing") {
+        exec.state = "pausing";
+        await this.#freeze(execId, exec);
+      } else if (stored.state === "terminating") {
+        exec.state = "terminating";
+        exec.retry = "kill";
+        await this.#reap(execId, exec.key);
+        this.#execs.delete(execId);
+        return;
+      } else {
+        // No state a resync can align to: keep the retry so a later round, not silence, decides.
+        return;
       }
       delete exec.retry;
       return;
@@ -148,6 +161,14 @@ export class ExecSteering {
     } else if (stored.state === "pausing" || stored.state === "paused") {
       exec.state = stored.state;
       await this.#stop(execId, exec, exec.seq + 1, "the exec deadline passed while paused");
+    } else if (stored.state === "running" || stored.state === "starting") {
+      // Substrate never took the stop it was told of: stop it there now instead of dropping tracking.
+      exec.state = "running";
+      await this.#stop(execId, exec, exec.seq + 1, "the exec deadline passed while paused");
+    } else if (stored.state === "exited" || stored.state === "lost") {
+      // Substrate already closed the record; nothing remains to reap.
+    } else {
+      return;
     }
     this.#execs.delete(execId);
   }
@@ -220,11 +241,10 @@ export class ExecSteering {
       } else if (exec.state === "pausing" || exec.state === "paused") {
         await this.#stop(execId, exec, exec.seq + 1, "the exec deadline passed while paused");
       }
-    } catch (error: unknown) {
-      if (!(error instanceof RealmError)) {
-        this.#execs.delete(execId);
-        throw error;
-      }
+    } catch {
+      // No failure may drop tracking of a possibly paused exec: a transport or sandbox error is
+      // indistinguishable from a programming error here, so every failure falls through to the
+      // retry below, which keeps a paused or terminating exec listed until it is reaped.
     }
     // A kill that did not go through stays listed and is retried each round until substrate has the exec reaped.
     if (exec.state === "running" || exec.state === "exited") {

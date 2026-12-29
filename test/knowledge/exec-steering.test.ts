@@ -95,16 +95,13 @@ void test("an exec's record is closed with its exit code, or 124 when the runner
   assert.deepEqual(steering.list(), []);
 });
 
-void test("a substrate that cannot close a record does not fail the exec, but a programming error does", async () => {
+void test("no failure closing a record fails a returned exec or drops a paused one's tracking", async () => {
   const { ports } = rig();
   let failure: Error = new RealmError("REALM_NOT_ACTIVE");
   const steering = new ExecSteering({ ...ports, client: { ...ports.client, act: () => Promise.reject(failure) } });
   assert.deepEqual(await steering.run(["true"], () => Promise.resolve({ exitCode: 0 })), { exitCode: 0 });
   failure = new TypeError("bug");
-  await assert.rejects(
-    steering.run(["true"], () => Promise.resolve({ exitCode: 0 })),
-    TypeError,
-  );
+  assert.deepEqual(await steering.run(["true"], () => Promise.resolve({ exitCode: 0 })), { exitCode: 0 });
   assert.deepEqual(steering.list(), []);
 });
 
@@ -199,4 +196,41 @@ void test("after a restart an interrupted pause and stop are finished, and unrea
   assert.deepEqual(steering.list(), [{ execId: "p", state: "paused", seq: 2 }]);
   await steering.reconcile();
   assert.equal(runs.length, 2);
+});
+
+void test("a resync whose record moved to terminating kills and reaps instead of clearing silently", async () => {
+  const { steering, runs, fake, refused } = rig();
+  const { execId, finish } = await held(steering);
+  await steering.directive("exec-pause", execId, 1);
+  refused.add("resume");
+  await assert.rejects(steering.directive("exec-resume", execId, 2), refusedWith("POLICY_DENIED"));
+  const record = fake.records.get(`s1:${execId}`);
+  assert.ok(record);
+  fake.records.set(record.key, { ...record, state: "terminating" });
+  await steering.reconcile();
+  assert.equal(runs.at(-1), `realm-signal REALM_EXEC_ID=${execId} KILL`);
+  assert.equal(fake.acts.at(-1)?.action, "reaped");
+  assert.deepEqual(steering.list(), []);
+  await finish(0).catch(() => undefined);
+});
+
+void test("a deadline kill a generic error interrupts is retried, and a running record is stopped, not dropped", async () => {
+  const { steering, ports, fake, session, actions } = rig();
+  const { execId, finish } = await held(steering);
+  await steering.directive("exec-pause", execId, 1);
+  const act = ports.client.act.bind(ports.client);
+  let boom = true;
+  ports.client.act = (feature, key, action, input) => (boom && action === "stop" ? Promise.reject(new TypeError("transport down")) : act(feature, key, action, input));
+  await finish(124);
+  assert.deepEqual(steering.list(), [{ execId, state: "paused", seq: 1 }]);
+  boom = false;
+  ports.client.act = act;
+  // Substrate never took the stop: it still reads running while the local exec wants it dead.
+  const record = fake.records.get(`s1:${execId}`);
+  assert.ok(record);
+  fake.records.set(record.key, { ...record, state: "running" });
+  session.sandbox = () => ({ exitCode: 0, stdout: "" });
+  await steering.reconcile();
+  assert.deepEqual(actions().slice(-2), ["stop", "reaped"]);
+  assert.deepEqual(steering.list(), []);
 });

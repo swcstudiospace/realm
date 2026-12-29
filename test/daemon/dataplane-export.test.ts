@@ -150,6 +150,24 @@ void test("a destination that is a directory or a FIFO is left alone without bei
   assert.equal((await exports.export({ ...request, path: "b.txt", destination: fifo })).delivered, false);
 });
 
+void test("a held destination through a symlink and .. is never delivered to", async (t) => {
+  const { root, fake, exports, request, quarantine } = exporting(t, (action) => (action === "claim" ? "scanning" : undefined));
+  await exports.export(request);
+  mkdirSync(join(root, "elsewhere"));
+  symlinkSync(join(root, "elsewhere"), join(root, "link"));
+  const heldFile = readdirSync(quarantine).find((name) => name.endsWith(".json"));
+  assert.ok(heldFile);
+  const held = JSON.parse(readFileSync(join(quarantine, heldFile), "utf8")) as { destination: string };
+  held.destination = join(root, "link", "..", "evil", "a.txt");
+  writeFileSync(join(quarantine, heldFile), JSON.stringify(held));
+  const record = fake.records.get("a.txt");
+  assert.ok(record);
+  fake.records.set("a.txt", { ...record, state: "released" });
+  await exports.tick();
+  assert.equal(existsSync(join(root, "evil", "a.txt")), false);
+  assert.equal(existsSync(join(root, "evil")), false);
+});
+
 void test("an export substrate refuses to record leaves no bytes in quarantine", async (t) => {
   const { fake, exports, request, blobs } = exporting(t);
   fake.client.create = () => Promise.resolve({ ok: false });

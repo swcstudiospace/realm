@@ -48,6 +48,43 @@ void test("a session that could not apply a narrowing epoch changes nothing thro
   assert.deepEqual(ran, ["status"]);
 });
 
+void test("a pull judged against the remote commit fetches nothing when the rewrite is denied", async (t) => {
+  const epoch = { epoch: 2, egress: null, commands: [], writePaths: ["src"] };
+  const { deps } = confined(t, { applied: epoch }, "docs/a.md");
+  const ran: string[] = [];
+  const custom: GitToolDeps = {
+    ...deps,
+    policy: { gitCredentials: { enabled: true, hosts: ["example.com"], repos: ["repo"] } } as unknown as Policy,
+    runGit: (argv) => {
+      ran.push(argv[0] ?? "");
+      if (argv[0] === "symbolic-ref") return Promise.resolve({ exitCode: 0, stdout: "main\n", stderr: "" });
+      if (argv[0] === "remote") return Promise.resolve({ exitCode: 0, stdout: "https://example.com/repo.git\n", stderr: "" });
+      if (argv[0] === "ls-remote") return Promise.resolve({ exitCode: 0, stdout: `${"a".repeat(40)}\trefs/heads/main\n`, stderr: "" });
+      if (argv[0] === "diff") return Promise.resolve({ exitCode: 0, stdout: "docs/a.md\0", stderr: "" });
+      return Promise.resolve({ exitCode: 0, stdout: "", stderr: "" });
+    },
+  };
+  await assert.rejects(executeGitCall(custom, { op: "pull" }), denied);
+  assert.equal(ran.includes("fetch"), false);
+  assert.equal(ran.includes("merge"), false);
+});
+
+void test("a first checkout in an empty repository diffs against the empty tree", async (t) => {
+  const epoch = { epoch: 2, egress: null, commands: [], writePaths: ["src"] };
+  const { deps } = confined(t, { applied: epoch }, "src/a.ts");
+  const diffs: string[][] = [];
+  const custom: GitToolDeps = {
+    ...deps,
+    runGit: (argv) => {
+      if (argv[0] === "rev-parse" && argv.includes("HEAD^{commit}")) return Promise.resolve({ exitCode: 1, stdout: "", stderr: "" });
+      if (argv[0] === "diff") diffs.push([...argv]);
+      return Promise.resolve({ exitCode: 0, stdout: argv[0] === "diff" ? "src/a.ts\0" : "", stderr: "" });
+    },
+  };
+  await executeGitCall(custom, { op: "checkout", name: "main" });
+  assert.ok(diffs.some((argv) => argv.includes("4b825dc642cb6eb9a060e54bf8d69288fbee4904")));
+});
+
 void test("a checkout may only rewrite files inside the epoch's write paths", async (t) => {
   const epoch = { epoch: 2, egress: null, commands: [], writePaths: ["src"] };
   const outside = confined(t, { applied: epoch }, "docs/a.md");

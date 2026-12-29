@@ -18,6 +18,8 @@ export interface ExportDeps {
   readonly stateDir: string;
   readonly client: DataplaneClient;
   readonly logger: Logger;
+  // When it answers true a tick in progress winds down instead of emitting further writes.
+  readonly isStopped?: () => boolean;
 }
 
 export interface ExportRequest {
@@ -75,6 +77,11 @@ function workspaceBytes(request: ExportRequest): Buffer {
 // Creates the missing directories of a destination one level at a time, and stops at anything on the way that is not a
 // plain directory: a symlink could lead out of the destinations the policy allowed, so nothing is made beyond one.
 function makeDirectories(dir: string): boolean {
+  // A ".." component is refused outright, never resolved lexically: after a symlink it names a
+  // different directory than the lexical parent, so no ancestor check may be trusted for it.
+  if (dir.split("/").includes("..")) {
+    return false;
+  }
   const parent = dirname(dir);
   if (parent !== dir && !makeDirectories(parent)) {
     return false;
@@ -261,6 +268,9 @@ export function createExports(deps: ExportDeps): Exports {
         sweep(items);
       }
       for (const item of items) {
+        if (deps.isStopped?.() === true) {
+          return;
+        }
         try {
           await advance(item);
         } catch {

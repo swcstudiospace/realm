@@ -220,6 +220,14 @@ void test("a unit that cannot be probed does not keep the next from being superv
   assert.deepEqual(fake.acts.map((entry) => [entry.key, entry.action]), [["s1:db:0", "died"]]);
 });
 
+void test("a stop whose first emit fails has already recorded every unit stopped", async () => {
+  const { supervisor, ports, file, runs } = rig(unit("ready"), unit("ready", {}, "s1:web:1"));
+  ports.client.emit = () => Promise.reject(new RealmError("REALM_NOT_ACTIVE"));
+  await assert.rejects(supervisor.stop("web"), refusedWith("REALM_NOT_ACTIVE"));
+  assert.deepEqual(file.state.stopped, ["s1:web:0", "s1:web:1"]);
+  assert.deepEqual(runs, ["realm-signal REALM_SERVICE=web KILL"]);
+});
+
 void test("stopping an unknown service is refused, and a failed kill is reported", async () => {
   const { supervisor, session, runs } = rig(unit("ready"));
   await assert.rejects(supervisor.stop("db"), refusedWith("POLICY_DENIED"));

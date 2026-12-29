@@ -324,10 +324,15 @@ async function changedFiles(run: (argv: readonly string[]) => Promise<GitRunOutc
   return listed.stdout.split("\0").filter((name) => name !== "");
 }
 
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
 // The files a checkout of `name` rewrites. A name with no local commit is the remote branch git would create it from.
 async function checkoutFiles(run: (argv: readonly string[]) => Promise<GitRunOutcome>, name: string): Promise<readonly string[]> {
   const local = await run(["rev-parse", "--verify", "--quiet", `${name}^{commit}`]);
-  return changedFiles(run, ["HEAD", local.exitCode === 0 ? name : `refs/remotes/origin/${name}`]);
+  // An unborn HEAD (an empty repository) has no commit to diff against: the empty tree is the base,
+  // so a first checkout lists the target's files instead of being refused.
+  const head = await run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
+  return changedFiles(run, [head.exitCode === 0 ? "HEAD" : EMPTY_TREE, local.exitCode === 0 ? name : `refs/remotes/origin/${name}`]);
 }
 
 // Journals what a push will move before running it, and records one that left the remote ref as it was. A remote whose
@@ -454,13 +459,55 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
   }
   const tracking = `refs/remotes/origin/${branch}`;
   const execute = async (rewrite: Rewrite): Promise<GitRunOutcome> => {
-    if (params.op !== "push") {
+    if (params.op === "fetch") {
+      return run(["fetch", "--no-recurse-submodules", url, `+refs/heads/${branch}:${tracking}`]);
+    }
+    if (params.op === "pull") {
+      // The rewrite is judged before any fetch moves the tracking ref: the remote commit is named
+      // by ls-remote and diffed where it is already known locally, so a denial leaves refs untouched.
+      const listed = await run(["ls-remote", url, `refs/heads/${branch}`]);
+      if (listed.exitCode !== 0) {
+        return listed;
+      }
+      const remoteSha = listed.stdout.split(/\s/, 1)[0] ?? "";
+      const known = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(remoteSha) ? remoteSha : undefined;
+      const scratch = `refs/realm-pull-check/${branch}`;
+      let scratchFetched = false;
+      try {
+        await rewrite(async () => {
+          if (known !== undefined && (await run(["cat-file", "-e", `${known}^{commit}`])).exitCode === 0) {
+            return changedFiles(run, [`HEAD...${known}`]);
+          }
+          if ((await run(["cat-file", "-e", `${tracking}^{commit}`])).exitCode === 0) {
+            return changedFiles(run, [`HEAD...${tracking}`]);
+          }
+          // The commit is nowhere local yet: fetch only to a scratch ref the merge below promotes
+          // to the tracking ref once admitted, and the denial path deletes.
+          const fetched = await run(["fetch", "--no-recurse-submodules", url, `+refs/heads/${branch}:${scratch}`]);
+          if (fetched.exitCode !== 0) {
+            throw makeRealmError("POLICY_DENIED");
+          }
+          scratchFetched = true;
+          return changedFiles(run, [`HEAD...${scratch}`]);
+        });
+      } catch (error) {
+        if (scratchFetched) {
+          await run(["update-ref", "-d", scratch]).catch(() => undefined);
+        }
+        throw error;
+      }
+      if (scratchFetched) {
+        const merged = await run(["merge", "--ff-only", scratch]);
+        if (merged.exitCode === 0) {
+          await run(["update-ref", tracking, scratch]).catch(() => undefined);
+        }
+        await run(["update-ref", "-d", scratch]).catch(() => undefined);
+        return merged;
+      }
       const fetched = await run(["fetch", "--no-recurse-submodules", url, `+refs/heads/${branch}:${tracking}`]);
-      if (params.op === "fetch" || fetched.exitCode !== 0) {
+      if (fetched.exitCode !== 0) {
         return fetched;
       }
-      // pull is that fetch and a fast-forward of its own, so the work tree changes only where git runs no program.
-      await rewrite(() => changedFiles(run, [`HEAD...${tracking}`]));
       return run(["merge", "--ff-only", tracking]);
     }
     // A push to a URL moves no tracking ref, so the pushed commit is recorded after it succeeds.

@@ -84,11 +84,15 @@ export class ServiceSupervisor {
       throw makeRealmError("POLICY_DENIED");
     }
     try {
+      // Every unit is recorded stopped before the first emit or act, so the kill in the finally
+      // cannot leave a unit unreached by the loop looking live to a later tick.
       for (const unit of units) {
         if (!this.#file.state.stopped.includes(unit.key)) {
           this.#file.state.stopped = [...this.#file.state.stopped, unit.key];
           this.#file.save();
         }
+      }
+      for (const unit of units) {
         await this.#requestStop(unit.key);
         if (unit.state === "ready") {
           recordOf(await this.#ports.client.act(FEATURE, unit.key, "stop"));

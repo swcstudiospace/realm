@@ -34,6 +34,8 @@ export interface ForkRaceDeps {
   readonly client: DataplaneClient;
   readonly host: ForkHost;
   readonly logger: Logger;
+  // When it answers true a tick in progress winds down instead of emitting further writes.
+  readonly isStopped?: () => boolean;
 }
 
 export interface ForkRequest {
@@ -299,6 +301,9 @@ export function createForkRaces(deps: ForkRaceDeps): ForkRaces {
     },
     async tick() {
       for (const race of races()) {
+        if (deps.isStopped?.() === true) {
+          return;
+        }
         try {
           const record = await client.get(FEATURE, race.race);
           if (record !== undefined) {
