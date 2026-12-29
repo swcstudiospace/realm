@@ -4,6 +4,19 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.71] - 2026-12-29
+
+### Added
+- feat(substrate): report a tool.receipt per finished call, opt-in (4d46531f)
+
+### Fixed
+- fix(substrate): bound the receipt sink's close; say which calls are reported (decae3db)
+- fix(substrate): give each receipt its own call id; cover the failure and close paths (9c5e585e)
+- fix(substrate): document the exported canonical form, drop needless optional chains in the receipt test (07945202)
+
+### Maintenance
+- test(substrate): the handle's receipt carries the correlation id as its call id prefix (6abaf157)
+
 ## [0.18.70] - 2026-12-29
 
 ### Changed
