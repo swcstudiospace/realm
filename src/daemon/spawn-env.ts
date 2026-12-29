@@ -8,7 +8,8 @@
 // REALM_SUBSTRATE_TOKEN are kept for the substrate bridge the daemon entry resolves (Phase 97):
 // the token is the one credential exception — a loopback bearer the daemon-side client sends
 // only to that loopback URL and never logs or audits. SWARM_REALM_KEY_<REALM>, with REALM_SWARM_REALM and
-// REALM_SWARM_ROOT, lets the daemon sign its calls to the swarm. REALM_SUBSTRATE_DATAPLANE turns on the gates of that bridge.
+// REALM_SWARM_ROOT, lets the daemon sign its calls to the swarm. REALM_SUBSTRATE_DATAPLANE turns on the gates of that bridge,
+// and REALM_SUBSTRATE_RECEIPTS its tool receipts.
 
 import type { EnvironmentLike } from "../session/paths.js";
 
@@ -29,6 +30,7 @@ const ALLOWED_EXACT: Readonly<Record<string, true>> = {
   REALM_SUBSTRATE_TOKEN: true,
   REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER: true,
   REALM_SUBSTRATE_DATAPLANE: true,
+  REALM_SUBSTRATE_RECEIPTS: true,
   REALM_SWARM_REALM: true,
   REALM_SWARM_ROOT: true,
 };

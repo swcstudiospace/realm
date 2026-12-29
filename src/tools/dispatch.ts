@@ -82,6 +82,7 @@ import { searchSubstrateLessons, type SubstrateConfig } from "../knowledge/subst
 import type { EffectOutcome } from "../knowledge/compensation.js";
 import type { DataplaneGate, ExternalEffect } from "../knowledge/dataplane.js";
 import type { DataplaneRuntime } from "../knowledge/dataplane-runtime.js";
+import { observeCall, type ReceiptSink } from "../knowledge/receipts.js";
 import {
   currentSha256,
   listWorkspaceDir,
@@ -158,6 +159,8 @@ export interface ToolDispatcherDeps {
   readonly dataplane?: DataplaneGate;
   // The live data plane of the session (epoch confinement and exec steering). Absent unless the operator opted in.
   readonly runtime?: DataplaneRuntime;
+  // Told of every validated call, under a call_id that starts with its correlation id (CDP-158-05). Absent unless the operator opted in.
+  readonly receipts?: ReceiptSink;
   // The daemon-side git runner (P-SPE-26, ruling B): one constructed git argv in the bound
   // workspace, run host-side. Absent, the git tool refuses POLICY_DENIED (not configured).
   readonly runGit?: GitRunner;
@@ -445,8 +448,9 @@ export class ToolDispatcher {
     const markAudited = (): void => {
       seen.audited = true;
     };
+    const receipt = observeCall(this.deps.receipts, this.deps.sessionId, tool, parsed.value, scope.correlationId);
     try {
-      return await this.#run(parsed.value, scope, markAudited, context?.lease);
+      return receipt.done(await this.#run(parsed.value, scope, markAudited, context?.lease));
     } catch (error: unknown) {
       if (error instanceof RealmError) {
         if (!seen.audited) {
@@ -468,8 +472,9 @@ export class ToolDispatcher {
             retryable: error.retryable,
           });
         }
-        return refused(tool, error.code, error.causeCode);
+        return receipt.done(refused(tool, error.code, error.causeCode));
       }
+      receipt.failed();
       throw error;
     }
   }

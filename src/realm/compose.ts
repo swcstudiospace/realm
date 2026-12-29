@@ -22,6 +22,7 @@ import type { StateSnapshot } from "../core/state-machine.js";
 import { LockTable } from "../fs/locks.js";
 import { createDataplaneClient } from "../knowledge/dataplane-client.js";
 import { createDataplaneRuntime, type DataplaneRuntime } from "../knowledge/dataplane-runtime.js";
+import { createReceiptSink } from "../knowledge/receipts.js";
 import { bindWorkspaceUnderPolicy } from "../fs/root.js";
 import { LifecycleController } from "../lifecycle/controller.js";
 import { loadRuntimeConfig } from "../runtime/config.js";
@@ -246,6 +247,8 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
         }
       });
   runtime?.start();
+  // Tool receipts (opt-in): every validated call is reported in the background.
+  const receipts = options.substrate?.receipts === true ? createReceiptSink(options.substrate) : undefined;
   const dispatcher = new ToolDispatcher({
     sessionId: options.sessionId,
     boundRoot,
@@ -275,6 +278,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     ...(options.substrate !== undefined ? { substrate: options.substrate } : {}),
     ...(dataplane === undefined ? {} : { dataplane }),
     ...(runtime === undefined ? {} : { runtime }),
+    ...(receipts === undefined ? {} : { receipts }),
     onAuditLine: () => {
       ledger.observe();
     },
@@ -388,6 +392,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
       // Before the gate closes: its session.end releases what the session held.
       await runtime?.close();
       await dataplane?.close();
+      await receipts?.close();
       return snapshot;
     },
   };
