@@ -1546,6 +1546,41 @@
       "file": "src/tools/workspace.ts",
       "name": "editWorkspaceFile",
       "reason": "D-1306 test-only seam: the anchored edit (planEdit then writeWorkspaceFile) the workspace tests pin; the dispatcher runs the two steps around the data plane gate"
+    },
+    {
+      "file": "src/daemon/dataplane-control.ts",
+      "name": "DataplaneControlContext",
+      "reason": "D-1306 test-only seam: the control method's context shape, built by its tests"
+    },
+    {
+      "file": "src/daemon/dataplane-ops.ts",
+      "name": "DaemonDataplaneDeps",
+      "reason": "D-1306 test-only seam: the daemon pass dependencies, built by its tests"
+    },
+    {
+      "file": "src/daemon/dataplane-ops.ts",
+      "name": "DaemonDataplane",
+      "reason": "D-1306 test-only seam: the daemon pass shape, referenced by its tests"
+    },
+    {
+      "file": "src/knowledge/dataplane-ports.ts",
+      "name": "SandboxResult",
+      "reason": "D-1306 test-only seam: the sandbox port result, returned by the fake ports"
+    },
+    {
+      "file": "src/knowledge/dataplane-ports.ts",
+      "name": "RuntimeState",
+      "reason": "D-1306 test-only seam: the persisted runtime state shape, referenced by its tests"
+    },
+    {
+      "file": "src/knowledge/dataplane.ts",
+      "name": "AdmittedWrite",
+      "reason": "D-1306 test-only seam: the admitted write shape, referenced by the gate tests"
+    },
+    {
+      "file": "src/tools/dispatch.ts",
+      "name": "ToolDispatcherDeps",
+      "reason": "D-1306 test-only seam: the dispatcher dependencies, built by the data plane dispatch tests"
     }
   ]
 }
