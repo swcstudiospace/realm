@@ -11,7 +11,8 @@ void test("runtime state survives a restart, and state that cannot be read never
     rmSync(dir, { recursive: true, force: true });
   });
   const first = openStateFile(dir, "s1");
-  assert.deepEqual(first.state, { applied: null, previous: null, confirmed: true, blockedEpoch: null, grants: [], stopped: [] });
+  // A copy: the assertion narrows what it is given, and the state is written below.
+  assert.deepEqual({ ...first.state }, { applied: null, previous: null, confirmed: true, blockedEpoch: null, grants: [], stopped: [] });
   first.state.blockedEpoch = 3;
   first.save();
   first.state.stopped = ["s1:web"];
