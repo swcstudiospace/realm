@@ -1,10 +1,12 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RealmError } from "../../src/core/errors.js";
 import { createExports } from "../../src/daemon/dataplane-export.js";
+import { readStateRecords } from "../../src/daemon/state-records.js";
 import { bindRoot } from "../../src/fs/root.js";
 import { createLogger } from "../../src/observe/logger.js";
 import { fakeDataplane } from "../support/fake-dataplane.js";
@@ -129,6 +131,100 @@ void test("a delivery never overwrites a different file or follows a symlinked p
   rmSync(request.destination);
   await exports.tick();
   assert.equal(readFileSync(request.destination, "utf8"), "hello");
+});
+
+void test("a delivery makes no directory beyond a symlinked parent", async (t) => {
+  const { root, exports, request } = exporting(t);
+  mkdirSync(join(root, "elsewhere"));
+  symlinkSync(join(root, "elsewhere"), join(root, "link"));
+  const result = await exports.export({ ...request, destination: join(root, "link", "made", "deeper", "a.txt") });
+  assert.equal(result.delivered, false);
+  assert.deepEqual(readdirSync(join(root, "elsewhere")), []);
+});
+
+void test("a parent swapped for a symlink during a delivery never leads it elsewhere", async (t) => {
+  for (const stage of ["checked", "pinned"] as const) {
+    const { root, fake, request } = exporting(t);
+    const out = join(root, "out");
+    mkdirSync(join(root, "elsewhere"));
+    const exports = createExports({
+      stateDir: join(root, "state"),
+      client: fake.client,
+      logger: createLogger({ sink: { write: () => true }, level: "error", now: () => new Date(0) }),
+      stageHook: (reached) => {
+        if (reached === stage) {
+          renameSync(out, join(root, "moved"));
+          symlinkSync(join(root, "elsewhere"), out);
+        }
+      },
+    });
+    const result = await exports.export(request);
+    assert.deepEqual(readdirSync(join(root, "elsewhere")), [], stage);
+    // Before the pin the swap is refused; after it the delivery stays in the directory that was checked.
+    assert.equal(result.delivered, stage === "pinned", stage);
+    assert.deepEqual(readdirSync(join(root, "moved")), stage === "pinned" ? ["a.txt"] : [], stage);
+  }
+});
+
+void test("a destination that is a directory or a FIFO is left alone without being read", async (t) => {
+  const { root, exports, request } = exporting(t);
+  mkdirSync(join(root, "out", "a.txt"), { recursive: true });
+  assert.equal((await exports.export(request)).delivered, false);
+  const fifo = join(root, "out", "fifo");
+  execFileSync("mkfifo", [fifo]);
+  assert.equal((await exports.export({ ...request, path: "b.txt", destination: fifo })).delivered, false);
+});
+
+void test("a held destination through a symlink and .. is never delivered to", async (t) => {
+  const { root, fake, exports, request, quarantine } = exporting(t, (action) => (action === "claim" ? "scanning" : undefined));
+  await exports.export(request);
+  mkdirSync(join(root, "elsewhere"));
+  symlinkSync(join(root, "elsewhere"), join(root, "link"));
+  const heldFile = readdirSync(quarantine).find((name) => name.endsWith(".json"));
+  assert.ok(heldFile);
+  const held = JSON.parse(readFileSync(join(quarantine, heldFile), "utf8")) as { destination: string };
+  // Spelled out: join() would collapse the "..", leaving a plain destination with nothing to refuse.
+  held.destination = `${root}/link/../evil/a.txt`;
+  writeFileSync(join(quarantine, heldFile), JSON.stringify(held));
+  const record = fake.records.get("a.txt");
+  assert.ok(record);
+  fake.records.set("a.txt", { ...record, state: "released" });
+  await exports.tick();
+  assert.equal(existsSync(join(root, "evil", "a.txt")), false);
+  assert.equal(existsSync(join(root, "evil")), false);
+});
+
+void test("a state directory that cannot be listed is damaged, and an absent one is empty", (t) => {
+  const { root } = exporting(t);
+  const file = join(root, "not-a-directory");
+  writeFileSync(file, "");
+  let damaged = 0;
+  const count = (): void => {
+    damaged += 1;
+  };
+  assert.deepEqual(readStateRecords(join(root, "absent"), () => true, count), []);
+  assert.equal(damaged, 0);
+  assert.deepEqual(readStateRecords(file, () => true, count), []);
+  assert.equal(damaged, 1);
+});
+
+void test("an export substrate refuses to record leaves no bytes in quarantine", async (t) => {
+  const { fake, exports, request, blobs } = exporting(t);
+  fake.client.create = () => Promise.resolve({ ok: false });
+  await assert.rejects(exports.export(request), refusedAs("POLICY_DENIED"));
+  assert.deepEqual(blobs(), []);
+});
+
+void test("a damaged held file is skipped and the other artefacts still go out", async (t) => {
+  const { fake, warnings, exports, request, quarantine } = exporting(t, (action) => (action === "claim" ? "scanning" : undefined));
+  await exports.export(request);
+  writeFileSync(join(quarantine, "0.json"), "{\"key\":");
+  const record = fake.records.get("a.txt");
+  assert.ok(record);
+  fake.records.set("a.txt", { ...record, state: "released" });
+  await exports.tick();
+  assert.equal(readFileSync(request.destination, "utf8"), "hello");
+  assert.ok(warnings.some((line) => line.includes("dataplane.state_record_unreadable")));
 });
 
 void test("bytes two artefacts share are kept until the last one is delivered or destroyed", async (t) => {

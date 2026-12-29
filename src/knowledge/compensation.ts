@@ -4,6 +4,7 @@
 
 import type { CompensatorRegistry } from "../effects/compensators.js";
 import { recordOf, type DataplaneClient, type StoredRecord } from "./dataplane-client.js";
+import { eachInTurn } from "./each-in-turn.js";
 
 export interface EffectOutcome {
   readonly callSeq: number;
@@ -82,9 +83,9 @@ export function createCompensation(client: DataplaneClient, registry: Compensato
       return outcomes;
     },
     async resume() {
-      for (const record of await client.list(FEATURE, { state: "undoing", keyPrefix: `${sessionId}:` })) {
+      await eachInTurn(await client.list(FEATURE, { state: "undoing", keyPrefix: `${sessionId}:` }), async (record) => {
         await undo(record);
-      }
+      });
     },
   };
 }

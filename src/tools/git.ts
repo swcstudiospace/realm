@@ -28,6 +28,7 @@ import type { GateOutcome } from "../lifecycle/mutation-gate.js";
 import { execRefusalCode, waitLeavingConnecting } from "./state-wait.js";
 import { isAllowlistedRemote, parseGitRemote } from "./git-remote.js";
 import type { JournalledPush, PushDetail } from "../knowledge/dataplane.js";
+import type { DataplaneRuntime } from "../knowledge/dataplane-runtime.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
 import { assertCredentialAccess } from "../fs/credentials.js";
 import type { PinnedRoot } from "../fs/root.js";
@@ -139,6 +140,8 @@ export interface GitToolDeps {
   readonly runGit?: GitRunner;
   // The confinement phase's path scope (FF-C-5), as the file tools ask it: throws POLICY_DENIED outside it.
   readonly admitPath?: (relPath: string) => void;
+  // The live data plane of the session: its policy epochs hold git's changes as they hold the file tools' writes.
+  readonly runtime?: Pick<DataplaneRuntime, "mutate">;
   // Under the data plane, a push is journalled before it runs; `unchanged` records one that moved nothing.
   readonly journalPush?: (push: PushDetail) => Promise<JournalledPush>;
   // The dispatcher's audit pair for this call: admission before execute, result after.
@@ -305,6 +308,43 @@ async function assertRecordable(deps: GitToolDeps, params: GitParams, run: (argv
   return undefined;
 }
 
+type Rewrite = (changes: () => Promise<readonly string[]>) => Promise<void>;
+
+// Runs one op that changes the repository, under the data plane runtime when there is one.
+function mutating<T>(deps: GitToolDeps, run: (rewrite: Rewrite) => Promise<T>): Promise<T> {
+  return deps.runtime === undefined ? run(() => Promise.resolve()) : deps.runtime.mutate(run);
+}
+
+// The files a move between two commits rewrites in the work tree. Unlisted is refused: nothing says what would change.
+async function changedFiles(run: (argv: readonly string[]) => Promise<GitRunOutcome>, commits: readonly string[]): Promise<readonly string[]> {
+  const listed = await run(["diff", "--name-only", "--no-renames", "-z", IGNORE_DIRTY_SUBMODULES, ...commits, "--"]);
+  if (listed.exitCode !== 0) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  return listed.stdout.split("\0").filter((name) => name !== "");
+}
+
+const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
+
+// An unborn HEAD (an empty repository) has no commit to diff against: the empty tree is then the base, so a first
+// checkout or pull lists the target's files instead of being refused.
+async function hasHead(run: (argv: readonly string[]) => Promise<GitRunOutcome>): Promise<boolean> {
+  return (await run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).exitCode === 0;
+}
+
+// The files a checkout of `name` rewrites. The branch is judged first: checkout switches to it even where a tag of the
+// same name exists, which the bare name would resolve to. A name with no local commit is the remote branch git would
+// create it from.
+async function checkoutFiles(run: (argv: readonly string[]) => Promise<GitRunOutcome>, name: string): Promise<readonly string[]> {
+  const base = (await hasHead(run)) ? "HEAD" : EMPTY_TREE;
+  for (const ref of [`refs/heads/${name}`, name]) {
+    if ((await run(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])).exitCode === 0) {
+      return changedFiles(run, [base, ref]);
+    }
+  }
+  return changedFiles(run, [base, `refs/remotes/origin/${name}`]);
+}
+
 // Journals what a push will move before running it, and records one that left the remote ref as it was. A remote whose
 // ref cannot be read is not pushed to: the journal could not say what to undo.
 async function journalled(
@@ -388,10 +428,21 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
       return deps.audited(path, async () => valueOf(params.op, undefined, await runDiff(deps, params, run)));
     }
     const argv = localArgv(params, deps);
-    return deps.audited(path, async () => {
+    const execute = async (): Promise<GitValue> => {
       const failed = params.op === "add" || params.op === "commit" ? await assertRecordable(deps, params, run) : undefined;
       return valueOf(params.op, undefined, failed ?? (await run(argv)));
-    });
+    };
+    if (gitClassOf(params.op) === "read") {
+      return deps.audited(path, execute);
+    }
+    return deps.audited(path, () =>
+      mutating(deps, async (rewrite) => {
+        if (params.op === "checkout") {
+          await rewrite(() => checkoutFiles(run, assertRefName(params.name)));
+        }
+        return execute();
+      }),
+    );
   }
 
   // Network ops: the gitCredentials allowlist decides before the op runs. The policy check
@@ -417,13 +468,14 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
     throw makeRealmError("POLICY_DENIED");
   }
   const tracking = `refs/remotes/origin/${branch}`;
-  const execute = async (): Promise<GitRunOutcome> => {
+  const execute = async (rewrite: Rewrite): Promise<GitRunOutcome> => {
     if (params.op !== "push") {
       const fetched = await run(["fetch", "--no-recurse-submodules", url, `+refs/heads/${branch}:${tracking}`]);
       if (params.op === "fetch" || fetched.exitCode !== 0) {
         return fetched;
       }
       // pull is that fetch and a fast-forward of its own, so the work tree changes only where git runs no program.
+      await rewrite(async () => changedFiles(run, (await hasHead(run)) ? [`HEAD...${tracking}`] : [EMPTY_TREE, tracking]));
       return run(["merge", "--ff-only", tracking]);
     }
     // A push to a URL moves no tracking ref, so the pushed commit is recorded after it succeeds.
@@ -447,5 +499,5 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
     return pushed;
   };
   const summary = `git ${params.op} ${remote.host}/${remote.repo}`;
-  return deps.audited(summary, async () => valueOf(params.op, branch, await execute()));
+  return deps.audited(summary, () => mutating(deps, async (rewrite) => valueOf(params.op, branch, await execute(rewrite))));
 }

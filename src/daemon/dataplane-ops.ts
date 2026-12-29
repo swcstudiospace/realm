@@ -3,6 +3,7 @@
 // fork, finish and export ops of the `dataplane` control method. A pass that cannot reach substrate changes nothing and is retried.
 
 import { makeRealmError } from "../core/errors.js";
+import { withTimeout } from "../core/timeout.js";
 import { createDataplaneClient } from "../knowledge/dataplane-client.js";
 import type { SubstrateConfig } from "../knowledge/substrate.js";
 import type { Logger } from "../observe/logger.js";
@@ -30,10 +31,12 @@ export type DataplaneControlResult = ForkStarted | ExportResult | { readonly rac
 export interface DaemonDataplane {
   tick(): Promise<void>;
   control(entry: SessionEntry, params: unknown): Promise<DataplaneControlResult>;
-  stop(): void;
+  // Ends the timer and starts no further step. Resolves once the step under way has ended, or after STOP_BOUND_MS.
+  stop(): Promise<void>;
 }
 
 const DATAPLANE_TICK_MS = 15_000;
+const STOP_BOUND_MS = 10_000;
 
 // The members of each op's frame beside selection, op and the fence and token of a guarded control call.
 const OP_KEYS: Readonly<Record<string, { readonly required: readonly string[]; readonly optional: readonly string[] }>> = {
@@ -89,12 +92,16 @@ export function startDaemonDataplane(deps: DaemonDataplaneDeps): DaemonDataplane
   }
   const { stateDir, logger } = deps;
   const client = createDataplaneClient(deps.substrate);
-  const audit = createAuditRepairer({ stateDir, client, logger, now: deps.now });
-  const budgets = createBudgetExtensions(client, stateDir);
-  const forks = createForkRaces({ stateDir, client, host: deps.host, logger });
-  const exports = createExports({ stateDir, client, logger });
+  let stopped = false;
+  const audit = createAuditRepairer({ stateDir, client, logger, now: deps.now, isStopped: () => stopped });
+  const budgets = createBudgetExtensions(client, stateDir, undefined, { isStopped: () => stopped });
+  const forks = createForkRaces({ stateDir, client, host: deps.host, logger, isStopped: () => stopped });
+  const exports = createExports({ stateDir, client, logger, isStopped: () => stopped });
 
   async function step(name: string, run: () => Promise<void>): Promise<void> {
+    if (stopped) {
+      return;
+    }
     try {
       await run();
     } catch {
@@ -114,9 +121,9 @@ export function startDaemonDataplane(deps: DaemonDataplaneDeps): DaemonDataplane
         }
       });
     }
-    await audit.advanceFenced();
-    await forks.tick();
-    await exports.tick();
+    await step("audit_repair", () => audit.advanceFenced());
+    await step("forks", () => forks.tick());
+    await step("exports", () => exports.tick());
   }
 
   // One pass at a time: a slow pass is not run twice over the same records.
@@ -158,9 +165,13 @@ export function startDaemonDataplane(deps: DaemonDataplaneDeps): DaemonDataplane
         ...(retentionSeconds === undefined ? {} : { retentionSeconds }),
       });
     },
-    stop() {
-      if (timer !== undefined) {
-        clearInterval(timer);
+    async stop() {
+      stopped = true;
+      clearInterval(timer);
+      if (running !== undefined) {
+        await withTimeout(running, STOP_BOUND_MS, "REALM_STOPPING").catch(() => {
+          logger.warn("dataplane.pass_abandoned");
+        });
       }
     },
   };

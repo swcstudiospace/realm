@@ -11,6 +11,15 @@ import { validateEgressAllow } from "../runtime/egress.js";
 import { isRecord, type StoredRecord } from "./dataplane-client.js";
 import type { Confined, DataplanePorts, StateFile } from "./dataplane-ports.js";
 
+// Whether `path` is inside one of `prefixes`. A prefix spelled "src/" or "." names the same tree as "src" or the root,
+// so it must not slip past a hold or a write path by its spelling.
+export function pathWithin(path: string, prefixes: readonly string[]): boolean {
+  return prefixes.some((raw) => {
+    const prefix = posix.normalize(raw).replace(/\/+$/, "").replace(/^\.$/, "");
+    return prefix === "" || path === prefix || path.startsWith(`${prefix}/`);
+  });
+}
+
 const EPOCHS = "CF-REALM-03";
 const TICKETS = "CF-REALM-04";
 const CUT_TIMEOUT_MS = 15_000;
@@ -69,17 +78,42 @@ export class ConfinementRollout {
   // path is held for review.
   async admitCommand(argv: readonly string[]): Promise<void> {
     this.admit(argv);
-    const reply = await this.#ports.client.query(EPOCHS, "admits", { sessionId: this.#ports.sessionId });
-    const result = reply.result;
-    if (!reply.ok || !isRecord(result) || result["writes"] !== true || strings(result["reviewPaths"]).length > 0) {
+    if ((await this.#reviewPaths()).length > 0) {
       throw makeRealmError("POLICY_DENIED");
     }
+  }
+
+  // As `admit`, for a host-side operation about to rewrite workspace files: each must be inside the write paths and none
+  // held for review. The files are listed only when something restricts them.
+  async admitRewrite(changes: () => Promise<readonly string[]>): Promise<void> {
+    this.admit();
+    const review = await this.#reviewPaths();
+    if (review.length === 0 && (this.#file.state.applied?.writePaths.length ?? 0) === 0) {
+      return;
+    }
+    for (const path of await changes()) {
+      this.admitPath(path);
+      if (pathWithin(path, review)) {
+        throw makeRealmError("POLICY_DENIED");
+      }
+    }
+  }
+
+  // The paths substrate holds for review; throws when it does not admit writes. A substrate that cannot answer may be
+  // holding any path, whatever this session has applied, so that refuses too.
+  async #reviewPaths(): Promise<string[]> {
+    const reply = await this.#ports.client.query(EPOCHS, "admits", { sessionId: this.#ports.sessionId });
+    const result = reply.result;
+    if (!reply.ok || !isRecord(result) || result["writes"] !== true) {
+      throw makeRealmError("POLICY_DENIED");
+    }
+    return strings(result["reviewPaths"]);
   }
 
   admitPath(path: string): void {
     const relPath = posix.normalize(path);
     const paths = this.#file.state.applied?.writePaths ?? [];
-    if (paths.length > 0 && !paths.some((prefix) => prefix === "" || relPath === prefix || relPath.startsWith(`${prefix}/`))) {
+    if (paths.length > 0 && !pathWithin(relPath, paths)) {
       throw makeRealmError("POLICY_DENIED");
     }
   }
@@ -121,12 +155,14 @@ export class ConfinementRollout {
       return;
     }
     const state = this.#file.state;
-    const declared = isRecord(record.data["confinement"]) ? record.data["confinement"] : {};
+    const confinement = record.data["confinement"];
+    const declared = isRecord(confinement) ? confinement : {};
     let next: Confined;
     try {
       next = {
         epoch: observed.epoch,
-        egress: validateEgressAllow(strings(declared["egressHosts"]).map(ruleOf)),
+        // A declaration without an egress list leaves the base rules; an empty or unreadable one allows nothing.
+        egress: isRecord(confinement) && confinement["egressHosts"] === undefined ? null : validateEgressAllow(strings(declared["egressHosts"]).map(ruleOf)),
         commands: strings(declared["commands"]),
         writePaths: strings(declared["writePaths"]),
       };

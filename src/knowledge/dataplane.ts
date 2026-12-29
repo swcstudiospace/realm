@@ -9,6 +9,7 @@ import { makeRealmError, RealmError } from "../core/errors.js";
 import { newCorrelationId } from "../observe/ids.js";
 import type { CompensatorRegistry } from "../effects/compensators.js";
 import { createCompensation, type EffectOutcome } from "./compensation.js";
+import { pathWithin } from "./confinement-rollout.js";
 import { createDataplaneClient, recordOf as must, type DataplaneClient, type StoredRecord } from "./dataplane-client.js";
 import type { SubstrateConfig } from "./substrate.js";
 
@@ -84,10 +85,6 @@ function strings(value: unknown): readonly string[] {
   return Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : [];
 }
 
-function under(path: string, prefixes: readonly string[]): boolean {
-  return prefixes.some((prefix) => prefix === "" || path === prefix || path.startsWith(`${prefix}/`));
-}
-
 // Releases every path a crew member holds: its turn is over, and the next member must not wait out the claim.
 export async function releaseCrewClaims(client: DataplaneClient, crewId: string, sessionId: string): Promise<void> {
   for (const record of await client.list("CF-REALM-07", { state: "claimed", keyPrefix: `${crewId}:` })) {
@@ -114,7 +111,7 @@ export function createDataplaneGate(options: DataplaneGateOptions): DataplaneGat
       throw makeRealmError("POLICY_DENIED");
     }
     const writePaths = strings(result["writePaths"]);
-    if (writePaths.length > 0 && !under(path, writePaths)) {
+    if (writePaths.length > 0 && !pathWithin(path, writePaths)) {
       throw makeRealmError("POLICY_DENIED");
     }
     return { reviewPaths: strings(result["reviewPaths"]) };
@@ -230,7 +227,7 @@ export function createDataplaneGate(options: DataplaneGateOptions): DataplaneGat
       const { reviewPaths } = await confinement(relPath);
       const crewId = options.crewId?.();
       const warning = crewId === undefined ? null : await claim(crewId, relPath);
-      if (!under(relPath, reviewPaths)) {
+      if (!pathWithin(relPath, reviewPaths)) {
         return { warning, committed: () => Promise.resolve(null) };
       }
       return review(relPath, currentSha256, content, warning);

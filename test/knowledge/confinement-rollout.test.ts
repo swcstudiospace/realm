@@ -65,10 +65,39 @@ void test("the applied epoch admits only its commands, by path or name, and only
 void test("a command is refused when substrate does not admit writes or holds a path for review", async () => {
   const { rollout, replies } = rig();
   await rollout.admitCommand(["ls"]);
-  for (const reply of [{ ok: false }, { ok: true }, { ok: true, result: { writes: false } }, { ok: true, result: { writes: true, reviewPaths: ["src"] } }]) {
+  // No answer is a refusal even before any epoch: a review hold could not be seen.
+  for (const reply of [
+    { ok: false, code: "dataplane.unavailable" },
+    { ok: true },
+    { ok: true, result: { writes: false } },
+    { ok: true, result: { writes: true, reviewPaths: ["src"] } },
+  ]) {
     replies.admits = reply;
     await assert.rejects(rollout.admitCommand(["ls"]), denied);
   }
+});
+
+void test("a rewrite is refused while substrate cannot answer, with or without write paths", async () => {
+  for (const state of [{}, { applied: confined({ commands: ["node"] }) }]) {
+    const { rollout, replies } = rig(state);
+    replies.admits = { ok: false, code: "dataplane.unavailable" };
+    await assert.rejects(rollout.admitRewrite(() => Promise.resolve(["src/a.ts"])), denied);
+  }
+});
+
+void test("a review path spelled with a trailing slash or as \".\" still holds its tree", async () => {
+  const { rollout, replies } = rig();
+  for (const spelled of ["src/", "./src", "."]) {
+    replies.admits = { ok: true, result: { writes: true, reviewPaths: [spelled] } };
+    await assert.rejects(rollout.admitRewrite(() => Promise.resolve(["src/a.ts"])), denied);
+  }
+});
+
+void test("a rewrite that touches a path held for review is refused", async () => {
+  const { rollout, replies } = rig();
+  replies.admits = { ok: true, result: { writes: true, reviewPaths: ["src"] } };
+  await rollout.admitRewrite(() => Promise.resolve(["docs/a.md", "srcfoo"]));
+  await assert.rejects(rollout.admitRewrite(() => Promise.resolve(["src/a.ts"])), denied);
 });
 
 void test("an approved epoch is reported drained once, after the work under way ends", async () => {
@@ -112,6 +141,14 @@ void test("an applied epoch's egress hosts default to port 443, and it is confir
   assert.equal(file.state.confirmed, true);
   assert.equal(file.state.previous, null);
   assert.deepEqual(events(), ["realm.epoch.applied"]);
+});
+
+void test("an epoch that declares no egress list leaves the base rules in force", async () => {
+  const { rollout, replies, applied, file } = rig();
+  replies.pending = { ok: true, result: [epoch("draining", { confinement: { commands: ["node"] } })] };
+  await rollout.epochs(0);
+  assert.equal(file.state.applied?.egress, null);
+  assert.deepEqual(applied, ["base.example:443"]);
 });
 
 void test("an epoch rolled back elsewhere returns this session to the rules it had", async () => {

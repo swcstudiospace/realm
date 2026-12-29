@@ -913,7 +913,6 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     leases.stop();
     healthMonitor?.stop();
     budgetMonitor?.stop();
-    dataplaneOps?.stop();
     warm.pool.stop();
     breakGlass.dispose();
     if (swarmTimer !== undefined) {
@@ -921,7 +920,7 @@ export async function startDaemon(options: StartDaemonOptions): Promise<StartedD
     }
     downRequested = true;
     draining = true;
-    await drainOthers();
+    await Promise.all([drainOthers(), dataplaneOps?.stop()]);
     const { failure, causeCode, failedTeardowns } = await stopSessions(registry.values(), teardownBoundMs);
     // Written after the teardown attempt, whether it finished or was refused, and before the socket is removed.
     logger.info("daemon.stopped", { ...(failure === undefined ? {} : { code: failure }), ...(causeCode === undefined ? {} : { causeCode }), failedTeardowns });

@@ -112,9 +112,7 @@ function deps(base: string, url: string, logger: Logger, extra: Partial<DaemonDa
 function started(t: TestContext, options: DaemonDataplaneDeps): DaemonDataplane {
   const plane = startDaemonDataplane(options);
   assert.ok(plane);
-  t.after(() => {
-    plane.stop();
-  });
+  t.after(() => plane.stop());
   return plane;
 }
 
@@ -205,7 +203,7 @@ void test("the timer runs passes by itself until stopped", async (t) => {
   const { logger } = capturing();
   const plane = started(t, deps(base, await bridge(t, watched), logger, { intervalMs: 10 }));
   assert.equal(await declared, true);
-  plane.stop();
+  await plane.stop();
   await plane.tick();
 });
 
