@@ -4,6 +4,18 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.73] - 2026-12-29
+
+### Changed
+- ship: address muse review findings (round 1) (34d95bba)
+- ship: address muse review findings (round 1) (e0a8f39d)
+
+### Fixed
+- fix: repair a trimmed entry only for a value Realm wrote, and probe the root in the anchor walk (5950058d)
+- fix: replace the automatic fix commits with the two parts that hold (e5ef3a65)
+- fix: give each grant a distinct path prefix, and keep the first failure of an install (a580a742)
+- fix: one workspace for a bind-mounted alias, and repair a trimmed host entry (946a37b4)
+
 ## [0.18.72] - 2026-12-29
 
 ### Added
