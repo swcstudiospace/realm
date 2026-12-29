@@ -340,6 +340,15 @@ void test("a receipt that cannot be put back keeps the upgrade's own failure", a
   await assert.rejects(run(r, "install", UPGRADED_VALUE, false, failing), (error: unknown) => code(error) === "PATH_ESCAPE");
 });
 
+void test("a trimmed copy of a value Realm never wrote is refused, although a receipt names another", async (t) => {
+  const r = rig(t);
+  await run(r, "install", fixtureRecipe("json-merge"));
+  const trimmed = `${JSON.stringify({ mcpServers: { realm: { command: "realm", args: ["mcp", "--upgraded"] } } })}\n`;
+  writeFileSync(join(r.host.configHome, "settings.json"), trimmed);
+  await assert.rejects(run(r, "install", UPGRADED_VALUE), refusedWith("foreign-content", "POLICY_DENIED"));
+  assert.equal(readFileSync(join(r.host.configHome, "settings.json"), "utf8"), trimmed);
+});
+
 void test("a target that can no longer be observed keeps the upgrade's own failure", async (t) => {
   const r = rig(t);
   await run(r, "install", fixtureRecipe("json-merge"));

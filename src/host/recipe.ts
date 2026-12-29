@@ -551,7 +551,8 @@ function planJsonInstall(recipe: JsonMergeShape, state: PlanState): RecipePlan {
         entries: prior !== undefined && owned(existing) ? [prior] : [],
       };
     }
-    if (!owned(existing) && !(prior !== undefined && isTrimmedCopy(cursor[last], recipe.value))) {
+    // A trimmed copy is only Realm's when the receipt shows it wrote this very value in full.
+    if (!owned(existing) && !(prior?.ownedSha256 === desiredHash && isTrimmedCopy(cursor[last], recipe.value))) {
       return refuse("foreign-content");
     }
   }

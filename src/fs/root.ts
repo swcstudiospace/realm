@@ -79,15 +79,17 @@ export function spellThroughAnchor(anchor: string, path: string, probe: AnchorPr
       return path;
     }
     const below: string[] = [];
-    for (let current = realPath; current !== dirname(current); current = dirname(current)) {
+    for (let current = realPath; ; current = dirname(current)) {
       if (isSameFile(probe.stat(current), anchorStats)) {
         const spelled = join(anchorPath, ...below);
         // A second mount below the alias would make the two spellings name different things: keep the caller's.
         return isSameFile(probe.stat(spelled), probe.stat(realPath)) ? spelled : path;
       }
+      if (current === dirname(current)) {
+        return path;
+      }
       below.unshift(basename(current));
     }
-    return path;
   } catch {
     return path;
   }
