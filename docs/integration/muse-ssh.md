@@ -242,12 +242,11 @@ not canonicalize refuses the session.
   without one still starts the session. Accepted risk, stated plainly:
   a confined same-uid agent can write arbitrary bytes, escape
   sequences included, to the user's terminal through this grant.
-  The grant carries no device ioctl: on Landlock ABI 5 or later a
-  `/dev/tty` opened inside the confinement refuses `TIOCSTI` and every
-  other terminal ioctl. The terminal descriptors the agent inherits
-  from the session, and hosts below ABI 5, are not covered by Landlock;
-  there only the kernel setting `dev.tty.legacy_tiocsti=0` blocks
-  keystroke injection.
+  The grant also carries that one file's device ioctls, without which
+  `muse` dies at startup on Landlock ABI 5 or later. The launcher
+  refuses `TIOCSTI` and `TIOCLINUX` on every descriptor, the ones
+  inherited from the session included, so the agent cannot inject
+  keystrokes whatever `dev.tty.legacy_tiocsti` says.
 
 ## Verification checklist
 

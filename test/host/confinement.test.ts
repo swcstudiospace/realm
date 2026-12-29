@@ -1108,3 +1108,58 @@ void test("confined launcher: a /dev/tty opened under a DEV rule takes device io
     rmSync(home, { recursive: true, force: true });
   }
 });
+
+// Asks for each injecting ioctl on inherited stdin, once more with a high bit set in the
+// request word (the kernel reads 32 bits, so the filter must too), then for a harmless one.
+const INJECTION_PROBE = `#include <errno.h>
+#include <stdio.h>
+#include <sys/ioctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+static void ask(unsigned long request) {
+  char byte = 'x';
+  errno = 0;
+  long answer = syscall(SYS_ioctl, 0, request, &byte);
+  printf("%ld %d\\n", answer, errno);
+}
+int main(void) {
+  int waiting = 0;
+  ask(TIOCSTI);
+  ask(TIOCLINUX);
+  ask((1UL << 32) | TIOCSTI);
+  printf("%d\\n", ioctl(0, FIONREAD, &waiting));
+  return 0;
+}
+`;
+
+void test("confined launcher: terminal input injection is refused on an inherited descriptor", (t) => {
+  if (spawnSync("cc", ["--version"]).status !== 0) {
+    t.skip("no C compiler for the real-artifact launcher probe");
+    return;
+  }
+  const home = mkdtempSync(join(process.cwd(), ".confinement-stiprobe-"));
+  try {
+    const launcher = join(home, "landlock-launch");
+    const probe = join(home, "probe");
+    const source = join(process.cwd(), "src/host/confinement/landlock-launch/landlock-launch.c");
+    writeFileSync(join(home, "probe.c"), INJECTION_PROBE);
+    const build = spawnSync("cc", ["-O2", "-Wall", "-Wextra", "-o", launcher, source], { encoding: "utf8" });
+    const probeBuild = spawnSync("cc", ["-O2", "-o", probe, join(home, "probe.c")], { encoding: "utf8" });
+    if (build.status !== 0 || probeBuild.status !== 0) {
+      t.skip(`probe compile failed: ${(build.stderr + probeBuild.stderr).slice(0, 200)}`);
+      return;
+    }
+    if (spawnSync(launcher, ["--probe-abi"]).status !== 0) {
+      t.skip("no Landlock on this kernel");
+      return;
+    }
+    const rulesPath = join(home, "rules.txt");
+    writeFileSync(rulesPath, "RO /\n");
+    const run = spawnSync(launcher, [rulesPath, probe], { encoding: "utf8", input: "" });
+    assert.equal(run.status, 0, run.stderr);
+    // EPERM (1) from the filter; without it a pipe answers ENOTTY (25).
+    assert.equal(run.stdout, "-1 1\n-1 1\n-1 1\n0\n");
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
