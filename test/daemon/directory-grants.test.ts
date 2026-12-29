@@ -343,6 +343,33 @@ void test("a TTL above the ceiling is refused with its audit pair", (t) => {
   );
 });
 
+void test("a grant left active on disk by a failed write and a failed undo is shown, so the owner can revoke it", (t) => {
+  const h = harness(t);
+  const originalSave = h.store.save.bind(h.store);
+  let saves = 0;
+  h.store.save = (sessionId: string, records: readonly DirectoryGrant[]): void => {
+    saves += 1;
+    // The expired form is written, the activating write lands and then fails, and the undo write fails.
+    if (saves === 2) {
+      originalSave(sessionId, records);
+      throw new Error("directory not synced");
+    }
+    if (saves > 2) {
+      throw new Error("disk full");
+    }
+    originalSave(sessionId, records);
+  };
+  t.after(() => {
+    h.store.save = originalSave;
+  });
+  assert.throws(() => add(h, h.other), (error: unknown) => error instanceof Error && error.message === "directory not synced");
+  h.store.save = originalSave;
+  assert.deepEqual(
+    h.service.list(SESSION).map((record) => [record.path, record.state]),
+    [[h.other, "active"]],
+  );
+});
+
 void test("a grant whose activating write fails is not granted, and a second end line says so", (t) => {
   const h = harness(t);
   const originalSave = h.store.save.bind(h.store);

@@ -71,7 +71,7 @@ import {
 import { startAnchorDrain } from "./anchor-drain.js";
 import { runSnapshotBoundary } from "./boundary.js";
 import { createControlServer, type KnownControlRequest } from "./control-server.js";
-import { METHOD_RULES, SessionAccessLocks } from "./method-locks.js";
+import { METHOD_RULES, SessionAccessLocks, lockWaitMs } from "./method-locks.js";
 import { startDaemonBudgetMonitor, type DaemonBudgetOptions } from "./budget-wiring.js";
 import { runSessionBudgets } from "./session-budgets.js";
 import { runDataplaneControl } from "./dataplane-control.js";
@@ -1342,7 +1342,7 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
       if (lock === "none" || method === "down" || parsed.selection === null) {
         return await run();
       }
-      const waitMs = Math.max(CONTROL_TIMEOUT_MS[method] - replyAllowanceMs, CONTROL_TIMEOUT_MS[method] / 2);
+      const waitMs = lockWaitMs(method, CONTROL_TIMEOUT_MS[method], replyAllowanceMs);
       return await access.run(parsed.selection.sessionId, lock, waitMs, run);
     } catch (error: unknown) {
       reportInternal(method, error);

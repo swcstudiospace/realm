@@ -3,6 +3,9 @@
 // the calls that use it.
 
 import { makeRealmError } from "../core/errors.js";
+import { REPLAY_STEP_TIMEOUT_MS, ROLLBACK_EXECUTE_MAX_STEPS } from "../rollback/replay.js";
+import { CHECKPOINT_OP_TIMEOUT_MS } from "../session/checkpoint.js";
+import { TOOL_CALL_TIMEOUT_MS } from "../tools/dispatch.js";
 import type { ControlMethod } from "./channel.js";
 
 export type SessionAccess = "shared" | "exclusive";
@@ -49,6 +52,19 @@ export const METHOD_RULES: Readonly<Record<ControlMethod, MethodRule>> = Object.
   "rollback-execute": orderedExclusive,
   "snapshot-boundary": orderedExclusive,
 });
+
+// The longest a locked method's handler still runs once its lock is granted. A method not named here answers at once.
+const HANDLER_BOUND_MS: Partial<Readonly<Record<ControlMethod, number>>> = {
+  tool: TOOL_CALL_TIMEOUT_MS,
+  "snapshot-boundary": 3 * CHECKPOINT_OP_TIMEOUT_MS,
+  "rollback-execute": ROLLBACK_EXECUTE_MAX_STEPS * REPLAY_STEP_TIMEOUT_MS,
+};
+
+// How long a request may wait for its session lock: its client bound less what its handler may still take and the reply
+// slack, so a request granted the lock does not run on after its client has given up.
+export function lockWaitMs(method: ControlMethod, clientBoundMs: number, replyAllowanceMs: number): number {
+  return Math.max(clientBoundMs - (HANDLER_BOUND_MS[method] ?? 0) - replyAllowanceMs, 0);
+}
 
 interface Waiter {
   readonly access: SessionAccess;

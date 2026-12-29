@@ -452,10 +452,12 @@ export class DirectoryGrants {
         try {
           this.#store.save(sessionId, previous);
         } catch (error: unknown) {
-          // Disk still holds the new list. A refused grant is on disk as expired and memory keeps
-          // the previous list (the next write drops it from disk); a revocation or expiry
-          // narrows, so memory keeps it. #pair logs the undo failure.
-          if (event !== "grant") {
+          // Disk still holds the new list, and the sandbox binding and ssh-session read it from there. A revocation or
+          // expiry narrows, so memory keeps it. A refused grant may be on disk as expired or as active, so memory forgets
+          // the list and the next read shows the owner what the disk holds, to revoke. #pair logs the undo failure.
+          if (event === "grant") {
+            this.#cache.delete(sessionId);
+          } else {
             this.#cache.set(sessionId, next);
           }
           throw error;

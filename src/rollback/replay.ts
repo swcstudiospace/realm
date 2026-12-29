@@ -47,7 +47,7 @@ import type { ToolOutcome } from "../tools/dispatch.js";
 import { readPreImage, readPreImageBytes, ROLLBACK_FILE_MAX_BYTES, ROLLBACK_STORE_MAX_BYTES } from "./store.js";
 
 // call bound; this is the replay's backstop so a wedged step cannot stall the run.
-const REPLAY_STEP_TIMEOUT_MS = 60_000;
+export const REPLAY_STEP_TIMEOUT_MS = 60_000;
 
 // The most executable steps one confirmed replay runs. Past it the plan refuses
 // with ROLLBACK_REFUSED and names the cap, so the operator narrows toSeq: an
