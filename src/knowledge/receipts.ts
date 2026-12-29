@@ -3,7 +3,7 @@
 // result. Delivery is in the background over a bounded queue: it never fails or delays a call, and what is lost is
 // counted and reported when the session closes.
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { performance } from "node:perf_hooks";
 import { canonicalJson } from "../core/canonical-json.js";
 import type { ErrorCode } from "../core/errors.js";
@@ -115,10 +115,12 @@ interface CallObservation {
 const UNOBSERVED: CallObservation = { done: (result) => result, failed: () => undefined };
 
 // Times one call from here. Without a sink nothing is measured or hashed.
-export function observeCall(sink: ReceiptSink | undefined, sessionId: string, name: string, call: object, callId: string): CallObservation {
+export function observeCall(sink: ReceiptSink | undefined, sessionId: string, name: string, call: object, correlationId: string): CallObservation {
   if (sink === undefined) {
     return UNOBSERVED;
   }
+  // Substrate keeps one receipt per (surface, session, call_id), and an MCP caller may reuse a correlation id.
+  const callId = `${correlationId}.${randomUUID()}`;
   const startedAt = new Date().toISOString();
   const start = performance.now();
   const offer = (outcome: ToolCallCapture["outcome"], value?: unknown): void => {
