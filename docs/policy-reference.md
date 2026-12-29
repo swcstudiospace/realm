@@ -413,6 +413,9 @@ These are constants, not policy keys.
   the call once more (nothing had run). Under `auth: "siws"` a session holds
   one record per host instead: a signed attach supersedes every client's
   earlier token, so re-attaching revokes a token that leaked.
+- **A leaked token under label auth:** a re-attach by another client leaves it valid until it expires (`ttlSeconds`,
+  an hour by default). `realm host token rotate --revoke-previous` revokes every token at once; restart running hosts
+  afterwards.
 - **Renewal:** the client renews 120 seconds before expiry and keeps using the
   held token, for as long as it is valid, if the renewal fails.
 - **Audit bound:** attach lines and refusal lines are bounded separately per
