@@ -59,9 +59,6 @@ interface Race {
   forks: { readonly sessionId: string; readonly root: string }[];
   winnerDigest?: string;
   settled?: "applied" | "refused";
-  // Durable dedup for substrate notes already told, so memory alone never suppresses a re-tell.
-  originToldDigest?: string;
-  unstartedTold?: string[];
 }
 
 export interface ForkRaces {
@@ -79,14 +76,9 @@ const hex = (text: string): string => createHash("sha256").update(text, "utf8").
 function completeRace(value: Record<string, unknown>): boolean {
   const forks = value["forks"];
   return (
-    ["race", "originSession", "originRoot", "originDigest"].every((name) => typeof value[name] === "string" && value[name] !== "") &&
-    (value["winnerDigest"] === undefined || typeof value["winnerDigest"] === "string") &&
-    (value["settled"] === undefined || value["settled"] === "applied" || value["settled"] === "refused") &&
-    (value["originToldDigest"] === undefined || typeof value["originToldDigest"] === "string") &&
-    (value["unstartedTold"] === undefined ||
-      (Array.isArray(value["unstartedTold"]) && value["unstartedTold"].every((entry: unknown) => typeof entry === "string"))) &&
+    ["race", "originSession", "originRoot", "originDigest"].every((name) => typeof value[name] === "string") &&
     Array.isArray(forks) &&
-    forks.every((fork: unknown) => isRecord(fork) && typeof fork["sessionId"] === "string" && fork["sessionId"] !== "" && typeof fork["root"] === "string" && fork["root"] !== "")
+    forks.every((fork: unknown) => isRecord(fork) && typeof fork["sessionId"] === "string" && typeof fork["root"] === "string")
   );
 }
 
@@ -188,24 +180,18 @@ export function createForkRaces(deps: ForkRaceDeps): ForkRaces {
     if (record.state === "forking" && !launching.has(race.race)) {
       // A start a crash interrupted: the set can no longer be completed.
       for (const fork of race.forks) {
-        const toldDurably = (race.unstartedTold ?? []).includes(fork.sessionId);
-        if (!running(fork.sessionId) && !toldDurably && !unstartedTold.has(fork.sessionId)) {
+        if (!running(fork.sessionId) && !unstartedTold.has(fork.sessionId)) {
           await client.emit(fork.sessionId, "note", "fork not started", { action: "realm.fork.refused", race: race.race });
           unstartedTold.add(fork.sessionId);
-          race.unstartedTold = [...(race.unstartedTold ?? []), fork.sessionId];
-          save(race);
         }
       }
       return;
     }
     if (record.state === "judging") {
       const digest = await digestOf(race.originRoot);
-      // Skip only on the durable record (re-read from disk each tick), not process memory alone.
-      if (race.originToldDigest !== digest && originTold.get(race.race) !== digest) {
+      if (originTold.get(race.race) !== digest) {
         await client.emit(race.originSession, "note", "fork origin digest", { action: "realm.fork.origin", race: race.race, digest });
         originTold.set(race.race, digest);
-        race.originToldDigest = digest;
-        save(race);
       }
       return;
     }

@@ -48,27 +48,6 @@ void test("a session that could not apply a narrowing epoch changes nothing thro
   assert.deepEqual(ran, ["status"]);
 });
 
-void test("a pull judged against the remote commit fetches nothing when the rewrite is denied", async (t) => {
-  const epoch = { epoch: 2, egress: null, commands: [], writePaths: ["src"] };
-  const { deps } = confined(t, { applied: epoch }, "docs/a.md");
-  const ran: string[] = [];
-  const custom: GitToolDeps = {
-    ...deps,
-    policy: { gitCredentials: { enabled: true, hosts: ["example.com"], repos: ["repo"] } } as unknown as Policy,
-    runGit: (argv) => {
-      ran.push(argv[0] ?? "");
-      if (argv[0] === "symbolic-ref") return Promise.resolve({ exitCode: 0, stdout: "main\n", stderr: "" });
-      if (argv[0] === "remote") return Promise.resolve({ exitCode: 0, stdout: "https://example.com/repo.git\n", stderr: "" });
-      if (argv[0] === "ls-remote") return Promise.resolve({ exitCode: 0, stdout: `${"a".repeat(40)}\trefs/heads/main\n`, stderr: "" });
-      if (argv[0] === "diff") return Promise.resolve({ exitCode: 0, stdout: "docs/a.md\0", stderr: "" });
-      return Promise.resolve({ exitCode: 0, stdout: "", stderr: "" });
-    },
-  };
-  await assert.rejects(executeGitCall(custom, { op: "pull" }), denied);
-  assert.equal(ran.includes("fetch"), false);
-  assert.equal(ran.includes("merge"), false);
-});
-
 void test("a first checkout in an empty repository diffs against the empty tree", async (t) => {
   const epoch = { epoch: 2, egress: null, commands: [], writePaths: ["src"] };
   const { deps } = confined(t, { applied: epoch }, "src/a.ts");

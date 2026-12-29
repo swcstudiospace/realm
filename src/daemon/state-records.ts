@@ -16,12 +16,10 @@ export function readStateRecords<T>(dir: string, complete: (value: Record<string
   try {
     names = readdirSync(dir);
   } catch (error: unknown) {
-    // ENOENT (before the first record is ever written) is empty, not damaged.
-    if (error instanceof Error && (error as NodeJS.ErrnoException).code === "ENOENT") {
-      return [];
+    // Absent: nothing was written yet. Otherwise a directory that cannot be listed may hold records: damaged, not empty.
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+      unreadable();
     }
-    // A directory that cannot be listed may hold records: damaged, not empty.
-    unreadable();
     return [];
   }
   const records: T[] = [];

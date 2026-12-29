@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RealmError } from "../../src/core/errors.js";
 import { createExports } from "../../src/daemon/dataplane-export.js";
+import { readStateRecords } from "../../src/daemon/state-records.js";
 import { bindRoot } from "../../src/fs/root.js";
 import { createLogger } from "../../src/observe/logger.js";
 import { fakeDataplane } from "../support/fake-dataplane.js";
@@ -166,6 +167,20 @@ void test("a held destination through a symlink and .. is never delivered to", a
   await exports.tick();
   assert.equal(existsSync(join(root, "evil", "a.txt")), false);
   assert.equal(existsSync(join(root, "evil")), false);
+});
+
+void test("a state directory that cannot be listed is damaged, and an absent one is empty", (t) => {
+  const { root } = exporting(t);
+  const file = join(root, "not-a-directory");
+  writeFileSync(file, "");
+  let damaged = 0;
+  const count = (): void => {
+    damaged += 1;
+  };
+  assert.deepEqual(readStateRecords(join(root, "absent"), () => true, count), []);
+  assert.equal(damaged, 0);
+  assert.deepEqual(readStateRecords(file, () => true, count), []);
+  assert.equal(damaged, 1);
 });
 
 void test("an export substrate refuses to record leaves no bytes in quarantine", async (t) => {
