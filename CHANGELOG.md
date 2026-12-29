@@ -4,6 +4,24 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.69] - 2026-12-29
+
+### Added
+- feat(dataplane): realm side of the Continuum data plane v2 (b4091b1c)
+
+### Fixed
+- fix(dataplane): pass the strict lint rules (087e0be3)
+
+### Maintenance
+- test(dataplane): name the data plane test seams (7de36855)
+- test(dataplane): a directory export is refused as a path escape, as reads are (257cdfea)
+- test(dataplane): drop an assertion the dispatcher signature makes unnecessary (a6486c1a)
+- test(dataplane): keep the runtime state type through the first assertion (b7ff953a)
+- test(dataplane): cover the data plane gates, daemon methods and knowledge modules (c5054dc2)
+- test(dataplane): drop allowlist entries for seams that now have production importers (cfd7437d)
+- test(dataplane): name the four test-only export seams (7e952681)
+- test(dataplane): waive the coverage floor for the new src/effects directory (940eebd6)
+
 ## [0.18.68] - 2026-12-28
 
 ### Fixed
