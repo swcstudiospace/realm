@@ -187,6 +187,13 @@ void test("an id whose first 8 characters another grant already has is drawn aga
   assert.deepEqual([first.id, second.id], ["dg-aaaaa1111111", "dg-bbbbb3333333"]);
 });
 
+void test("an injected newId that always collides fails bounded instead of spinning", (t) => {
+  const h = harness(t);
+  const service = h.make({ newId: () => "dg-aaaaa1111111" });
+  service.add(SESSION, h.workspace, { path: h.other, reason: "r" });
+  assert.equal(codeOf(() => service.add(SESSION, h.workspace, { path: h.third, reason: "r" })), "INTERNAL_ERROR");
+});
+
 void test("the ceiling count refuses the grant past maxGrantsPerSession", (t) => {
   const h = harness(t, { maxGrantsPerSession: 1, standingAllowed: false, maxTtlSeconds: 86_400 });
   add(h, h.other);

@@ -219,6 +219,37 @@ void test("spellThroughAnchor leaves every other path as it was given", (t) => {
   assert.equal(spellThroughAnchor(ws, outside), outside);
 });
 
+void test("spellThroughAnchor fails closed on a permission error after realpath succeeds, and spells an alias of '/'", (t) => {
+  const { ws, alias, probe } = boundProbe(t);
+  const denied = {
+    realpath: probe.realpath,
+    stat: (path: string) => {
+      if (path === alias) {
+        const error = new Error("denied") as Error & { code?: string };
+        error.code = "EACCES";
+        throw error;
+      }
+      return probe.stat(path);
+    },
+  };
+  assertDenied(() => spellThroughAnchor(ws, alias, denied));
+  // An alias of '/' itself: alias carries the root inode, so alias/ws/inner spells to /ws/inner.
+  const inos = new Map<string, number>([["/", 2], [alias, 2], [join(alias, "ws"), 3], [join(alias, "ws", "inner"), 4], ["/ws", 3], ["/ws/inner", 4]]);
+  const rootProbe = {
+    realpath: (path: string): string => path,
+    stat: (path: string) => {
+      const ino = inos.get(path);
+      if (ino === undefined) {
+        const error = new Error("missing") as Error & { code?: string };
+        error.code = "ENOENT";
+        throw error;
+      }
+      return { dev: 1, ino };
+    },
+  };
+  assert.equal(spellThroughAnchor("/", join(alias, "ws", "inner"), rootProbe), "/ws/inner");
+});
+
 void test("spellThroughAnchor keeps the caller's spelling when a mount under the alias makes the two differ", (t) => {
   const { ws, outside, alias, probe } = boundProbe(t);
   const aliasOfInner = join(alias, "ws", "inner");

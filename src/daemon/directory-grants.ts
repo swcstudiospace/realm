@@ -136,11 +136,16 @@ export class DirectoryGrants {
   // a shared prefix would route to neither grant and give both the same mount destination.
   #freshId(records: readonly DirectoryGrant[]): string {
     const taken = new Set(records.map((record) => grantIdPrefix(record.id)));
-    let id = this.#newId();
-    while (taken.has(grantIdPrefix(id))) {
-      id = this.#newId();
+    // Bounded: an injected newId that repeats or shares the 8-char prefix must fail, not spin
+    // forever holding the session lock/state. 32 draws from a random source colliding every
+    // time is an internal entropy failure, reported as such.
+    for (let attempt = 0; attempt < 32; attempt += 1) {
+      const id = this.#newId();
+      if (!taken.has(grantIdPrefix(id))) {
+        return id;
+      }
     }
-    return id;
+    throw makeRealmError("INTERNAL_ERROR");
   }
 
   // The ceiling in force (the policy's directoryGrantCeiling key, as read at daemon start).

@@ -67,29 +67,63 @@ const ANCHOR_PROBE: AnchorProbe = { realpath: (path) => realpathSync(path), stat
 // the anchor's real path, so one tree keeps one session id and passes the workspace ceiling. Every other path, one that
 // does not resolve included, comes back unchanged for the ordinary checks to judge. This only renames: it admits no
 // directory that is not already inside the anchor.
+function isMissingProbeError(error: unknown): boolean {
+  const code = (error as { readonly code?: unknown } | null)?.code;
+  return code === "ENOENT" || code === "ENOTDIR";
+}
+
 export function spellThroughAnchor(anchor: string, path: string, probe: AnchorProbe = ANCHOR_PROBE): string {
   if (!isAbsolute(path)) {
     return path;
   }
+  // A path that does not resolve (ENOENT/ENOTDIR on either realpath) is left for the ordinary
+  // checks to judge. Any other probe failure (EACCES/EPERM on the anchor or an ancestor, say)
+  // must not silently return the caller's spelling: once a real path exists, failing to stat
+  // it or the anchor means the alias test could not run, so fail closed with POLICY_DENIED.
+  let anchorPath: string;
+  let realPath: string;
+  let anchorStats: { readonly dev: number; readonly ino: number };
   try {
-    const anchorPath = probe.realpath(anchor);
-    const realPath = probe.realpath(path);
-    const anchorStats = probe.stat(anchorPath);
-    if (isInsideRoot(new PinnedRoot(anchorPath, anchorStats.dev, anchorStats.ino), realPath)) {
+    anchorPath = probe.realpath(anchor);
+    realPath = probe.realpath(path);
+    anchorStats = probe.stat(anchorPath);
+  } catch (error: unknown) {
+    if (isMissingProbeError(error)) {
       return path;
     }
-    const below: string[] = [];
-    for (let current = realPath; current !== dirname(current); current = dirname(current)) {
-      if (isSameFile(probe.stat(current), anchorStats)) {
-        const spelled = join(anchorPath, ...below);
-        // A second mount below the alias would make the two spellings name different things: keep the caller's.
-        return isSameFile(probe.stat(spelled), probe.stat(realPath)) ? spelled : path;
+    throw makeRealmError("POLICY_DENIED");
+  }
+  if (path === realPath && isInsideRoot(new PinnedRoot(anchorPath, anchorStats.dev, anchorStats.ino), realPath)) {
+    return path;
+  }
+  const statOrDeny = (target: string): { readonly dev: number; readonly ino: number } => {
+    try {
+      return probe.stat(target);
+    } catch (error: unknown) {
+      if (isMissingProbeError(error)) {
+        throw makeRealmError("POLICY_DENIED");
       }
-      below.unshift(basename(current));
+      throw makeRealmError("POLICY_DENIED");
     }
-    return path;
-  } catch {
-    return path;
+  };
+  // Walk ancestors of realPath, '/' included (an alias of '/' itself only matches there), until
+  // the anchor inode or a mount boundary above realPath's own mount: a match above a submount
+  // would spell to a different directory anyway, so stopping at the boundary keeps the walk
+  // bounded by the mount containing the path instead of every ancestor to '/'.
+  const below: string[] = [];
+  let childDev: number | undefined;
+  for (let current = realPath; ; current = dirname(current)) {
+    const stats = statOrDeny(current);
+    if (isSameFile(stats, anchorStats)) {
+      const spelled = join(anchorPath, ...below);
+      // A second mount below the alias would make the two spellings name different things: keep the caller's.
+      return isSameFile(statOrDeny(spelled), statOrDeny(realPath)) ? spelled : path;
+    }
+    if (current === dirname(current) || (childDev !== undefined && stats.dev !== childDev)) {
+      return path;
+    }
+    childDev = stats.dev;
+    below.unshift(basename(current));
   }
 }
 

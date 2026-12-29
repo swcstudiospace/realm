@@ -338,6 +338,9 @@ void test("a receipt that cannot be put back keeps the upgrade's own failure", a
     },
   });
   await assert.rejects(run(r, "install", UPGRADED_VALUE, false, failing), (error: unknown) => code(error) === "PATH_ESCAPE");
+  // The damaged pending receipt was put back to the prior one, so a retry and uninstall work.
+  assert.equal((await run(r, "install", UPGRADED_VALUE)).status, "installed");
+  assert.equal((await run(r, "uninstall", UPGRADED_VALUE)).status, "removed");
 });
 
 void test("a target that can no longer be observed keeps the upgrade's own failure", async (t) => {

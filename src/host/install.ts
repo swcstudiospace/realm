@@ -672,11 +672,21 @@ function writeChanges(plan: HostPlan, ctx: HostEngineContext, createdAt: string)
       plan.prior !== null &&
       plan.changes.every((change) => isUntouched(home, change))
     ) {
-      // A restore that fails as well must not take the place of the failure being reported: the pending receipt then
-      // stays, which a retry or an uninstall handles.
+      // A restore that fails as well must not take the place of the failure being reported.
+      // Retry the restore against the hash now on disk: the expected-hash write fails when the
+      // pending receipt was itself damaged or raced, and leaving that damaged pending receipt
+      // behind would make a retry/uninstall read a receipt naming the upgrade, not the prior
+      // content still on disk. If the retry also fails, the pending receipt stays; its
+      // priorEntries still name what was owned before, and ownedOnDisk picks per path the
+      // entry whose owned part is actually on disk, so a retry/uninstall stays safe.
       try {
         writeReceipt(ctx.stateDir, plan.prior.receipt, { expectedPriorSha256: receiptSha });
       } catch {
+        try {
+          writeReceipt(ctx.stateDir, plan.prior.receipt);
+        } catch {
+          // Fall through: the original pending receipt (with priorEntries) is the safe remainder.
+        }
         throw error;
       }
     }

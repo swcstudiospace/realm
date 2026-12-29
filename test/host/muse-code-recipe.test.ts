@@ -158,6 +158,15 @@ void test("HOSTID-01 muse-code: an entry whose command, arguments or members the
   }
 });
 
+void test("HOSTID-01 muse-code: a trimmed entry is repaired only when the prior receipt proves Realm wrote the full value", async (t) => {
+  const r = buildRig(t, DESCRIPTOR);
+  await r.adapter.install(r.env, { dryRun: false });
+  const trimmed = { command: "realm", args: ["mcp", "--host", "muse-code"], required: true };
+  writeFileSync(r.file, render({ schema_version: 1, mcpServers: { realm: trimmed } }, MUSE_FORMAT));
+  await r.adapter.install(r.env, { dryRun: false });
+  assert.deepEqual(parseDoc(readFileSync(r.file, "utf8"))["mcpServers"], { realm: MUSE_RECIPE_ENTRY });
+});
+
 void test("HOSTID-01 muse-code: a trimmed entry Realm never wrote is not Realm's to repair", async (t) => {
   const seed = render({ mcpServers: { realm: { command: "realm", args: ["mcp", "--host", "muse-code"] } } }, MUSE_FORMAT);
   const r = buildRig(t, DESCRIPTOR, { seed });

@@ -482,15 +482,29 @@ function lookup(doc: Record<string, unknown>, keyPath: readonly string[]): PathL
 }
 
 
-// True when `found` is an entry Realm wrote with members taken out: the same command and arguments, and nothing Realm
-// would not have written. A host or another tool can rewrite its settings file and drop optional members such as
-// `required`, which leaves the entry weaker and, without this, beyond repair: rewriting it loses nothing of the owner's.
+// The only members a host rewrite is known to drop from an entry Realm wrote. Dropping any
+// other member (an `env` restriction, a `tools` list, a future security-relevant flag) changes
+// the entry's semantics, so a copy missing one is foreign content, never a trimmed copy.
+const TRIMMED_DROPPABLE_KEYS: readonly string[] = ["type", "required"];
+
+// True when `found` is an entry Realm wrote with members taken out: the same command and arguments, every present
+// member Realm's, and every dropped member one a host is known to drop. A host or another tool can rewrite its
+// settings file and drop optional members such as `required`, which leaves the entry weaker and, without this,
+// beyond repair: rewriting it loses nothing of the owner's. The caller additionally requires the prior receipt's
+// owned hash to equal the desired value's hash, so a trimmed copy is repaired only when Realm provably wrote
+// this value in full before; prior existence plus command/args equality alone is not ownership.
 function isTrimmedCopy(found: unknown, value: unknown): boolean {
   if (!isPlainObject(found) || !isPlainObject(value)) {
     return false;
   }
   const same = (key: string): boolean => Object.hasOwn(value, key) && canonicalJson(found[key]) === canonicalJson(value[key]);
-  return Object.hasOwn(found, "command") && Object.hasOwn(found, "args") && Object.keys(found).every(same);
+  const dropped = Object.keys(value).filter((key) => !Object.hasOwn(found, key));
+  return (
+    Object.hasOwn(found, "command") &&
+    Object.hasOwn(found, "args") &&
+    Object.keys(found).every(same) &&
+    dropped.every((key) => TRIMMED_DROPPABLE_KEYS.includes(key))
+  );
 }
 
 function planJsonInstall(recipe: JsonMergeShape, state: PlanState): RecipePlan {
@@ -542,7 +556,7 @@ function planJsonInstall(recipe: JsonMergeShape, state: PlanState): RecipePlan {
         entries: prior !== undefined && owned(existing) ? [prior] : [],
       };
     }
-    if (!owned(existing) && !(prior !== undefined && isTrimmedCopy(cursor[last], recipe.value))) {
+    if (!owned(existing) && !(prior !== undefined && prior.ownedSha256 === desiredHash && isTrimmedCopy(cursor[last], recipe.value))) {
       return refuse("foreign-content");
     }
   }
