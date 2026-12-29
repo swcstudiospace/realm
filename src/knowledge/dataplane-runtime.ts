@@ -46,7 +46,12 @@ export function createDataplaneRuntime(options: DataplaneRuntimeOptions): Datapl
   // A closed runtime touches neither the sandbox nor substrate again: the next one owns the state file.
   let closed = false;
   // Every feature acts only on an active session, so a round under way when the runtime closes does nothing further.
-  const ports: DataplanePorts = { ...options, state: () => (closed ? "closed" : options.state()) };
+  const ports: DataplanePorts = {
+    ...options,
+    state: () => (closed ? "closed" : options.state()),
+    // A guaranteed sink for swallowed settle/round failures even when the caller wired none.
+    onError: options.onError ?? ((error: unknown) => console.error(error)),
+  };
   const execs = new ExecSteering(ports);
   const confinement = new ConfinementRollout(ports, file);
   const services = new ServiceSupervisor(ports, file, (argv) => confinement.admitCommand(argv));

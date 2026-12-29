@@ -55,12 +55,21 @@ export function fencedSessions(stateDir: string): readonly string[] {
 }
 
 // Makes the renames and removals in a directory survive a power loss, in the order they are made.
+// Best-effort after the rename/removal has already landed: on Windows a directory cannot be opened/fsynced
+// this way, so a sync failure must never fail the already-completed operation.
 function syncDirectory(path: string): void {
-  const fd = openSync(path, constants.O_RDONLY);
+  if (process.platform === "win32") {
+    return;
+  }
   try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
+    const fd = openSync(path, constants.O_RDONLY);
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // Durability of the directory entry is best-effort here; the file operation already completed.
   }
 }
 

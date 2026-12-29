@@ -162,15 +162,19 @@ export class ExecSteering {
       delete exec.retry;
       return;
     }
+    // Derive the next seq from substrate's record: the original deadline stop may already
+    // have been recorded at exec.seq+1, and replaying that seq is refused as stale.
+    const storedSeq = stored.data["directiveSeq"];
+    const nextSeq = (typeof storedSeq === "number" ? storedSeq : exec.seq) + 1;
     if (stored.state === "terminating") {
       await this.#reap(execId, exec.key);
     } else if (stored.state === "pausing" || stored.state === "paused") {
       exec.state = stored.state;
-      await this.#stop(execId, exec, exec.seq + 1, "the exec deadline passed while paused");
+      await this.#stop(execId, exec, nextSeq, "the exec deadline passed while paused");
     } else if (stored.state === "running" || stored.state === "starting") {
       // Substrate never took the stop it was told of: stop it there now instead of dropping tracking.
       exec.state = "running";
-      await this.#stop(execId, exec, exec.seq + 1, "the exec deadline passed while paused");
+      await this.#stop(execId, exec, nextSeq, "the exec deadline passed while paused");
     } else if (stored.state === "exited" || stored.state === "lost") {
       // Substrate already closed the record; nothing remains to reap.
     } else {
@@ -252,7 +256,12 @@ export class ExecSteering {
       // indistinguishable from a programming error here, so every failure falls through to the
       // retry below, which keeps a paused or terminating exec listed until it is reaped.
       // Surface it first, so a persistent defect in this path is not retried silently forever.
-      this.#ports.onError?.(error);
+      // Guaranteed sink: the optional callback's absence must not silence a persistent defect.
+      if (this.#ports.onError !== undefined) {
+        this.#ports.onError(error);
+      } else {
+        console.error(error);
+      }
     }
     // A kill that did not go through stays listed and is retried each round until substrate has the exec reaped.
     if (exec.state === "running" || exec.state === "exited") {

@@ -65,10 +65,19 @@ void test("the applied epoch admits only its commands, by path or name, and only
 void test("a command is refused when substrate does not admit writes or holds a path for review", async () => {
   const { rollout, replies } = rig();
   await rollout.admitCommand(["ls"]);
-  for (const reply of [{ ok: false }, { ok: true }, { ok: true, result: { writes: false } }, { ok: true, result: { writes: true, reviewPaths: ["src"] } }]) {
+  // Transient substrate failures do not block an unrestricted session.
+  for (const reply of [{ ok: false }, { ok: true }]) {
+    replies.admits = reply;
+    await rollout.admitCommand(["ls"]);
+  }
+  for (const reply of [{ ok: true, result: { writes: false } }, { ok: true, result: { writes: true, reviewPaths: ["src"] } }]) {
     replies.admits = reply;
     await assert.rejects(rollout.admitCommand(["ls"]), denied);
   }
+  // ...but a restricted (epoch-applied) session fails closed on a transient failure.
+  const restricted = rig({ applied: confined() });
+  restricted.replies.admits = { ok: false };
+  await assert.rejects(restricted.rollout.admitCommand(["ls"]), denied);
 });
 
 void test("an approved epoch is reported drained once, after the work under way ends", async () => {

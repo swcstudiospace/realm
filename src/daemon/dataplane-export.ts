@@ -93,7 +93,8 @@ function makeDirectories(dir: string): boolean {
   } catch {
     try {
       mkdirSync(dir);
-      return true;
+      // Re-verify after creation: a component swapped for a symlink during creation must not be trusted.
+      return lstatSync(dir).isDirectory();
     } catch {
       return false;
     }
@@ -184,6 +185,12 @@ export function createExports(deps: ExportDeps): Exports {
     const temp = `${destination}.realm-${item.digest.slice(0, 16)}`;
     rmSync(temp, { force: true });
     writeFileSync(temp, quarantined(item), { flag: "wx", mode: 0o600 });
+    // Re-resolve every parent component immediately before linking (as the pre-quarantine code did):
+    // a directory swapped for a symlink after makeDirectories must not receive the bytes.
+    if (!makeDirectories(dirname(destination))) {
+      rmSync(temp, { force: true });
+      return false;
+    }
     try {
       linkSync(temp, destination);
       return true;
@@ -239,6 +246,8 @@ export function createExports(deps: ExportDeps): Exports {
       writing.set(digest, (writing.get(digest) ?? 0) + 1);
       let item: Held | undefined;
       let recorded = false;
+      let failure: unknown;
+      let hasFailure = false;
       try {
         const { key } = recordOf(
           await client.create(FEATURE, {
@@ -253,25 +262,35 @@ export function createExports(deps: ExportDeps): Exports {
         item = { key, sessionId: request.sessionId, digest, destination };
         writeStateRecord(heldOf(key), item);
         recorded = true;
-      } finally {
-        const others = (writing.get(digest) ?? 1) - 1;
-        if (others === 0) {
-          writing.delete(digest);
-        } else {
-          writing.set(digest, others);
+      } catch (error: unknown) {
+        failure = error;
+        hasFailure = true;
+      }
+      const others = (writing.get(digest) ?? 1) - 1;
+      if (others === 0) {
+        writing.delete(digest);
+      } else {
+        writing.set(digest, others);
+      }
+      if (item === undefined) {
+        // No substrate record was created: a refused or failed export leaves no bytes.
+        prune(digest);
+      } else if (!recorded) {
+        // Substrate now references this digest: never prune the bytes from under it.
+        // Retry once; on success suppress the original failure and proceed to advance().
+        // On a second failure do NOT resurrect the writing marker (nothing would ever
+        // decrement it, leaking the blob forever): the next sweep reclaims it.
+        try {
+          writeStateRecord(heldOf(item.key), item);
+          recorded = true;
+          failure = undefined;
+          hasFailure = false;
+        } catch {
+          // Held record still unwritten; sweep will reclaim the orphaned blob.
         }
-        if (item === undefined) {
-          // No substrate record was created: a refused or failed export leaves no bytes.
-          prune(digest);
-        } else if (!recorded) {
-          // Substrate now references this digest: never prune the bytes from under it.
-          // Retry the held record once, and keep a writing marker so sweep spares the blob.
-          try {
-            writeStateRecord(heldOf(item.key), item);
-          } catch {
-            writing.set(digest, (writing.get(digest) ?? 0) + 1);
-          }
-        }
+      }
+      if (hasFailure) {
+        throw failure;
       }
       // Reaching here means the try block completed, so item and its held record exist.
       const heldItem = item as Held;

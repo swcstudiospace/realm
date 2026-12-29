@@ -36,8 +36,6 @@ export interface DaemonDataplane {
 }
 
 const DATAPLANE_TICK_MS = 15_000;
-// How long stop() waits for a pass under way before abandoning it.
-const STOP_WAIT_MS = 1_000;
 
 // The members of each op's frame beside selection, op and the fence and token of a guarded control call.
 const OP_KEYS: Readonly<Record<string, { readonly required: readonly string[]; readonly optional: readonly string[] }>> = {
@@ -95,7 +93,7 @@ export function startDaemonDataplane(deps: DaemonDataplaneDeps): DaemonDataplane
   const client = createDataplaneClient(deps.substrate);
   let stopped = false;
   const audit = createAuditRepairer({ stateDir, client, logger, now: deps.now, isStopped: () => stopped });
-  const budgets = createBudgetExtensions(client, stateDir);
+  const budgets = createBudgetExtensions(client, stateDir, undefined, { isStopped: () => stopped });
   const forks = createForkRaces({ stateDir, client, host: deps.host, logger, isStopped: () => stopped });
   const exports = createExports({ stateDir, client, logger, isStopped: () => stopped });
 
@@ -172,24 +170,10 @@ export function startDaemonDataplane(deps: DaemonDataplaneDeps): DaemonDataplane
     async stop() {
       stopped = true;
       clearInterval(timer);
-      // A pass under way winds down between items once stopped; wait for it only to a bound,
-      // so a pass stuck in a call that never resolves cannot hang shutdown indefinitely.
-      if (running !== undefined) {
-        let bound: ReturnType<typeof setTimeout> | undefined;
-        try {
-          await Promise.race([
-            running,
-            new Promise<void>((resolve) => {
-              bound = setTimeout(resolve, STOP_WAIT_MS);
-              bound.unref?.();
-            }),
-          ]);
-        } finally {
-          if (bound !== undefined) {
-            clearTimeout(bound);
-          }
-        }
-      }
+      // Wait for the pass under way to actually end (every step checks isStopped between
+      // substrate calls): abandoning it on a timeout let a stuck pass issue writes after
+      // shutdown proceeded to stopSessions, contradicting the no-write-after-stop contract.
+      await running;
     },
   };
 }

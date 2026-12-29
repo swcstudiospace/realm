@@ -326,13 +326,36 @@ async function changedFiles(run: (argv: readonly string[]) => Promise<GitRunOutc
 
 const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
+async function listedNames(run: (argv: readonly string[]) => Promise<GitRunOutcome>, argv: readonly string[]): Promise<string[]> {
+  const listed = await run(argv);
+  if (listed.exitCode !== 0) {
+    throw makeRealmError("POLICY_DENIED");
+  }
+  return listed.stdout.split("\0").filter((name) => name !== "");
+}
+
+// Files a move to `target` rewrites in the worktree: commit-to-commit, worktree-vs-target
+// (modified tracked files differing from HEAD), and untracked files the target would overwrite.
+async function rewriteFiles(run: (argv: readonly string[]) => Promise<GitRunOutcome>, target: string, bases: readonly string[]): Promise<readonly string[]> {
+  const names = new Set<string>();
+  for (const base of bases) {
+    for (const name of await changedFiles(run, [base, target])) names.add(name);
+  }
+  for (const name of await listedNames(run, ["diff", "--name-only", "--no-renames", "-z", IGNORE_DIRTY_SUBMODULES, target, "--"])) names.add(name);
+  const targetFiles = new Set(await listedNames(run, ["ls-tree", "-r", "--name-only", "-z", target]));
+  for (const name of await listedNames(run, ["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--"])) {
+    if (targetFiles.has(name)) names.add(name);
+  }
+  return [...names];
+}
+
 // The files a checkout of `name` rewrites. A name with no local commit is the remote branch git would create it from.
 async function checkoutFiles(run: (argv: readonly string[]) => Promise<GitRunOutcome>, name: string): Promise<readonly string[]> {
   const local = await run(["rev-parse", "--verify", "--quiet", `${name}^{commit}`]);
   // An unborn HEAD (an empty repository) has no commit to diff against: the empty tree is the base,
   // so a first checkout lists the target's files instead of being refused.
   const head = await run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]);
-  return changedFiles(run, [head.exitCode === 0 ? "HEAD" : EMPTY_TREE, local.exitCode === 0 ? name : `refs/remotes/origin/${name}`]);
+  return rewriteFiles(run, local.exitCode === 0 ? name : `refs/remotes/origin/${name}`, [head.exitCode === 0 ? "HEAD" : EMPTY_TREE]);
 }
 
 // Journals what a push will move before running it, and records one that left the remote ref as it was. A remote whose
@@ -480,7 +503,7 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
         await rewrite(async () => {
           if (known !== undefined && (await run(["cat-file", "-e", `${known}^{commit}`])).exitCode === 0) {
             pinned = known;
-            return changedFiles(run, [`HEAD...${known}`]);
+            return rewriteFiles(run, known, ["HEAD"]);
           }
           // The commit is nowhere local yet: fetch only to a scratch ref the merge below promotes
           // to the tracking ref once admitted, and the denial path deletes.
@@ -489,7 +512,7 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
             throw makeRealmError("POLICY_DENIED");
           }
           scratchFetched = true;
-          return changedFiles(run, [`HEAD...${scratch}`]);
+          return rewriteFiles(run, scratch, ["HEAD"]);
         });
       } catch (error) {
         if (scratchFetched) {
@@ -499,10 +522,22 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
       }
       if (scratchFetched) {
         const merged = await run(["merge", "--ff-only", scratch]);
-        if (merged.exitCode === 0) {
-          await run(["update-ref", tracking, scratch]).catch(() => undefined);
+        if (merged.exitCode !== 0) {
+          await run(["update-ref", "-d", scratch]).catch(() => undefined);
+          return merged;
         }
+        // Success only when HEAD actually fast-forwarded to the pinned commit and the
+        // tracking ref moves with it; a failed update-ref must not report merged success.
+        const scratchSha = (await run(["rev-parse", "--verify", `${scratch}^{commit}`]).catch(() => undefined))?.stdout.trim();
+        const headSha = scratchSha === undefined || scratchSha === "" ? undefined : (await run(["rev-parse", "--verify", "HEAD^{commit}"]).catch(() => undefined))?.stdout.trim();
+        const updated = scratchSha === undefined || scratchSha === "" || headSha !== scratchSha ? undefined : await run(["update-ref", tracking, scratch]).catch(() => undefined);
         await run(["update-ref", "-d", scratch]).catch(() => undefined);
+        if (updated === undefined) {
+          return { exitCode: 1, stdout: merged.stdout, stderr: "merge did not advance HEAD to the pinned commit" };
+        }
+        if (updated.exitCode !== 0) {
+          return updated;
+        }
         return merged;
       }
       if (pinned !== undefined) {

@@ -97,12 +97,16 @@ void test("an exec's record is closed with its exit code, or 124 when the runner
 
 void test("no failure closing a record fails a returned exec or drops a paused one's tracking", async () => {
   const { ports } = rig();
+  const surfaced: unknown[] = [];
   let failure: Error = new RealmError("REALM_NOT_ACTIVE");
-  const steering = new ExecSteering({ ...ports, client: { ...ports.client, act: () => Promise.reject(failure) } });
+  const steering = new ExecSteering({ ...ports, client: { ...ports.client, act: () => Promise.reject(failure) }, onError: (error) => surfaced.push(error) });
   assert.deepEqual(await steering.run(["true"], () => Promise.resolve({ exitCode: 0 })), { exitCode: 0 });
   failure = new TypeError("bug");
   assert.deepEqual(await steering.run(["true"], () => Promise.resolve({ exitCode: 0 })), { exitCode: 0 });
   assert.deepEqual(steering.list(), []);
+  // The swallowed failures still reached the guaranteed error sink.
+  assert.equal(surfaced.length, 2);
+  assert.ok(surfaced[1] instanceof TypeError);
 });
 
 void test("pause freezes the exec's processes and resume thaws them, each only from the matching state", async () => {
