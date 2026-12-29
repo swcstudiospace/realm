@@ -3,7 +3,7 @@
 // operator; a delivery never overwrites a different file.
 
 import { createHash } from "node:crypto";
-import { closeSync, fstatSync, linkSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, isAbsolute, join, normalize } from "node:path";
 import { makeRealmError } from "../core/errors.js";
 import { openCanonical } from "../fs/canonicalize.js";
@@ -12,6 +12,7 @@ import type { PinnedRoot } from "../fs/root.js";
 import { recordOf, type DataplaneClient, type StoredRecord } from "../knowledge/dataplane-client.js";
 import type { Logger } from "../observe/logger.js";
 import { scanArtefact } from "./artefact-scan.js";
+import { readStateRecords, writeStateRecord } from "./state-records.js";
 
 export interface ExportDeps {
   readonly stateDir: string;
@@ -71,27 +72,89 @@ function workspaceBytes(request: ExportRequest): Buffer {
   }
 }
 
+// Creates the missing directories of a destination one level at a time, and stops at anything on the way that is not a
+// plain directory: a symlink could lead out of the destinations the policy allowed, so nothing is made beyond one.
+function makeDirectories(dir: string): boolean {
+  const parent = dirname(dir);
+  if (parent !== dir && !makeDirectories(parent)) {
+    return false;
+  }
+  try {
+    return lstatSync(dir).isDirectory();
+  } catch {
+    try {
+      mkdirSync(dir);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+}
+
+// Whether the destination is a regular file holding exactly these bytes. Anything else there is left alone and unread: a
+// FIFO would block the daemon, and a link is not the file that was asked for.
+function holds(destination: string, digest: string): boolean {
+  let fd: number;
+  try {
+    fd = openSync(destination, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  } catch {
+    return false;
+  }
+  try {
+    const stat = fstatSync(fd);
+    return stat.isFile() && stat.size <= MAX_ARTEFACT_BYTES && sha(readFileSync(fd)) === digest;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 export function createExports(deps: ExportDeps): Exports {
   const { client, logger } = deps;
   const dir = join(deps.stateDir, "quarantine");
   const blobOf = (digest: string): string => join(dir, `${digest}.blob`);
   const heldOf = (key: string): string => join(dir, `${sha(key)}.json`);
+  // Exports that have written their bytes and not yet recorded who holds them, per digest.
+  const writing = new Map<string, number>();
 
-  function held(): Held[] {
+  function held(): { readonly items: readonly Held[]; readonly damaged: boolean } {
+    let damaged = false;
+    const items = readStateRecords<Held>(
+      dir,
+      (value) => ["key", "sessionId", "digest", "destination"].every((name) => typeof value[name] === "string"),
+      () => {
+        damaged = true;
+        logger.warn("dataplane.state_record_unreadable");
+      },
+    );
+    return { items, damaged };
+  }
+
+  // Removes bytes no artefact holds. An unreadable held file may be the holder, so then they stay.
+  function prune(digest: string): void {
+    const { items, damaged } = held();
+    if (!damaged && !writing.has(digest) && !items.some((item) => item.digest === digest)) {
+      rmSync(blobOf(digest), { force: true });
+    }
+  }
+
+  function discard(item: Held): void {
+    rmSync(heldOf(item.key), { force: true });
+    prune(item.digest);
+  }
+
+  // What a process that died between writing bytes and recording their holder left behind.
+  function sweep(items: readonly Held[]): void {
     let names: string[];
     try {
       names = readdirSync(dir);
     } catch {
-      return [];
+      return;
     }
-    return names.filter((name) => name.endsWith(".json")).map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")) as Held);
-  }
-
-  // Removes an artefact, and its bytes once no other artefact holds them.
-  function discard(item: Held): void {
-    rmSync(heldOf(item.key), { force: true });
-    if (!held().some((other) => other.digest === item.digest)) {
-      rmSync(blobOf(item.digest), { force: true });
+    const kept = new Set([...items.map((item) => item.digest), ...writing.keys()].map((digest) => `${digest}.blob`));
+    for (const name of names) {
+      if (name.endsWith(".tmp") || (name.endsWith(".blob") && !kept.has(name))) {
+        rmSync(join(dir, name), { force: true });
+      }
     }
   }
 
@@ -106,10 +169,7 @@ export function createExports(deps: ExportDeps): Exports {
   // Copies the quarantined bytes to the destination. A destination that already holds them is left as it is.
   function deliver(item: Held): boolean {
     const { destination } = item;
-    const parent = dirname(destination);
-    mkdirSync(parent, { recursive: true });
-    // A symlink in the way could lead out of the destinations the policy allowed.
-    if (realpathSync(parent) !== parent) {
+    if (!makeDirectories(dirname(destination))) {
       return false;
     }
     const temp = `${destination}.realm-${item.digest.slice(0, 16)}`;
@@ -119,7 +179,7 @@ export function createExports(deps: ExportDeps): Exports {
       linkSync(temp, destination);
       return true;
     } catch {
-      return sha(readFileSync(destination)) === item.digest;
+      return holds(destination, item.digest);
     } finally {
       rmSync(temp, { force: true });
     }
@@ -167,23 +227,40 @@ export function createExports(deps: ExportDeps): Exports {
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       writeFileSync(`${blobOf(digest)}.tmp`, content, { mode: 0o600 });
       renameSync(`${blobOf(digest)}.tmp`, blobOf(digest));
-      const key = recordOf(
-        await client.create(FEATURE, {
-          sessionId: request.sessionId,
-          path: request.path,
-          digest,
-          bytes: content.length,
-          destination,
-          ...(request.retentionSeconds === undefined ? {} : { retentionSeconds: request.retentionSeconds }),
-        }),
-      ).key;
-      const item: Held = { key, sessionId: request.sessionId, digest, destination };
-      writeFileSync(heldOf(key), JSON.stringify(item), { mode: 0o600 });
+      writing.set(digest, (writing.get(digest) ?? 0) + 1);
+      let item: Held;
+      try {
+        const { key } = recordOf(
+          await client.create(FEATURE, {
+            sessionId: request.sessionId,
+            path: request.path,
+            digest,
+            bytes: content.length,
+            destination,
+            ...(request.retentionSeconds === undefined ? {} : { retentionSeconds: request.retentionSeconds }),
+          }),
+        );
+        item = { key, sessionId: request.sessionId, digest, destination };
+        writeStateRecord(heldOf(key), item);
+      } finally {
+        const others = (writing.get(digest) ?? 1) - 1;
+        if (others === 0) {
+          writing.delete(digest);
+        } else {
+          writing.set(digest, others);
+        }
+        // A refused or failed export leaves no bytes behind.
+        prune(digest);
+      }
       const { record, findings, delivered } = await advance(item);
-      return { artefact: key, digest, state: record.state, findings, delivered };
+      return { artefact: item.key, digest, state: record.state, findings, delivered };
     },
     async tick() {
-      for (const item of held()) {
+      const { items, damaged } = held();
+      if (!damaged) {
+        sweep(items);
+      }
+      for (const item of items) {
         try {
           await advance(item);
         } catch {

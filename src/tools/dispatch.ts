@@ -896,16 +896,9 @@ export class ToolDispatcher {
         controller: this.deps.controller,
         ...(this.deps.runGit === undefined ? {} : { runGit: this.deps.runGit }),
         ...(this.deps.admitPath === undefined ? {} : { admitPath: this.deps.admitPath }),
+        ...(this.deps.runtime === undefined ? {} : { runtime: this.deps.runtime }),
         ...this.#pushJournal(),
-        audited: (path, execute) =>
-          this.#audited(
-            "git",
-            null,
-            scope,
-            execute,
-            markAudited,
-            path,
-          ),
+        audited: (path, execute) => this.#audited("git", null, scope, execute, markAudited, path),
       },
       params,
     );

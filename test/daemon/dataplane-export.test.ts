@@ -1,5 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -129,6 +130,43 @@ void test("a delivery never overwrites a different file or follows a symlinked p
   rmSync(request.destination);
   await exports.tick();
   assert.equal(readFileSync(request.destination, "utf8"), "hello");
+});
+
+void test("a delivery makes no directory beyond a symlinked parent", async (t) => {
+  const { root, exports, request } = exporting(t);
+  mkdirSync(join(root, "elsewhere"));
+  symlinkSync(join(root, "elsewhere"), join(root, "link"));
+  const result = await exports.export({ ...request, destination: join(root, "link", "made", "deeper", "a.txt") });
+  assert.equal(result.delivered, false);
+  assert.deepEqual(readdirSync(join(root, "elsewhere")), []);
+});
+
+void test("a destination that is a directory or a FIFO is left alone without being read", async (t) => {
+  const { root, exports, request } = exporting(t);
+  mkdirSync(join(root, "out", "a.txt"), { recursive: true });
+  assert.equal((await exports.export(request)).delivered, false);
+  const fifo = join(root, "out", "fifo");
+  execFileSync("mkfifo", [fifo]);
+  assert.equal((await exports.export({ ...request, path: "b.txt", destination: fifo })).delivered, false);
+});
+
+void test("an export substrate refuses to record leaves no bytes in quarantine", async (t) => {
+  const { fake, exports, request, blobs } = exporting(t);
+  fake.client.create = () => Promise.resolve({ ok: false });
+  await assert.rejects(exports.export(request), refusedAs("POLICY_DENIED"));
+  assert.deepEqual(blobs(), []);
+});
+
+void test("a damaged held file is skipped and the other artefacts still go out", async (t) => {
+  const { fake, warnings, exports, request, quarantine } = exporting(t, (action) => (action === "claim" ? "scanning" : undefined));
+  await exports.export(request);
+  writeFileSync(join(quarantine, "0.json"), "{\"key\":");
+  const record = fake.records.get("a.txt");
+  assert.ok(record);
+  fake.records.set("a.txt", { ...record, state: "released" });
+  await exports.tick();
+  assert.equal(readFileSync(request.destination, "utf8"), "hello");
+  assert.ok(warnings.some((line) => line.includes("dataplane.state_record_unreadable")));
 });
 
 void test("bytes two artefacts share are kept until the last one is delivered or destroyed", async (t) => {

@@ -164,6 +164,19 @@ void test("an exec whose deadline passes while paused is killed", async () => {
   assert.equal(fake.acts.at(-1)?.action, "reaped");
 });
 
+void test("a deadline kill that fails is retried until the exec is reaped", async () => {
+  const { steering, session, actions } = rig();
+  const { execId, finish } = await held(steering);
+  await steering.directive("exec-pause", execId, 1);
+  session.sandbox = () => ({ exitCode: 1 });
+  await finish(124);
+  assert.deepEqual(steering.list(), [{ execId, state: "terminating", seq: 2 }]);
+  session.sandbox = () => ({ exitCode: 0, stdout: "" });
+  await steering.reconcile();
+  assert.equal(actions().at(-1), "reaped");
+  assert.deepEqual(steering.list(), []);
+});
+
 void test("after a restart an interrupted pause and stop are finished, and unreadable records are left alone", async () => {
   const { steering, session, runs, fake, actions } = rig();
   const stored: readonly StoredRecord[] = [

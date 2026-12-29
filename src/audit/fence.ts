@@ -5,7 +5,7 @@
 // crash interrupted is repeated with the same bytes.
 
 import { closeSync, constants, existsSync, fsyncSync, linkSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { splitAuditLines } from "./anchor.js";
 import { AUDIT_GENESIS_PREV, sha256Hex } from "./chain.js";
 
@@ -54,6 +54,16 @@ export function fencedSessions(stateDir: string): readonly string[] {
   }
 }
 
+// Makes the renames and removals in a directory survive a power loss, in the order they are made.
+function syncDirectory(path: string): void {
+  const fd = openSync(path, constants.O_RDONLY);
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
 function writeDurably(path: string, bytes: Buffer): void {
   const temp = `${path}.tmp`;
   const fd = openSync(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o600);
@@ -67,6 +77,7 @@ function writeDurably(path: string, bytes: Buffer): void {
     closeSync(fd);
   }
   renameSync(temp, path);
+  syncDirectory(dirname(path));
 }
 
 export function writeAuditFence(stateDir: string, sessionId: string, fence: AuditFence): void {
@@ -114,4 +125,5 @@ export function installAuditSegment(stateDir: string, sessionId: string, fence: 
   }
   writeDurably(file, segment.bytes);
   rmSync(auditFencePathOf(stateDir, sessionId), { force: true });
+  syncDirectory(dirname(file));
 }

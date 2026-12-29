@@ -114,6 +114,14 @@ void test("an applied epoch's egress hosts default to port 443, and it is confir
   assert.deepEqual(events(), ["realm.epoch.applied"]);
 });
 
+void test("an epoch that declares no egress list leaves the base rules in force", async () => {
+  const { rollout, replies, applied, file } = rig();
+  replies.pending = { ok: true, result: [epoch("draining", { confinement: { commands: ["node"] } })] };
+  await rollout.epochs(0);
+  assert.equal(file.state.applied?.egress, null);
+  assert.deepEqual(applied, ["base.example:443"]);
+});
+
 void test("an epoch rolled back elsewhere returns this session to the rules it had", async () => {
   const previous = confined({ commands: ["node"] });
   const { rollout, applied, fake, file } = rig({ applied: confined({ epoch: 2 }), previous, confirmed: false });

@@ -195,6 +195,31 @@ void test("stopping a service records it, settles its units and kills its proces
   assert.deepEqual(runs, ["realm-signal REALM_SERVICE=web KILL", "realm-signal REALM_SERVICE=web KILL"]);
 });
 
+void test("a stop substrate cannot take still kills the service, and a later round records it", async () => {
+  const { supervisor, ports, runs, fake } = rig(unit("ready"));
+  const act = ports.client.act.bind(ports.client);
+  ports.client.act = () => Promise.reject(new RealmError("REALM_NOT_ACTIVE"));
+  await assert.rejects(supervisor.stop("web"), refusedWith("REALM_NOT_ACTIVE"));
+  assert.deepEqual(runs, ["realm-signal REALM_SERVICE=web KILL"]);
+  ports.client.act = act;
+  await supervisor.tick();
+  assert.equal(fake.records.get("s1:web:0")?.state, "stopped");
+});
+
+void test("a stopped service still starting is killed", async () => {
+  const { supervisor, file, runs } = rig(unit("starting"));
+  file.state.stopped = ["s1:web:0"];
+  await supervisor.tick();
+  assert.equal(runs.at(-1), "realm-signal REALM_SERVICE=web KILL");
+});
+
+void test("a unit that cannot be probed does not keep the next from being supervised", async () => {
+  const { supervisor, session, fake } = rig(unit("ready"), unit("ready", { serviceName: "db" }, "s1:db:0"));
+  session.sandbox = (_script, args) => ({ exitCode: args[0] === "web" ? 1 : 0, stdout: "0 - 0\n" });
+  await assert.rejects(supervisor.tick(), refusedWith("REALM_NOT_ACTIVE"));
+  assert.deepEqual(fake.acts.map((entry) => [entry.key, entry.action]), [["s1:db:0", "died"]]);
+});
+
 void test("stopping an unknown service is refused, and a failed kill is reported", async () => {
   const { supervisor, session, runs } = rig(unit("ready"));
   await assert.rejects(supervisor.stop("db"), refusedWith("POLICY_DENIED"));

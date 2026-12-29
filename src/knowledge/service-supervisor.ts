@@ -12,6 +12,7 @@ import {
   type ServiceProbe,
 } from "../runtime/dataplane-scripts.js";
 import { recordOf, type StoredRecord } from "./dataplane-client.js";
+import { eachInTurn } from "./each-in-turn.js";
 import type { DataplanePorts, StateFile } from "./dataplane-ports.js";
 
 const FEATURE = "CF-REALM-06";
@@ -82,22 +83,23 @@ export class ServiceSupervisor {
     if (units.length === 0) {
       throw makeRealmError("POLICY_DENIED");
     }
-    for (const unit of units) {
-      if (!this.#file.state.stopped.includes(unit.key)) {
-        this.#file.state.stopped = [...this.#file.state.stopped, unit.key];
-        this.#file.save();
+    try {
+      for (const unit of units) {
+        if (!this.#file.state.stopped.includes(unit.key)) {
+          this.#file.state.stopped = [...this.#file.state.stopped, unit.key];
+          this.#file.save();
+        }
+        await this.#requestStop(unit.key);
+        if (unit.state === "ready") {
+          recordOf(await this.#ports.client.act(FEATURE, unit.key, "stop"));
+        } else if (unit.state === "backing_off") {
+          recordOf(await this.#ports.client.act(FEATURE, unit.key, "giveUp"));
+        }
       }
-      await this.#ports.client.emit(this.#ports.sessionId, "note", "service stop requested", { action: "realm.service.stop", unit: unit.key });
-      if (unit.state === "ready") {
-        recordOf(await this.#ports.client.act(FEATURE, unit.key, "stop"));
-      } else if (unit.state === "backing_off") {
-        recordOf(await this.#ports.client.act(FEATURE, unit.key, "giveUp"));
-      }
-    }
-    if (this.#ports.state() === "active") {
-      const killed = await this.#ports.sandbox(signalWorkload(`${SERVICE_MARKER}=${name}`, "KILL"), SCRIPT_TIMEOUT_MS);
-      if (killed.exitCode !== 0) {
-        throw makeRealmError("REALM_NOT_ACTIVE");
+    } finally {
+      // The processes are stopped even when substrate cannot be told; a later round settles the records.
+      if (this.#ports.state() === "active") {
+        await this.#kill(name);
       }
     }
     return this.list();
@@ -108,8 +110,17 @@ export class ServiceSupervisor {
     if (this.#ports.state() !== "active") {
       return;
     }
-    for (const record of await this.#records()) {
-      await this.#step(record);
+    await eachInTurn(await this.#records(), (record) => this.#step(record));
+  }
+
+  async #requestStop(unit: string): Promise<void> {
+    await this.#ports.client.emit(this.#ports.sessionId, "note", "service stop requested", { action: "realm.service.stop", unit });
+  }
+
+  async #kill(name: string): Promise<void> {
+    const killed = await this.#ports.sandbox(signalWorkload(`${SERVICE_MARKER}=${name}`, "KILL"), SCRIPT_TIMEOUT_MS);
+    if (killed.exitCode !== 0) {
+      throw makeRealmError("REALM_NOT_ACTIVE");
     }
   }
 
@@ -134,7 +145,10 @@ export class ServiceSupervisor {
     } else if (record.state === "starting") {
       const probe = await this.#probe(name, port);
       if (probe.alive) {
-        if (!stopped && (port === null || probe.portOpen)) {
+        if (stopped) {
+          // Substrate ends a starting unit through its exit, which the next round reports.
+          await this.#kill(name);
+        } else if (port === null || probe.portOpen) {
           recordOf(await act("probe", { port }));
         }
       } else if (probe.exitCode !== null || stopped) {
@@ -144,6 +158,12 @@ export class ServiceSupervisor {
         await this.#launch(name, argv);
       }
     } else if (record.state === "ready") {
+      if (stopped) {
+        // A stop substrate did not take when it was asked for.
+        await this.#kill(name);
+        recordOf(await act("stop"));
+        return;
+      }
       const probe = await this.#probe(name, port);
       if (!probe.alive) {
         recordOf(await act("died", { code: probe.exitCode ?? 137 }));
@@ -152,6 +172,10 @@ export class ServiceSupervisor {
       const failures = Number(record.data["failures"]);
       const retryAt = record.data["retryAt"];
       if (stopped || failures > Number(record.data["restartBudget"])) {
+        if (stopped) {
+          // Substrate gives up early only on a stop it has seen.
+          await this.#requestStop(record.key);
+        }
         recordOf(await act("giveUp"));
       } else if (typeof retryAt !== "string" || this.#ports.now() >= Date.parse(retryAt)) {
         if ((await act("retry", { attempt: failures })).ok) {

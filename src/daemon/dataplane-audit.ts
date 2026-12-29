@@ -139,16 +139,16 @@ export function createAuditRepairer(deps: AuditRepairDeps): AuditRepairer {
 
   async function advance(sessionId: string, fence: AuditFence): Promise<void> {
     const { projectId } = fence;
-    let recordKey = fence.recordKey;
-    if (recordKey === undefined) {
-      const { symptom, lastGoodSeq, headDigest } = fence;
-      recordKey = recordOf(await client.create(FEATURE, { projectId, sessionId, symptom, lastGoodSeq, headDigest })).key;
-      writeAuditFence(stateDir, sessionId, { ...fence, recordKey });
-    }
-    const record = await client.get(FEATURE, recordKey);
+    let record = fence.recordKey === undefined ? undefined : await client.get(FEATURE, fence.recordKey);
     if (record === undefined) {
-      return;
+      // Not stored yet, or substrate lost it: asked (again); a case it still holds is returned as it is.
+      const { symptom, lastGoodSeq, headDigest } = fence;
+      record = recordOf(await client.create(FEATURE, { projectId, sessionId, symptom, lastGoodSeq, headDigest }));
+      writeAuditFence(stateDir, sessionId, { ...fence, recordKey: record.key });
+      // A new case needs the prepared segment told again.
+      proposed.delete(record.key);
     }
+    const recordKey = record.key;
     if (record.state === "detected") {
       recordOf(await client.act(FEATURE, recordKey, "fence", { fencedAtSeq: fence.lastGoodSeq }));
     }

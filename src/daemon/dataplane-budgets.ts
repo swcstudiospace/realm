@@ -8,6 +8,7 @@ import { cpus, hostname, loadavg } from "node:os";
 import type { BudgetGate, RaisableDimension } from "../budgets/gate.js";
 import { BUDGET_RANGES } from "../core/budgets.js";
 import { recordOf, type DataplaneClient } from "../knowledge/dataplane-client.js";
+import { eachInTurn } from "../knowledge/each-in-turn.js";
 
 const FEATURE = "CF-REALM-10";
 const MIB = 1024 * 1024;
@@ -61,31 +62,32 @@ export function createBudgetExtensions(
       const records = await client.list(FEATURE, { keyPrefix: `${sessionId}:` });
       const applied = raised.get(gate) ?? new Set<string>();
       raised.set(gate, applied);
-      for (const { resource, dimension } of RESOURCES) {
+      // A grant the gate refuses is reported, without holding up the other grants or the other resource.
+      await eachInTurn(RESOURCES, async ({ resource, dimension }) => {
         const own = records.filter((record) => record.data["resource"] === resource);
-        for (const record of own) {
+        await eachInTurn(own, async (record) => {
           const newLimit = record.data["newLimit"];
           if ((record.state !== "granted" && record.state !== "applied") || typeof newLimit !== "number") {
-            continue;
+            return;
           }
           if (gate.budgets[dimension] === undefined) {
-            continue;
+            return;
           }
           const enforced = applied.has(record.key) ? gate.budgets[dimension] : gate.raise(dimension, newLimit)[dimension];
           applied.add(record.key);
           if (record.state === "granted" && enforced !== undefined && enforced >= newLimit) {
             recordOf(await client.act(FEATURE, record.key, "apply", { enforcedLimit: newLimit }));
           }
-        }
+        });
         const breach = gate.exhausted.get(dimension);
         const limit = gate.budgets[dimension];
         if (breach === undefined || limit === undefined || asked.has(breach) || own.some((record) => record.state === "open" || record.state === "granted")) {
-          continue;
+          return;
         }
         const max = BUDGET_RANGES[dimension].max;
         const requested = Math.min(Math.ceil(limit / 2), max === undefined ? Number.MAX_SAFE_INTEGER : max - limit);
         if (requested < 1) {
-          continue;
+          return;
         }
         recordOf(
           await client.create(FEATURE, {
@@ -99,7 +101,7 @@ export function createBudgetExtensions(
           }),
         );
         asked.add(breach);
-      }
+      });
     },
   };
 }

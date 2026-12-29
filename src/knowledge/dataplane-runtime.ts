@@ -23,6 +23,9 @@ export interface DataplaneRuntime {
   exec<T extends { readonly exitCode: number }>(workload: readonly string[], run: (workload: readonly string[]) => Promise<T>): Promise<T>;
   // Runs one workspace write, counted so an epoch drains before it applies.
   write<T>(relPath: string, run: () => Promise<T>): Promise<T>;
+  // Runs one host-side change of the repository: refused while writes are, counted like one. `rewrite` admits the
+  // workspace files it is about to change, listed only when the confinement restricts paths.
+  mutate<T>(run: (rewrite: (changes: () => Promise<readonly string[]>) => Promise<void>) => Promise<T>): Promise<T>;
   control(request: DataplaneRequest): Promise<unknown>;
   // The session's state changed.
   stateChanged(from: string, to: string): void;
@@ -40,14 +43,16 @@ export interface DataplaneRuntimeOptions extends DataplanePorts {
 
 export function createDataplaneRuntime(options: DataplaneRuntimeOptions): DataplaneRuntime {
   const file = openStateFile(options.stateDir, options.sessionId);
-  const execs = new ExecSteering(options);
-  const confinement = new ConfinementRollout(options, file);
-  const services = new ServiceSupervisor(options, file, (argv) => confinement.admitCommand(argv));
+  // A closed runtime touches neither the sandbox nor substrate again: the next one owns the state file.
+  let closed = false;
+  // Every feature acts only on an active session, so a round under way when the runtime closes does nothing further.
+  const ports: DataplanePorts = { ...options, state: () => (closed ? "closed" : options.state()) };
+  const execs = new ExecSteering(ports);
+  const confinement = new ConfinementRollout(ports, file);
+  const services = new ServiceSupervisor(ports, file, (argv) => confinement.admitCommand(argv));
   let inFlight = 0;
   let timer: ReturnType<typeof setInterval> | undefined;
   let ticking: Promise<void> | undefined;
-  // A closed runtime touches neither the sandbox nor substrate again: the next one owns the state file.
-  let closed = false;
   // Session state changes not yet told to substrate, oldest first.
   const transitions: { readonly from: string; readonly to: string }[] = [{ from: "unbound", to: options.state() }];
 
@@ -96,6 +101,10 @@ export function createDataplaneRuntime(options: DataplaneRuntimeOptions): Datapl
       confinement.admit();
       confinement.admitPath(relPath);
       return counted(run);
+    },
+    mutate: async (run) => {
+      confinement.admit();
+      return counted(() => run((changes) => confinement.admitRewrite(changes)));
     },
     async control(request) {
       switch (request.op) {

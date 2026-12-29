@@ -7,6 +7,7 @@ import { newCorrelationId } from "../observe/ids.js";
 import { EXEC_MARKER, parseStates, signalWorkload, type GroupSignal } from "../runtime/dataplane-scripts.js";
 import { recordOf, type StoredRecord } from "./dataplane-client.js";
 import type { DataplanePorts } from "./dataplane-ports.js";
+import { eachInTurn } from "./each-in-turn.js";
 
 const FEATURE = "CF-REALM-02";
 const SIGNAL_TIMEOUT_MS = 10_000;
@@ -17,6 +18,9 @@ interface Running {
   readonly key: string;
   state: "running" | "pausing" | "paused" | "terminating" | "exited";
   seq: number;
+  // What a later round still owes the processes: bring them in step with the record after a failed resume, or finish
+  // killing those of an exec that has already returned.
+  retry?: "resync" | "kill";
 }
 
 export interface ExecView {
@@ -70,7 +74,7 @@ export class ExecSteering {
     if (exec === undefined || this.#ports.state() !== "active") {
       throw makeRealmError("REALM_NOT_ACTIVE");
     }
-    if (!Number.isSafeInteger(seq) || seq <= exec.seq) {
+    if (!Number.isSafeInteger(seq) || seq <= exec.seq || (exec.retry === "kill" && op !== "exec-stop")) {
       throw makeRealmError("POLICY_DENIED");
     }
     if (op === "exec-pause") {
@@ -86,7 +90,14 @@ export class ExecSteering {
   // After a daemon restart: a paused exec is adopted and stays frozen, one that was running is reported lost, and a
   // stop that was under way is finished.
   async reconcile(): Promise<void> {
-    if (this.#reconciled || this.#ports.state() !== "active") {
+    if (this.#ports.state() !== "active") {
+      return;
+    }
+    await eachInTurn(
+      [...this.#execs].filter(([, exec]) => exec.retry !== undefined),
+      ([execId, exec]) => this.#retry(execId, exec),
+    );
+    if (this.#reconciled) {
       return;
     }
     // Only unfinished records: a workspace keeps every command it ever ran, far more than one reply carries.
@@ -110,11 +121,40 @@ export class ExecSteering {
           await this.#freeze(execId, exec);
         }
       } else if (record.state === "terminating") {
-        const remaining = (await this.#signal(execId, "KILL")).length;
-        recordOf(await this.#ports.client.act(FEATURE, record.key, "reaped", { code: 137, remaining }));
+        await this.#reap(execId, record.key);
       }
     }
     this.#reconciled = true;
+  }
+
+  // The record decides: substrate may have taken a change whose reply was lost.
+  async #retry(execId: string, exec: Running): Promise<void> {
+    const stored = await this.#ports.client.get(FEATURE, exec.key);
+    if (stored === undefined) {
+      return;
+    }
+    if (exec.retry === "resync") {
+      if (stored.state === "paused") {
+        await this.#signal(execId, "STOP");
+      } else if (stored.state === "running") {
+        await this.#signal(execId, "CONT");
+        exec.state = "running";
+      }
+      delete exec.retry;
+      return;
+    }
+    if (stored.state === "terminating") {
+      await this.#reap(execId, exec.key);
+    } else if (stored.state === "pausing" || stored.state === "paused") {
+      exec.state = stored.state;
+      await this.#stop(execId, exec, exec.seq + 1, "the exec deadline passed while paused");
+    }
+    this.#execs.delete(execId);
+  }
+
+  async #reap(execId: string, key: string): Promise<void> {
+    const remaining = (await this.#signal(execId, "KILL")).length;
+    recordOf(await this.#ports.client.act(FEATURE, key, "reaped", { code: 137, remaining }));
   }
 
   async #signal(execId: string, signal: GroupSignal): Promise<string[]> {
@@ -151,8 +191,10 @@ export class ExecSteering {
     try {
       recordOf(await this.#ports.client.act(FEATURE, exec.key, "resume", { seq, processStates }));
     } catch (error: unknown) {
-      // Unrecorded, so not resumed: freeze it again.
-      await this.#signal(execId, "STOP");
+      // Unrecorded, so not resumed: freeze it again. The next round checks the record either way, and a freeze that
+      // fails here must not hide why the resume did.
+      exec.retry = "resync";
+      await this.#signal(execId, "STOP").catch(() => undefined);
       throw error;
     }
     exec.seq = seq;
@@ -166,8 +208,7 @@ export class ExecSteering {
     recordOf(await this.#ports.client.act(FEATURE, exec.key, "stop", { seq, why }));
     exec.seq = seq;
     exec.state = "terminating";
-    const remaining = (await this.#signal(execId, "KILL")).length;
-    recordOf(await this.#ports.client.act(FEATURE, exec.key, "reaped", { code: 137, remaining }));
+    await this.#reap(execId, exec.key);
     exec.state = "exited";
   }
 
@@ -181,10 +222,15 @@ export class ExecSteering {
       }
     } catch (error: unknown) {
       if (!(error instanceof RealmError)) {
+        this.#execs.delete(execId);
         throw error;
       }
-    } finally {
+    }
+    // A kill that did not go through stays listed and is retried each round until substrate has the exec reaped.
+    if (exec.state === "running" || exec.state === "exited") {
       this.#execs.delete(execId);
+    } else {
+      exec.retry = "kill";
     }
   }
 }

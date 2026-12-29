@@ -1,0 +1,59 @@
+import { test, type TestContext } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Policy } from "../../src/contract/validate.js";
+import { RealmError } from "../../src/core/errors.js";
+import { bindRoot } from "../../src/fs/root.js";
+import { createDataplaneRuntime } from "../../src/knowledge/dataplane-runtime.js";
+import type { RuntimeState } from "../../src/knowledge/dataplane-ports.js";
+import { executeGitCall, type GitToolDeps } from "../../src/tools/git.js";
+import { fakePorts } from "../knowledge/fake-ports.js";
+import { fakeDataplane } from "../support/fake-dataplane.js";
+
+// The git tool under a session whose data plane state was left by an applied or blocked policy epoch.
+function confined(t: TestContext, state: Partial<RuntimeState>, changed: string): { deps: GitToolDeps; ran: string[] } {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "realm-git-dp-")));
+  t.after(() => {
+    rmSync(root, { recursive: true, force: true });
+  });
+  mkdirSync(join(root, "runtime"));
+  writeFileSync(join(root, "runtime", "s1.dataplane.json"), JSON.stringify(state));
+  const fake = fakeDataplane({ create: () => ({ key: "k", state: "", data: {} }), act: () => undefined });
+  const { ports } = fakePorts({ ...fake.client, query: () => Promise.resolve({ ok: true, result: { writes: true, reviewPaths: [] } }) });
+  const ran: string[] = [];
+  const deps: GitToolDeps = {
+    boundRoot: bindRoot(root),
+    policy: {} as unknown as Policy,
+    controller: { snapshot: () => ({ state: "active" }), mutationGate: () => ({ outcome: "proceed" }) } as unknown as GitToolDeps["controller"],
+    runtime: createDataplaneRuntime({ ...ports, stateDir: root }),
+    runGit: (argv) => {
+      ran.push(argv[0] ?? "");
+      return Promise.resolve({ exitCode: 0, stdout: argv[0] === "diff" ? `${changed}\0` : "", stderr: "" });
+    },
+    audited: (_path, execute) => execute(),
+  };
+  return { deps, ran };
+}
+
+const denied = (error: unknown): boolean => error instanceof RealmError && error.code === "POLICY_DENIED";
+
+void test("a session that could not apply a narrowing epoch changes nothing through git, and still reads", async (t) => {
+  const { deps, ran } = confined(t, { blockedEpoch: 2 }, "src/a.ts");
+  await assert.rejects(executeGitCall(deps, { op: "checkout", name: "other" }), denied);
+  await assert.rejects(executeGitCall(deps, { op: "branch_create", name: "other" }), denied);
+  assert.deepEqual(ran, []);
+  await executeGitCall(deps, { op: "status" });
+  assert.deepEqual(ran, ["status"]);
+});
+
+void test("a checkout may only rewrite files inside the epoch's write paths", async (t) => {
+  const epoch = { epoch: 2, egress: null, commands: [], writePaths: ["src"] };
+  const outside = confined(t, { applied: epoch }, "docs/a.md");
+  await assert.rejects(executeGitCall(outside.deps, { op: "checkout", name: "other" }), denied);
+  assert.equal(outside.ran.includes("checkout"), false);
+  const inside = confined(t, { applied: epoch }, "src/a.ts");
+  await executeGitCall(inside.deps, { op: "checkout", name: "other" });
+  assert.equal(inside.ran.at(-1), "checkout");
+});

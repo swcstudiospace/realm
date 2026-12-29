@@ -3,12 +3,12 @@
 // unchanged origin and reaps the rest. The race is kept on disk, so a restart reaps each fork once.
 
 import { createHash } from "node:crypto";
-import { mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { makeRealmError } from "../core/errors.js";
 import { bindRoot } from "../fs/root.js";
-import { recordOf, type DataplaneClient, type StoredRecord } from "../knowledge/dataplane-client.js";
+import { isRecord, recordOf, type DataplaneClient, type StoredRecord } from "../knowledge/dataplane-client.js";
 import { newCorrelationId } from "../observe/ids.js";
 import type { Logger } from "../observe/logger.js";
 import { exportCheckpointTree } from "../session/checkpoint-export.js";
@@ -18,6 +18,7 @@ import { readCheckpoint, sameEntries, scanWorkspaceEntries } from "../session/ch
 import { checkpointDirOf, sessionIdOfWorkspace } from "../session/paths.js";
 import { workspaceEntryOf } from "../session/workspace-registry.js";
 import type { SessionEntry } from "./sessions.js";
+import { readStateRecords, writeStateRecord } from "./state-records.js";
 
 // What the race needs of the daemon's session handling.
 export interface ForkHost {
@@ -69,6 +70,16 @@ const FEATURE = "CF-REALM-11";
 
 const hex = (text: string): string => createHash("sha256").update(text, "utf8").digest("hex");
 
+// Whether a stored race has every member the daemon acts on.
+function completeRace(value: Record<string, unknown>): boolean {
+  const forks = value["forks"];
+  return (
+    ["race", "originSession", "originRoot", "originDigest"].every((name) => typeof value[name] === "string") &&
+    Array.isArray(forks) &&
+    forks.every((fork: unknown) => isRecord(fork) && typeof fork["sessionId"] === "string" && typeof fork["root"] === "string")
+  );
+}
+
 async function digestOf(root: string): Promise<string> {
   return hex(JSON.stringify(await scanWorkspaceEntries(bindRoot(root))));
 }
@@ -78,24 +89,21 @@ export function createForkRaces(deps: ForkRaceDeps): ForkRaces {
   const dir = join(stateDir, "dataplane", "forks");
   // Races whose sandboxes are being started by this process now.
   const launching = new Set<string>();
+  // What this process has already told substrate, so a tick repeats nothing: each race's origin digest, and the forks
+  // reported as not started.
+  const originTold = new Map<string, string>();
+  const unstartedTold = new Set<string>();
 
   const fileOf = (race: string): string => join(dir, `${hex(race)}.json`);
 
   function save(race: Race): void {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    const file = fileOf(race.race);
-    writeFileSync(`${file}.tmp`, JSON.stringify(race), { mode: 0o600 });
-    renameSync(`${file}.tmp`, file);
+    writeStateRecord(fileOf(race.race), race);
   }
 
   function races(): Race[] {
-    let names: string[];
-    try {
-      names = readdirSync(dir);
-    } catch {
-      return [];
-    }
-    return names.filter((name) => name.endsWith(".json")).map((name) => JSON.parse(readFileSync(join(dir, name), "utf8")) as Race);
+    return readStateRecords<Race>(dir, completeRace, () => {
+      logger.warn("dataplane.state_record_unreadable");
+    });
   }
 
   const running = (sessionId: string): boolean => {
@@ -115,6 +123,7 @@ export function createForkRaces(deps: ForkRaceDeps): ForkRaces {
       save(race);
     }
     rmSync(fileOf(race.race), { force: true });
+    originTold.delete(race.race);
   }
 
   // Puts the winner's tree in the origin workspace through the checkpoint library, unless the origin moved.
@@ -164,14 +173,20 @@ export function createForkRaces(deps: ForkRaceDeps): ForkRaces {
   async function settle(race: Race, record: StoredRecord): Promise<void> {
     if (record.state === "forking" && !launching.has(race.race)) {
       // A start a crash interrupted: the set can no longer be completed.
-      const missing = race.forks.find((fork) => !running(fork.sessionId));
-      if (missing !== undefined) {
-        await client.emit(missing.sessionId, "note", "fork not started", { action: "realm.fork.refused", race: race.race });
+      for (const fork of race.forks) {
+        if (!running(fork.sessionId) && !unstartedTold.has(fork.sessionId)) {
+          await client.emit(fork.sessionId, "note", "fork not started", { action: "realm.fork.refused", race: race.race });
+          unstartedTold.add(fork.sessionId);
+        }
       }
       return;
     }
     if (record.state === "judging") {
-      await client.emit(race.originSession, "note", "fork origin digest", { action: "realm.fork.origin", race: race.race, digest: await digestOf(race.originRoot) });
+      const digest = await digestOf(race.originRoot);
+      if (originTold.get(race.race) !== digest) {
+        await client.emit(race.originSession, "note", "fork origin digest", { action: "realm.fork.origin", race: race.race, digest });
+        originTold.set(race.race, digest);
+      }
       return;
     }
     if (record.state === "discarded") {
@@ -257,6 +272,9 @@ export function createForkRaces(deps: ForkRaceDeps): ForkRaces {
               action: bound ? "realm.fork.bound" : "realm.fork.refused",
               race: key,
             });
+            if (!bound) {
+              unstartedTold.add(fork.sessionId);
+            }
           }
           started.push({ sessionId: fork.sessionId, workspaceRoot: fork.root, bound });
         }
