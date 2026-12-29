@@ -73,3 +73,21 @@ void test("keyed buckets are independent: spending one key's credit leaves anoth
   assert.equal(limiter.take("a"), false);
   assert.equal(limiter.take("b"), true);
 });
+
+void test("adding a key drops only refilled buckets: a spent key keeps its debt, a refilled one starts full", () => {
+  const clock = { ms: 0 };
+  const limiter = createKeyedLimiter(() => clock.ms);
+  for (let index = 0; index < 60; index += 1) {
+    assert.equal(limiter.take("a"), true);
+  }
+  clock.ms = 1_000;
+  assert.equal(limiter.take("b"), true);
+  assert.equal(limiter.take("a"), true);
+  assert.equal(limiter.take("a"), false);
+  clock.ms = 120_000;
+  assert.equal(limiter.take("c"), true);
+  for (let index = 0; index < 60; index += 1) {
+    assert.equal(limiter.take("a"), true);
+  }
+  assert.equal(limiter.take("a"), false);
+});

@@ -173,6 +173,15 @@ void test("a missing capture reads as undefined and its bytes as null", (t) => {
   assert.equal(readPreImageBytes(stateDir, SESSION, "absent"), null);
 });
 
+void test("a bytes file over the per-file cap is not read into memory", (t) => {
+  const stateDir = makeState(t);
+  capturePreImage({ stateDir, sessionId: SESSION, correlationId: "grown", path: "doc.txt", preImage: Buffer.from("old"), existed: true, tooLarge: false });
+  const bytesFile = readdirSync(stateDir, { recursive: true, encoding: "utf8" }).find((name) => name.endsWith(".bytes"));
+  assert.ok(bytesFile !== undefined);
+  writeFileSync(join(stateDir, bytesFile), Buffer.alloc(ROLLBACK_FILE_MAX_BYTES + 1));
+  assert.equal(readPreImageBytes(stateDir, SESSION, "grown"), null);
+});
+
 void test("the per-file cap is 8 MiB", () => {
   assert.equal(ROLLBACK_FILE_MAX_BYTES, 8 * 1024 * 1024);
 });
