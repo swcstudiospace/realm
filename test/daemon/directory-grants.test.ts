@@ -108,7 +108,8 @@ function harness(t: TestContext, ceiling: DirectoryGrantCeilingPolicy = CEILING)
         },
         newId: () => {
           nextId += 1;
-          return `dg-${String(nextId).padStart(12, "0")}`;
+          // The counter leads, so the ids differ inside the 8 characters a path names a grant by.
+          return `dg-${String(nextId).padStart(5, "0")}0000000`;
         },
         correlationId: () => `corr-${String(audits.length)}`,
         ...overrides,
@@ -175,6 +176,15 @@ void test("add refuses the protected lattice, a duplicate, the ceiling, a standi
   // Every refusal is an audit pair whose end line carries the refusal code.
   const ends = h.audits.filter((line) => line.phase === "result");
   assert.ok(ends.some((line) => line.tool === "grant-dir.grant.end" && line.outcome === "POLICY_DENIED"));
+});
+
+void test("an id whose first 8 characters another grant already has is drawn again", (t) => {
+  const h = harness(t);
+  const ids = ["dg-aaaaa1111111", "dg-aaaaa2222222", "dg-bbbbb3333333"];
+  const service = h.make({ newId: () => ids.shift() ?? "" });
+  const first = service.add(SESSION, h.workspace, { path: h.other, reason: "r" });
+  const second = service.add(SESSION, h.workspace, { path: h.third, reason: "r" });
+  assert.deepEqual([first.id, second.id], ["dg-aaaaa1111111", "dg-bbbbb3333333"]);
 });
 
 void test("the ceiling count refuses the grant past maxGrantsPerSession", (t) => {

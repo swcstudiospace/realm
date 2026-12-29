@@ -42,6 +42,7 @@ import {
   assertGrantable,
   directoryGrantCeilingOf,
   directoryGrantDigest,
+  grantIdPrefix,
   grantStatusAt,
   parseDirectoryGrantScope,
   parseGrantReason,
@@ -129,6 +130,17 @@ export class DirectoryGrants {
     this.#timer = options.timer ?? systemTimer;
     this.#newId = options.newId ?? ((): string => `dg-${randomBytes(6).toString("hex")}`);
     this.#correlationId = options.correlationId ?? newCorrelationId;
+  }
+
+  // A path names a grant by the first characters of its id (grantIdPrefix), so no two records of a session share them:
+  // a shared prefix would route to neither grant and give both the same mount destination.
+  #freshId(records: readonly DirectoryGrant[]): string {
+    const taken = new Set(records.map((record) => grantIdPrefix(record.id)));
+    let id = this.#newId();
+    while (taken.has(grantIdPrefix(id))) {
+      id = this.#newId();
+    }
+    return id;
   }
 
   // The ceiling in force (the policy's directoryGrantCeiling key, as read at daemon start).
@@ -219,7 +231,7 @@ export class DirectoryGrants {
     this.sweep(sessionId);
     const previous = this.#records(sessionId);
     const record: DirectoryGrant = {
-      id: this.#newId(),
+      id: this.#freshId(previous),
       sessionId,
       path: pinned.realPath,
       dev: pinned.dev,

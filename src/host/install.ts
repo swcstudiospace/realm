@@ -672,7 +672,13 @@ function writeChanges(plan: HostPlan, ctx: HostEngineContext, createdAt: string)
       plan.prior !== null &&
       plan.changes.every((change) => isUntouched(home, change))
     ) {
-      writeReceipt(ctx.stateDir, plan.prior.receipt, { expectedPriorSha256: receiptSha });
+      // A restore that fails as well must not take the place of the failure being reported: the pending receipt then
+      // stays, which a retry or an uninstall handles.
+      try {
+        writeReceipt(ctx.stateDir, plan.prior.receipt, { expectedPriorSha256: receiptSha });
+      } catch {
+        throw error;
+      }
     }
     throw error;
   }
