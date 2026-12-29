@@ -175,7 +175,7 @@ async function pushedSeq(t: TestContext, records: number): Promise<{ readonly se
     "ls-remote": "",
   };
   const policy = { ...ADVISORY, gitCredentials: { enabled: true, source: "gh", hosts: ["github.com"], repos: ["o/r"], ttlSeconds: 60 } } as const;
-  const dispatcher = dispatcherOn(h, { dataplane: gate, runGit: (argv) => Promise.resolve({ exitCode: 0, stdout: answers[argv[0] ?? ""] ?? "", stderr: "" }) }, policy as unknown as Policy);
+  const dispatcher = dispatcherOn(h, { dataplane: gate, runGit: (argv) => Promise.resolve({ exitCode: 0, stdout: answers[argv[0] ?? ""] ?? "", stderr: "" }) }, policy);
   valueOf(await dispatcher.call({ git: { op: "push" } }));
   return journalled;
 }
