@@ -4,8 +4,10 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RealmError } from "../../src/core/errors.js";
+import { fakeDataplane } from "../support/fake-dataplane.js";
+import { fakePorts, type FakePorts } from "./fake-ports.js";
 import type { DataplaneClient, StoredRecord } from "../../src/knowledge/dataplane-client.js";
-import { createDataplaneRuntime, type DataplaneRuntime } from "../../src/knowledge/dataplane-runtime.js";
+import { createDataplaneRuntime, type DataplaneRequest, type DataplaneRuntime } from "../../src/knowledge/dataplane-runtime.js";
 
 // The session runtime against a fake data plane and a fake sandbox: the tests pin what reaches the sandbox, in what
 // order, and what is observed back.
@@ -218,4 +220,106 @@ void test("a command whose freeze is refused can still be stopped", async (t) =>
   finish();
   await running;
   assert.ok(log.includes(`sandbox realm-signal REALM_EXEC_ID=${execId} KILL`));
+});
+
+function bare(t: TestContext): FakePorts & { runtime: DataplaneRuntime; errors: unknown[]; client: DataplaneClient; emitted: string[]; down: { emit: boolean } } {
+  const stateDir = mkdtempSync(join(tmpdir(), "realm-dataplane-"));
+  t.after(() => {
+    rmSync(stateDir, { recursive: true, force: true });
+  });
+  const emitted: string[] = [];
+  const errors: unknown[] = [];
+  const down = { emit: false };
+  const fake = fakeDataplane({
+    create: (_feature, input) => ({ key: "s1:web", state: "declared", data: input }),
+    act: (record, action) => ({ ...record, state: action === "start" ? "starting" : record.state }),
+  });
+  const client: DataplaneClient = {
+    ...fake.client,
+    query: (feature, query) =>
+      Promise.resolve({
+        ok: true,
+        result: query === "admits" ? { writes: true, reviewPaths: [] } : feature === "CF-REALM-04" ? { allows: [] } : [{ key: "epoch:2", state: "approved", data: { epoch: 2, policyDigest: "d" } }],
+      }),
+    emit: (_sessionId, _kind, _summary, payload) => {
+      if (down.emit) {
+        return Promise.reject(new Error("substrate down"));
+      }
+      emitted.push([payload["action"], payload["from"], payload["to"]].filter((part) => typeof part === "string").join(" "));
+      return Promise.resolve();
+    },
+  };
+  const faked = fakePorts(client);
+  const runtime = createDataplaneRuntime({ ...faked.ports, stateDir, onError: (error) => errors.push(error) });
+  return { ...faked, runtime, errors, client, emitted, down };
+}
+
+void test("an epoch drains only once the writes under way have finished", async (t) => {
+  const { runtime, emitted } = bare(t);
+  let finish: () => void = () => {};
+  const writing = runtime.write("a.ts", () => new Promise<void>((resolve) => {
+    finish = resolve;
+  }));
+  await runtime.tick();
+  assert.ok(!emitted.includes("realm.epoch.drained"));
+  finish();
+  await writing;
+  await runtime.tick();
+  assert.ok(emitted.includes("realm.epoch.drained"));
+});
+
+void test("services are declared, listed and stopped through the control method, unknown operations are refused", async (t) => {
+  const { runtime, emitted } = bare(t);
+  assert.deepEqual(await runtime.control({ op: "service-declare", name: "web", argv: ["node"], port: null }), { name: "web", state: "starting" });
+  assert.equal(emitted[0], "realm.session.state unbound active");
+  assert.deepEqual(await runtime.control({ op: "service-list" }), { services: [{ name: "web", state: "starting" }] });
+  assert.deepEqual(await runtime.control({ op: "service-stop", name: "web" }), { services: [{ name: "web", state: "starting" }] });
+  await assert.rejects(runtime.control({ op: "exec-pause", execId: "none", seq: 1 }));
+  await assert.rejects(runtime.control({ op: "bogus" } as unknown as DataplaneRequest), (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID");
+});
+
+void test("state changes substrate could not be told are retried in order, and the failure is reported", async (t) => {
+  const { runtime, emitted, errors, down, session } = bare(t);
+  down.emit = true;
+  await runtime.tick();
+  assert.ok(errors.length > 0);
+  session.state = "stopped";
+  runtime.stateChanged("active", "stopped");
+  await runtime.tick();
+  down.emit = false;
+  session.state = "active";
+  runtime.stateChanged("stopped", "active");
+  await runtime.tick();
+  await runtime.tick();
+  assert.deepEqual(
+    emitted.filter((line) => line.startsWith("realm.session.state")),
+    ["realm.session.state unbound active", "realm.session.state active stopped", "realm.session.state stopped active"],
+  );
+});
+
+void test("a started runtime ticks on its timer until closed, and closing reports what it could not tell", async (t) => {
+  const timers: (() => void)[] = [];
+  let cleared = 0;
+  t.mock.method(globalThis, "setInterval", ((handler: () => void) => {
+    timers.push(handler);
+    return { unref: () => {} };
+  }) as unknown as typeof setInterval);
+  t.mock.method(globalThis, "clearInterval", () => {
+    cleared += 1;
+  });
+  const { runtime, emitted, errors, down } = bare(t);
+  runtime.start();
+  runtime.start();
+  assert.equal(timers.length, 1);
+  timers[0]?.();
+  await runtime.tick();
+  assert.ok(emitted.includes("realm.session.state unbound active"));
+  down.emit = true;
+  runtime.stateChanged("active", "stopped");
+  await runtime.close();
+  const failures = errors.length;
+  assert.ok(failures > 0);
+  await runtime.close();
+  assert.equal(errors.length, failures);
+  assert.equal(cleared, 1);
 });
