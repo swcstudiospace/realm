@@ -104,7 +104,8 @@ void test("only an ordinary, permitted workspace file may be exported, to a norm
     await assert.rejects(exports.export({ ...request, destination }), refusedAs("SCHEMA_INVALID"), destination);
   }
   await assert.rejects(exports.export({ ...request, path: "absent.txt" }), refusedAs("SCHEMA_INVALID"));
-  await assert.rejects(exports.export({ ...request, path: "dir" }), refusedAs("SCHEMA_INVALID"));
+  // Not a regular file: the canonical open refuses it as an escape, like a read does.
+  await assert.rejects(exports.export({ ...request, path: "dir" }), refusedAs("PATH_ESCAPE"));
   await assert.rejects(exports.export({ ...request, path: ".env" }), refusedAs("CREDENTIAL_PATH_DENIED"));
   assert.equal(fake.records.size, 0);
 });
