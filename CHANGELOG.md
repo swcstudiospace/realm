@@ -4,6 +4,91 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.72] - 2026-12-29
+
+### Added
+- feat(continuum): v19.0 multi-agent Realm fabric milestone and delta-thread reconciliation core (#494) (b7bf8ac5)
+- feat(continuum): add the phase ledger and node API, and mirror it to the estate continuum (fab2f6d8)
+- feat(continuum): mirror graph transitions into the estate continuum with an out-of-process sender (a13ce9c6)
+- feat(grants): directory grants for cross-repo work (Realm for AI Surfaces) (006051dc)
+
+### Changed
+- refactor(directory-grants): keep the active and narrowing helpers module-private (64b34bfb)
+- ship: address muse review findings (round 1) (4738fec5)
+- ship: address muse review findings (round 1) (477d7fa9)
+- ship: address muse review findings (round 1) (7b71e86b)
+- ship: address muse review findings (round 1) (129857a0)
+- ship: address muse review findings (round 1) (caa52191)
+- ship: address muse review findings (round 1) (2125cc23)
+- ship: address muse review findings (round 1) (a6a9b02a)
+- ship: address muse review findings (round 1) (140861d7)
+- ship: address muse review findings (round 1) (5ebd2265)
+- ship: address muse review findings (round 1) (e124c0a6)
+- ship: address muse review findings (round 1) (31e33cf4)
+- ship: address muse review findings (round 1) (abb08fa3)
+- ship: address muse review findings (round 1) (b56c3d50)
+- ship: address muse review findings (round 1) (de1b95c2)
+- ship: address muse review findings (round 1) (f1e5a6f4)
+
+### Fixed
+- fix: do not take a test named after another file for an empty test file (db698b64)
+- fix: ask the lease again before data plane admission, and drop two stale export allowlist entries (9758aa29)
+- fix: bound session lock waits by the handler time, show a grant left on disk, audit the reviewer CLI lockfile (fb553570)
+- fix: let a failed revocation be retried, and audit a grant TTL above the ceiling (fded1dee)
+- fix: keep a revocation in memory when its write fails part way, and require the audit protocol off AF_NETLINK (2cfa14dc)
+- fix: bound the memory held by rollback pre-images and the capability limiter (8775d1f7)
+- fix(rollback): capture no pre-image for a write through a directory grant (b0956b00)
+- fix: hold members during a crew handoff and close four smaller gaps (d4553ac2)
+- fix(confinement): make a directory granted in both scopes read-only (feafabe7)
+- fix(directory-grants): keep grants out of the workspace and the private roots (8005d43f)
+- fix(ci): take the review CLI from the default branch, refuse impossible waiver dates and read the heartbeat first (33e1632b)
+- fix: close the review findings on directory grants, daemon, leases, stores and CI gates (8ea68b54)
+- fix(doctor): dial an IP gateway without a server name (c01138c8)
+- fix(capability): revoke earlier tokens on a signed re-attach, take CI's review CLI from the base branch (bb3fa684)
+- fix(ci): build before type-checking the scripts that import dist (83dcce13)
+- fix(daemon)!: serve large reads, survive a reset's down and retire session grants (c325f84d)
+- fix(cli): refuse a reset whose host has no live binding; fix audit proof selection (7de11f3b)
+- fix: keep events, quotas and disk budgets correct under rotation and errors (9792057e)
+- fix(rollback): keep rollback usable after dry runs and never lose older states (a25cb2c7)
+- fix(doctor): stop false heal and multi-stack failures and contain bad inputs (b92e72fa)
+- fix(hosts): correct retry flags, lease replay, subagent presence and link loss (aa77dad5)
+- fix(host): keep muse-ssh installs confined and make upgrades recoverable (742f5870)
+- fix(lifecycle): close hydration, stop, refresh and orphan cleanup races (8271dfd6)
+- fix(grants): keep missing state-dir ancestors at the default mode (6c87a328)
+- fix(continuum): require TLS off loopback and drop stale event log references (058555ae)
+- fix(audit): take a lock over only when its owner is gone (bb6b2d2e)
+- fix(runtime): treat an unreadable policy document as broader egress and keep the rootful socket path (f2775caa)
+- fix(audit): publish the append lock whole and take it over only from a dead owner (10ee655b)
+- fix(continuum): use TLS for any database host that is not loopback (70c23008)
+- fix(runtime): remove a sandbox outside the ceiling and recover from partial deletes and unreadable policy documents (a0756464)
+- fix(daemon): settle anchors and locks on a failed start and classify a malformed registry (d17b37e3)
+- fix(tools): recheck the lease on each replayed rollback step and refuse git pathspec magic in a scoped phase (1e53305e)
+- fix(continuum): refuse a file or dangling link where the graph directory belongs (12b09297)
+- fix(grants): enforce the owner terminal gate in the daemon and apply the effective grant scope in dispatch (a99cf25d)
+- fix(continuum): harden the publisher and its test fake, and say which receipt refs resolve (c88676de)
+- fix(daemon)!: per-session locking, single-owner state directory and durable recovery (e373a8ee)
+- fix(tools)!: bound file operations and apply scope, lease and audit invariants consistently (bb355502)
+- fix(runtime)!: enforce sandbox egress lifetime, narrow socket families and harden driver recovery (3f361a9c)
+- fix(capability): keep one verified session per client instance (c031a21b)
+- fix(ci): count only real empty test files, pin the site's Vite to a patched line and stop auto-bumping the privileged review CLI (c7308167)
+- fix(continuum): replace ledger snapshots in one statement and match every transition column (118a9263)
+- fix(continuum): name the password variable and explain a takeover collision (b7ed1f63)
+- fix(continuum): keep history and lock safe in the realm sender (94ee7740)
+- fix(continuum): restore the verified sender and escape NUL in SQL literals (16b607ba)
+- fix(confinement): probe the Landlock unix CONNECT right instead of inferring it from the ABI (462be624)
+
+### Documentation
+- docs(clean-room): say a crashed daemon's room is removed at the next start (95107a84)
+
+### Maintenance
+- ci: waive the daemon ceilings the directory-grant methods raise (88a94a6a)
+- test(tools): cover grant-route phase scope and git pathspec stripping (a42a3f98)
+- test(tools): cover the phase scope over git pathspecs under a grant (05586b95)
+- test(tools): cover the phase scope's open operations and failure paths (f7d8d740)
+- ci: address the remaining review finding and correct the reviewer lockfile comment (dd5b780f)
+- ci: report unfixable docs-site advisories as a warning (5cc18124)
+- ci: enforce gates, run the containment suite on Podman 5 and type-check scripts (379e83ab)
+
 ## [0.18.71] - 2026-12-29
 
 ### Added
