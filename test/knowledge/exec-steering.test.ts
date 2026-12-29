@@ -264,3 +264,18 @@ void test("a deadline kill a generic error interrupts is retried, and a running 
   assert.deepEqual(actions().slice(-2), ["stop", "reaped"]);
   assert.deepEqual(steering.list(), []);
 });
+
+void test("a resync never lowers the sequence to an older stored one", async () => {
+  const { steering, fake, refused } = rig();
+  const { execId, finish } = await held(steering);
+  await steering.directive("exec-pause", execId, 4);
+  refused.add("resume");
+  await assert.rejects(steering.directive("exec-resume", execId, 5), refusedWith("POLICY_DENIED"));
+  const record = fake.records.get(`s1:${execId}`);
+  assert.ok(record);
+  fake.records.set(record.key, { ...record, data: { ...record.data, directiveSeq: 1 } });
+  await steering.reconcile();
+  assert.deepEqual(steering.list(), [{ execId, state: "paused", seq: 4 }]);
+  await assert.rejects(steering.directive("exec-resume", execId, 4), refusedWith("POLICY_DENIED"));
+  await finish(0);
+});

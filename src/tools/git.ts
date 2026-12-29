@@ -332,11 +332,17 @@ async function hasHead(run: (argv: readonly string[]) => Promise<GitRunOutcome>)
   return (await run(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])).exitCode === 0;
 }
 
-// The files a checkout of `name` rewrites. A name with no local commit is the remote branch git would create it from.
+// The files a checkout of `name` rewrites. The branch is judged first: checkout switches to it even where a tag of the
+// same name exists, which the bare name would resolve to. A name with no local commit is the remote branch git would
+// create it from.
 async function checkoutFiles(run: (argv: readonly string[]) => Promise<GitRunOutcome>, name: string): Promise<readonly string[]> {
-  const local = await run(["rev-parse", "--verify", "--quiet", `${name}^{commit}`]);
   const base = (await hasHead(run)) ? "HEAD" : EMPTY_TREE;
-  return changedFiles(run, [base, local.exitCode === 0 ? name : `refs/remotes/origin/${name}`]);
+  for (const ref of [`refs/heads/${name}`, name]) {
+    if ((await run(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])).exitCode === 0) {
+      return changedFiles(run, [base, ref]);
+    }
+  }
+  return changedFiles(run, [base, `refs/remotes/origin/${name}`]);
 }
 
 // Journals what a push will move before running it, and records one that left the remote ref as it was. A remote whose

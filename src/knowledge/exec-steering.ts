@@ -134,10 +134,10 @@ export class ExecSteering {
       return;
     }
     // Adopt substrate's sequence before acting, so a freeze or a stop is not sent with a stale local seq substrate has
-    // already moved past.
+    // already moved past. It only ever rises: an older stored one must not reopen directives already applied.
     const storedSeq = stored.data["directiveSeq"];
     if (typeof storedSeq === "number") {
-      exec.seq = storedSeq;
+      exec.seq = Math.max(exec.seq, storedSeq);
     }
     if (stored.state === "exited" || stored.state === "lost") {
       // Substrate closed the record, so there is nothing to report, but the group may still be running or frozen (a

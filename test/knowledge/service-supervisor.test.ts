@@ -70,6 +70,16 @@ void test("declaring a service starts it in the sandbox with its restart setting
   assert.deepEqual([data["restartBudget"], data["backoffSeconds"]], [1, 2]);
 });
 
+void test("declaring a service stopped before it started runs it", async () => {
+  const { supervisor, refused, runs } = rig();
+  refused.add("start");
+  await supervisor.declare(web);
+  await supervisor.stop("web");
+  refused.delete("start");
+  assert.deepEqual(await supervisor.declare(web), { name: "web", state: "starting" });
+  assert.ok(runs.includes(launch));
+});
+
 void test("declaring a stopped or failed service again starts its next generation", async () => {
   const { supervisor, fake } = rig(unit("stopped"), unit("failed", {}, "s1:web:1"));
   assert.deepEqual(await supervisor.declare(web), { name: "web", state: "starting" });

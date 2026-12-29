@@ -62,6 +62,12 @@ export class ServiceSupervisor {
     for (let generation = 1; generation <= MAX_GENERATION && (record.state === "stopped" || record.state === "failed"); generation += 1) {
       record = recordOf(await this.#ports.client.create(FEATURE, { ...input, generation }));
     }
+    // A unit stopped before it started is still "declared": declaring it again asks to run it.
+    if (record.state === "declared" && this.#file.state.stopped.includes(record.key)) {
+      this.#file.state.stopped = this.#file.state.stopped.filter((key) => key !== record.key);
+      this.#file.save();
+      this.#stopNoted.delete(record.key);
+    }
     await this.#step(record);
     return { name, state: (await this.#ports.client.get(FEATURE, record.key))?.state ?? record.state };
   }

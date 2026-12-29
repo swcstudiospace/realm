@@ -4,9 +4,10 @@
 
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join, normalize } from "node:path";
+import { basename, dirname, isAbsolute, join, normalize } from "node:path";
 import { makeRealmError } from "../core/errors.js";
-import { openCanonical } from "../fs/canonicalize.js";
+import { pinDirectory } from "../fs/atomic-write.js";
+import { openCanonical, PROC_FD_DIR } from "../fs/canonicalize.js";
 import { assertCredentialAccess, relPathOf } from "../fs/credentials.js";
 import type { PinnedRoot } from "../fs/root.js";
 import { recordOf, type DataplaneClient, type StoredRecord } from "../knowledge/dataplane-client.js";
@@ -20,6 +21,8 @@ export interface ExportDeps {
   readonly logger: Logger;
   // When it answers true a tick in progress winds down instead of emitting further writes.
   readonly isStopped?: () => boolean;
+  // Test seam: fires once a delivery's directories are checked, and again once its parent is pinned.
+  readonly stageHook?: (stage: "checked" | "pinned") => void;
 }
 
 export interface ExportRequest {
@@ -175,22 +178,37 @@ export function createExports(deps: ExportDeps): Exports {
     return content;
   }
 
-  // Copies the quarantined bytes to the destination. A destination that already holds them is left as it is.
+  // Copies the quarantined bytes to the destination. A destination that already holds them is left as it is. The parent
+  // is pinned and every step goes through its descriptor, so a directory swapped for a symlink after the check cannot
+  // lead the delivery elsewhere.
   function deliver(item: Held): boolean {
-    const { destination } = item;
-    if (!makeDirectories(dirname(destination))) {
+    const parent = dirname(item.destination);
+    if (!makeDirectories(parent)) {
       return false;
     }
-    const temp = `${destination}.realm-${item.digest.slice(0, 16)}`;
-    rmSync(temp, { force: true });
-    writeFileSync(temp, quarantined(item), { flag: "wx", mode: 0o600 });
+    deps.stageHook?.("checked");
+    let dirFd: number;
     try {
-      linkSync(temp, destination);
-      return true;
+      dirFd = pinDirectory(parent, PROC_FD_DIR);
     } catch {
-      return holds(destination, item.digest);
-    } finally {
+      return false;
+    }
+    try {
+      const destination = join(PROC_FD_DIR, String(dirFd), basename(item.destination));
+      const temp = `${destination}.realm-${item.digest.slice(0, 16)}`;
       rmSync(temp, { force: true });
+      writeFileSync(temp, quarantined(item), { flag: "wx", mode: 0o600 });
+      deps.stageHook?.("pinned");
+      try {
+        linkSync(temp, destination);
+        return true;
+      } catch {
+        return holds(destination, item.digest);
+      } finally {
+        rmSync(temp, { force: true });
+      }
+    } finally {
+      closeSync(dirFd);
     }
   }
 

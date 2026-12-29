@@ -94,3 +94,19 @@ void test("a checkout may only rewrite files inside the epoch's write paths", as
   await executeGitCall(inside.deps, { op: "checkout", name: "other" });
   assert.equal(inside.ran.at(-1), "checkout");
 });
+
+void test("a checkout is judged by the branch it switches to, not by a tag of the same name", async (t) => {
+  const epoch = { epoch: 2, egress: null, commands: [], writePaths: ["src"] };
+  const { deps, ran } = confined(t, { applied: epoch }, "src/a.ts");
+  const custom: GitToolDeps = {
+    ...deps,
+    runGit: (argv) => {
+      ran.push(argv[0] ?? "");
+      // The tag "other" changes only src; the branch "other" rewrites docs as well.
+      const changed = argv.includes("refs/heads/other") ? "docs/a.md\0" : "src/a.ts\0";
+      return Promise.resolve({ exitCode: 0, stdout: argv[0] === "diff" ? changed : "", stderr: "" });
+    },
+  };
+  await assert.rejects(executeGitCall(custom, { op: "checkout", name: "other" }), denied);
+  assert.equal(ran.includes("checkout"), false);
+});

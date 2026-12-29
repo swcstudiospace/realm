@@ -1,7 +1,7 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RealmError } from "../../src/core/errors.js";
@@ -140,6 +140,30 @@ void test("a delivery makes no directory beyond a symlinked parent", async (t) =
   const result = await exports.export({ ...request, destination: join(root, "link", "made", "deeper", "a.txt") });
   assert.equal(result.delivered, false);
   assert.deepEqual(readdirSync(join(root, "elsewhere")), []);
+});
+
+void test("a parent swapped for a symlink during a delivery never leads it elsewhere", async (t) => {
+  for (const stage of ["checked", "pinned"] as const) {
+    const { root, fake, request } = exporting(t);
+    const out = join(root, "out");
+    mkdirSync(join(root, "elsewhere"));
+    const exports = createExports({
+      stateDir: join(root, "state"),
+      client: fake.client,
+      logger: createLogger({ sink: { write: () => true }, level: "error", now: () => new Date(0) }),
+      stageHook: (reached) => {
+        if (reached === stage) {
+          renameSync(out, join(root, "moved"));
+          symlinkSync(join(root, "elsewhere"), out);
+        }
+      },
+    });
+    const result = await exports.export(request);
+    assert.deepEqual(readdirSync(join(root, "elsewhere")), [], stage);
+    // Before the pin the swap is refused; after it the delivery stays in the directory that was checked.
+    assert.equal(result.delivered, stage === "pinned", stage);
+    assert.deepEqual(readdirSync(join(root, "moved")), stage === "pinned" ? ["a.txt"] : [], stage);
+  }
 });
 
 void test("a destination that is a directory or a FIFO is left alone without being read", async (t) => {
