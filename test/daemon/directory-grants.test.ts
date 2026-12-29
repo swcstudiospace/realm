@@ -311,6 +311,38 @@ void test("a revocation whose write replaces the file and then fails still ends 
   assert.deepEqual(h.service.activeFor(SESSION, h.workspace), []);
 });
 
+void test("a revocation whose write fails before the file is replaced leaves the grant live, and a retry ends it", (t) => {
+  const h = harness(t);
+  const record = add(h, h.other);
+  const originalSave = h.store.save.bind(h.store);
+  h.store.save = (): void => {
+    throw new Error("disk full");
+  };
+  t.after(() => {
+    h.store.save = originalSave;
+  });
+  assert.throws(() => h.service.revoke(SESSION, record.id), (error: unknown) => error instanceof Error && error.message === "disk full");
+  assert.deepEqual(
+    h.service.activeFor(SESSION, h.workspace).map((entry) => entry.id),
+    [record.id],
+  );
+  h.store.save = originalSave;
+  h.service.revoke(SESSION, record.id);
+  assert.deepEqual(h.service.activeFor(SESSION, h.workspace), []);
+});
+
+void test("a TTL above the ceiling is refused with its audit pair", (t) => {
+  const h = harness(t);
+  assert.equal(codeOf(() => add(h, h.other, { lifetime: { kind: "ttl", ttlSeconds: 86_401 } })), "POLICY_DENIED");
+  assert.deepEqual(
+    h.audits.map((line) => [line.tool, line.outcome]),
+    [
+      ["grant-dir.grant.begin", "ok"],
+      ["grant-dir.grant.end", "POLICY_DENIED"],
+    ],
+  );
+});
+
 void test("a grant whose activating write fails is not granted, and a second end line says so", (t) => {
   const h = harness(t);
   const originalSave = h.store.save.bind(h.store);

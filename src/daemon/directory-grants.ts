@@ -208,12 +208,14 @@ export class DirectoryGrants {
     // Redaction can lengthen a text, so the stored reason is cut back to the bound a stored record must keep.
     const reason = redactString(parseGrantReason(input.reason)).slice(0, MAX_REASON_CHARS);
     const nowMs = this.#nowMs();
+    // Only the shape of a TTL is judged here: assertGrantable below judges the ceiling, so that refusal has its audit pair.
+    const unbounded = { ...this.#options.ceiling, maxTtlSeconds: Number.MAX_SAFE_INTEGER };
     const lifetime: DirectoryGrantLifetime =
       input.lifetime === undefined || input.lifetime.kind === "session"
         ? { kind: "session", expiresAt: nowMs + this.#options.ceiling.maxTtlSeconds * 1000 }
         : input.lifetime.kind === "standing"
           ? { kind: "standing" }
-          : { kind: "ttl", expiresAt: nowMs + parseGrantTtlSeconds(input.lifetime.ttlSeconds, this.#options.ceiling) * 1000 };
+          : { kind: "ttl", expiresAt: nowMs + parseGrantTtlSeconds(input.lifetime.ttlSeconds, unbounded) * 1000 };
     this.sweep(sessionId);
     const previous = this.#records(sessionId);
     const record: DirectoryGrant = {
@@ -425,11 +427,16 @@ export class DirectoryGrants {
     previous: readonly DirectoryGrant[],
   ): void {
     const apply = (): void => {
-      // A revocation or expiry only narrows, so memory takes it first: a write that fails part way cannot leave the grant live.
-      if (event !== "grant") {
-        this.#cache.set(sessionId, next);
+      try {
+        this.#store.save(sessionId, next);
+      } catch (error: unknown) {
+        // A failed revocation may or may not have replaced the file: the list is forgotten, so the next read takes what
+        // the disk holds and a retry sees it. An expiry is judged by the clock at every use, so it needs no such step.
+        if (event === "revoke") {
+          this.#cache.delete(sessionId);
+        }
+        throw error;
       }
-      this.#store.save(sessionId, next);
       this.#cache.set(sessionId, next);
     };
     this.#pair(
