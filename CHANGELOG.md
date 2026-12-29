@@ -4,6 +4,21 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.70] - 2026-12-29
+
+### Changed
+- ship: address muse review findings (round 1) (ad667c8f)
+- ship: address muse review findings (round 1) (e0c97862)
+- ship: address muse review findings (round 1) (91a32172)
+
+### Fixed
+- fix(dataplane): match write and review paths by tree, not by spelling (0d05f611)
+- fix(dataplane): pin the export parent, judge checkouts by the branch, keep seqs monotonic, restart declared units (0801b5ef)
+- fix(dataplane): fail closed when substrate cannot admit, kill closed execs' groups, pull into an empty repository (3220ebd5)
+- fix(dataplane): default error sink, resync of closed execs, budget stop, held-destination test (89c16d70)
+- fix(dataplane): keep the sound half of the bot's review fixes (c1c03e17)
+- fix(dataplane): resolve the data plane review findings (bbd44284)
+
 ## [0.18.69] - 2026-12-29
 
 ### Added
