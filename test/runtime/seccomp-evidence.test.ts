@@ -360,3 +360,12 @@ void test("the socket family decision refuses a socketcall allow, an unrestricte
     assert.equal(withSocketRules(family("SCMP_CMP_EQ", 2), rule), false, JSON.stringify(rule));
   }
 });
+
+void test("an AF_NETLINK socket allow must also leave out the audit protocol", () => {
+  const netlink = (...extra: readonly unknown[]): unknown => ({ names: ["socket"], action: "SCMP_ACT_ALLOW", args: [{ index: 0, value: 16, op: "SCMP_CMP_EQ" }, ...extra] });
+  const verdict = (rule: unknown): unknown => verdictOfSpec(ociSpec([...withoutClone, CLONE_MASKED_RULE, rule]));
+  assert.equal(verdict(netlink({ index: 2, value: 9, op: "SCMP_CMP_NE" })), true);
+  for (const rule of [netlink(), netlink({ index: 2, value: 8, op: "SCMP_CMP_NE" }), netlink({ index: 2, value: 9, op: "SCMP_CMP_EQ" })]) {
+    assert.equal(verdict(rule), false, JSON.stringify(rule));
+  }
+});

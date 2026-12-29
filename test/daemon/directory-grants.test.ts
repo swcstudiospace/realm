@@ -296,6 +296,21 @@ void test("a failed undo write is contained and logged, and never masks the audi
   );
 });
 
+void test("a revocation whose write replaces the file and then fails still ends the grant in memory", (t) => {
+  const h = harness(t);
+  const record = add(h, h.other);
+  const originalSave = h.store.save.bind(h.store);
+  h.store.save = (sessionId: string, records: readonly DirectoryGrant[]): void => {
+    originalSave(sessionId, records);
+    throw new Error("directory not synced");
+  };
+  t.after(() => {
+    h.store.save = originalSave;
+  });
+  assert.throws(() => h.service.revoke(SESSION, record.id), (error: unknown) => error instanceof Error && error.message === "directory not synced");
+  assert.deepEqual(h.service.activeFor(SESSION, h.workspace), []);
+});
+
 void test("a grant whose activating write fails is not granted, and a second end line says so", (t) => {
   const h = harness(t);
   const originalSave = h.store.save.bind(h.store);

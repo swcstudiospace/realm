@@ -425,6 +425,10 @@ export class DirectoryGrants {
     previous: readonly DirectoryGrant[],
   ): void {
     const apply = (): void => {
+      // A revocation or expiry only narrows, so memory takes it first: a write that fails part way cannot leave the grant live.
+      if (event !== "grant") {
+        this.#cache.set(sessionId, next);
+      }
       this.#store.save(sessionId, next);
       this.#cache.set(sessionId, next);
     };
