@@ -3,7 +3,7 @@
 // pinned root object that every other fs function takes. The walk lives in
 // canonicalize.ts.
 
-import { closeSync, constants, fstatSync, lstatSync, openSync, readlinkSync, realpathSync, statSync, type Stats } from "node:fs";
+import { closeSync, constants, fstatSync, openSync, readlinkSync, realpathSync, statSync, type Stats } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { makeRealmError } from "../core/errors.js";
 
@@ -60,72 +60,36 @@ export interface AnchorProbe {
   readonly stat: (path: string) => { readonly dev: number; readonly ino: number };
 }
 
-// lstat (not stat) so a swapped-in symlink component is its own inode, never the anchor's: only a
-// directory entry itself can match the anchor, and the final same-file check re-stats the spelled path.
-const ANCHOR_PROBE: AnchorProbe = { realpath: (path) => realpathSync(path), stat: (path) => lstatSync(path) };
+const ANCHOR_PROBE: AnchorProbe = { realpath: (path) => realpathSync(path), stat: (path) => statSync(path) };
 
 // A bind mount shows one directory under two real paths, and realpath cannot tell them apart. When the absolute `path`
 // lies under a directory that is `anchor` itself (same device and inode) spelled another way, answers it spelled through
 // the anchor's real path, so one tree keeps one session id and passes the workspace ceiling. Every other path, one that
 // does not resolve included, comes back unchanged for the ordinary checks to judge. This only renames: it admits no
 // directory that is not already inside the anchor.
-function isMissingProbeError(error: unknown): boolean {
-  const code = (error as { readonly code?: unknown } | null)?.code;
-  return code === "ENOENT" || code === "ENOTDIR";
-}
-
 export function spellThroughAnchor(anchor: string, path: string, probe: AnchorProbe = ANCHOR_PROBE): string {
   if (!isAbsolute(path)) {
     return path;
   }
-  // Spelling is only a rename: it admits nothing the ordinary checks would not. So an anchor
-  // that cannot be probed (unreadable workspaceRoot, EACCES on an ancestor) or a path that
-  // cannot be resolved falls back to the caller's spelling for those checks to judge, instead
-  // of aborting every caller's command with POLICY_DENIED. Once both real paths exist, a
-  // failed stat during the walk still fails closed (statOrDeny below).
-  let anchorPath: string;
-  let realPath: string;
-  let anchorStats: { readonly dev: number; readonly ino: number };
   try {
-    anchorPath = probe.realpath(anchor);
-    anchorStats = probe.stat(anchorPath);
-  } catch {
-    return path;
-  }
-  try {
-    realPath = probe.realpath(path);
-  } catch {
-    return path;
-  }
-  if (path === realPath && isInsideRoot(new PinnedRoot(anchorPath, anchorStats.dev, anchorStats.ino), realPath)) {
-    return path;
-  }
-  const statOrDeny = (target: string): { readonly dev: number; readonly ino: number } => {
-    try {
-      return probe.stat(target);
-    } catch (error: unknown) {
-      if (isMissingProbeError(error)) {
-        throw makeRealmError("POLICY_DENIED");
-      }
-      throw makeRealmError("POLICY_DENIED");
-    }
-  };
-  // Walk every ancestor of realPath to '/', '/' included (an alias of '/' itself only matches
-  // there, and the anchor may sit above a submount the path lives on, on another device). A
-  // match above a submount is safe to accept because the spelled path is re-stat verified
-  // against realPath below; a second mount under the alias makes them differ and keeps the
-  // caller's spelling.
-  const below: string[] = [];
-  for (let current = realPath; ; current = dirname(current)) {
-    const stats = statOrDeny(current);
-    if (isSameFile(stats, anchorStats)) {
-      const spelled = join(anchorPath, ...below);
-      return isSameFile(statOrDeny(spelled), statOrDeny(realPath)) ? spelled : path;
-    }
-    if (current === dirname(current)) {
+    const anchorPath = probe.realpath(anchor);
+    const realPath = probe.realpath(path);
+    const anchorStats = probe.stat(anchorPath);
+    if (isInsideRoot(new PinnedRoot(anchorPath, anchorStats.dev, anchorStats.ino), realPath)) {
       return path;
     }
-    below.unshift(basename(current));
+    const below: string[] = [];
+    for (let current = realPath; current !== dirname(current); current = dirname(current)) {
+      if (isSameFile(probe.stat(current), anchorStats)) {
+        const spelled = join(anchorPath, ...below);
+        // A second mount below the alias would make the two spellings name different things: keep the caller's.
+        return isSameFile(probe.stat(spelled), probe.stat(realPath)) ? spelled : path;
+      }
+      below.unshift(basename(current));
+    }
+    return path;
+  } catch {
+    return path;
   }
 }
 

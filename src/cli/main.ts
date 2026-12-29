@@ -851,16 +851,7 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
   const socketPath = controlSocketPath(stateDir);
   // Every workspace path the operator or the host hands over is spelled through the configured workspaceRoot first, so
   // a bind-mounted alias of it (the same folders under a second mount point) is the same workspace.
-  // A spelling failure (unreadable configured root) falls back to the caller's path: the
-  // daemon judges it, so unrelated commands still reach their own error instead of POLICY_DENIED.
-  const anchored = (path: string): string => {
-    try {
-      return spellThroughAnchor(runtimeConfig.workspaceRoot, path);
-    } catch {
-      return path;
-    }
-  };
-  const rawCwd = (): string => deps.cwd ?? process.cwd();
+  const anchored = (path: string): string => spellThroughAnchor(runtimeConfig.workspaceRoot, path);
   const named = parsed.workspace === undefined ? undefined : anchored(parsed.workspace);
   const cwd = (): string => anchored(deps.cwd ?? process.cwd());
   switch (command) {
@@ -909,17 +900,13 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
     case "broker":
       return runBrokerCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs });
     case "confinement":
-      // Audit/operator commands keep the caller's cwd spelling (not anchored): a session created
-      // before anchoring, under the old spelling, is still found during a mixed-version upgrade.
-      // Session-selection commands above (up/down/status/metrics/heal/mcp/acp) stay anchored so
-      // both spellings of a bind-mounted workspace are one session there.
-      return runConfinementCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs, policyPath: defaultPolicyPath(stateDir), stateDir, cwd: rawCwd(), image: runtimeConfig.image, now: resolved.now });
+      return runConfinementCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs, policyPath: defaultPolicyPath(stateDir), stateDir, cwd: cwd(), image: runtimeConfig.image, now: resolved.now });
     case "drift":
-      return runDriftCommand(parsed.words, { stateDir, cwd: rawCwd(), now: resolved.now, policyPath: defaultPolicyPath(stateDir) });
+      return runDriftCommand(parsed.words, { stateDir, cwd: cwd(), now: resolved.now, policyPath: defaultPolicyPath(stateDir) });
     case "break-glass":
-      return runBreakGlassCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs, cwd: rawCwd() });
+      return runBreakGlassCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs, cwd: cwd() });
     case "grant-dir":
-      return runGrantDirCommand(parsed.words, { socketPath, stateDir, send: resolved.send, timeoutMs: resolved.timeoutMs, cwd: rawCwd() });
+      return runGrantDirCommand(parsed.words, { socketPath, stateDir, send: resolved.send, timeoutMs: resolved.timeoutMs, cwd: cwd() });
     case "preflight":
       return runPreflightCommand(parsed.words, { ...resolved, socketPath });
     case "lease":

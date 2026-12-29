@@ -187,7 +187,7 @@ void test("an id whose first 8 characters another grant already has is drawn aga
   assert.deepEqual([first.id, second.id], ["dg-aaaaa1111111", "dg-bbbbb3333333"]);
 });
 
-void test("an injected newId that always collides fails bounded instead of spinning", (t) => {
+void test("a newId that keeps repeating a prefix fails instead of spinning", (t) => {
   const h = harness(t);
   const service = h.make({ newId: () => "dg-aaaaa1111111" });
   service.add(SESSION, h.workspace, { path: h.other, reason: "r" });

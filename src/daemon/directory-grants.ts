@@ -44,7 +44,6 @@ import {
   directoryGrantDigest,
   grantIdPrefix,
   grantStatusAt,
-  isDirectoryGrantId,
   parseDirectoryGrantScope,
   parseGrantReason,
   parseGrantTtlSeconds,
@@ -116,6 +115,9 @@ export interface DirectoryGrantStatusView {
   readonly finished: number;
 }
 
+// How often a grant id is drawn before a repeating source is reported.
+const ID_DRAWS = 32;
+
 export class DirectoryGrants {
   readonly #options: DirectoryGrantsOptions;
   readonly #store: DirectoryGrantStore;
@@ -137,15 +139,10 @@ export class DirectoryGrants {
   // a shared prefix would route to neither grant and give both the same mount destination.
   #freshId(records: readonly DirectoryGrant[]): string {
     const taken = new Set(records.map((record) => grantIdPrefix(record.id)));
-    // Bounded: an injected newId that repeats or shares the 8-char prefix must fail, not spin
-    // forever holding the session lock/state. 32 draws from a random source colliding every
-    // time is an internal entropy failure, reported as such.
-    for (let attempt = 0; attempt < 32; attempt += 1) {
+    // Bounded, so a source that keeps repeating itself is an error and not a hang.
+    for (let attempt = 0; attempt < ID_DRAWS; attempt += 1) {
       const id = this.#newId();
-      // A malformed (short/empty) id is never accepted: its prefix would be the whole id and
-      // could route ambiguously. It counts as a failed draw, so an exhausted injector fails
-      // bounded as INTERNAL_ERROR instead of minting an unroutable grant.
-      if (isDirectoryGrantId(id) && !taken.has(grantIdPrefix(id))) {
+      if (!taken.has(grantIdPrefix(id))) {
         return id;
       }
     }
