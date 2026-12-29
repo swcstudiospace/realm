@@ -243,6 +243,8 @@ Phase 40 gives Muse Code, Prime Agent and Grok Build host ids (`muse-code`, `pri
 | `prime-agent` | `settings.json` | `~/.prime/agent/` (`PRIME_AGENT_CODING_AGENT_DIR` is the directory itself) | `json-merge` | `mcpServers.realm` = `{type: "stdio", command: "realm", args: ["mcp", "--host", "prime-agent"]}` | observed (0.10.2) |
 | `grok-build` | `config.toml` | `~/.grok/` (none documented) | `toml-table` | `[mcp_servers.realm]` with `command`, a multi-line `args` array and `enabled = true`, the text `grok mcp add` writes | observed (1.0.77) |
 
+An entry Realm wrote that has since lost members (the same `command` and `args`, and nothing Realm would not have written) is still Realm's: a re-install restores it instead of refusing it as `foreign-content`. An entry with a changed value or an added member stays refused.
+
 Two optional members of the `json-merge` recipe exist for Muse Code only: `seed` writes top-level members (here `schema_version`, without which Muse refuses to run) only into a file Realm creates, never into an existing file, and `refuseIfPresent` refuses an install or reinstall as `foreign-content` while a rival top-level key (here the older `mcp_servers` spelling, which makes `muse mcp` fail with `ambiguous_user_key`) is present. The Grok Build text is the host's own canonical form, so a later `grok mcp add` leaves it byte-identical. The installers register the MCP server only: the Muse Code plugin bundle and the Prime Agent skill package stay manual steps. A Grok Build session that loads the shared Claude plugin bundle is attributed `claude` (GAP-40-01).
 
 ### Deferred hosts

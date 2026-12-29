@@ -4,7 +4,7 @@
 // canonicalize.ts.
 
 import { closeSync, constants, fstatSync, openSync, readlinkSync, realpathSync, statSync, type Stats } from "node:fs";
-import { isAbsolute, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { makeRealmError } from "../core/errors.js";
 
 // The directory that names an open descriptor's path on Linux. Without it, assertPinnedAt fails closed.
@@ -52,6 +52,49 @@ export function bindWorkspaceUnderPolicy(
     return root;
   }
   throw makeRealmError("POLICY_DENIED", "PATH_ESCAPE");
+}
+
+// The two filesystem reads spellThroughAnchor makes, so a test can describe a bind mount without the privilege to make one.
+export interface AnchorProbe {
+  readonly realpath: (path: string) => string;
+  readonly stat: (path: string) => { readonly dev: number; readonly ino: number };
+}
+
+const ANCHOR_PROBE: AnchorProbe = { realpath: (path) => realpathSync(path), stat: (path) => statSync(path) };
+
+// A bind mount shows one directory under two real paths, and realpath cannot tell them apart. When the absolute `path`
+// lies under a directory that is `anchor` itself (same device and inode) spelled another way, answers it spelled through
+// the anchor's real path, so one tree keeps one session id and passes the workspace ceiling. Every other path, one that
+// does not resolve included, comes back unchanged for the ordinary checks to judge. This only renames: it admits no
+// directory that is not already inside the anchor.
+export function spellThroughAnchor(anchor: string, path: string, probe: AnchorProbe = ANCHOR_PROBE): string {
+  if (!isAbsolute(path)) {
+    return path;
+  }
+  try {
+    const anchorPath = probe.realpath(anchor);
+    const realPath = probe.realpath(path);
+    const anchorStats = probe.stat(anchorPath);
+    if (isInsideRoot(new PinnedRoot(anchorPath, anchorStats.dev, anchorStats.ino), realPath)) {
+      return path;
+    }
+    const below: string[] = [];
+    for (let current = realPath; current !== dirname(current); current = dirname(current)) {
+      if (isSameFile(probe.stat(current), anchorStats)) {
+        const spelled = join(anchorPath, ...below);
+        // A second mount below the alias would make the two spellings name different things: keep the caller's.
+        return isSameFile(probe.stat(spelled), probe.stat(realPath)) ? spelled : path;
+      }
+      below.unshift(basename(current));
+    }
+    return path;
+  } catch {
+    return path;
+  }
+}
+
+function isSameFile(left: { readonly dev: number; readonly ino: number }, right: { readonly dev: number; readonly ino: number }): boolean {
+  return left.dev === right.dev && left.ino === right.ino;
 }
 
 // Returns the pinned root when requested names the same directory now, and throws POLICY_DENIED

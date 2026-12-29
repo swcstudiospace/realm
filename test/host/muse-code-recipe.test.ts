@@ -131,3 +131,36 @@ void test("HOSTID-01 muse-code: an old mcp_servers realm entry refuses install a
   assert.equal(readFileSync(r.file, "utf8"), old);
   assert.equal(treeHash(r.host.root), before);
 });
+
+void test("HOSTID-01 muse-code: an entry Realm wrote that lost `type` and `required` is repaired by a re-install", async (t) => {
+  const r = buildRig(t, DESCRIPTOR);
+  await r.adapter.install(r.env, { dryRun: false });
+  const trimmed = { command: "realm", args: ["mcp", "--host", "muse-code"] };
+  writeFileSync(r.file, render({ schema_version: 1, mcpServers: { realm: trimmed } }, MUSE_FORMAT));
+  await r.adapter.install(r.env, { dryRun: false });
+  assert.deepEqual(parseDoc(readFileSync(r.file, "utf8"))["mcpServers"], { realm: MUSE_RECIPE_ENTRY });
+  assert.equal((await r.adapter.status(r.env)).status, "installed");
+});
+
+void test("HOSTID-01 muse-code: an entry whose command, arguments or members the owner changed is still refused", async (t) => {
+  const r = buildRig(t, DESCRIPTOR);
+  await r.adapter.install(r.env, { dryRun: false });
+  for (const entry of [
+    { command: "realm", args: ["mcp"] },
+    { command: "other", args: ["mcp", "--host", "muse-code"] },
+    { command: "realm", args: ["mcp", "--host", "muse-code"], env: { A: "1" } },
+    { type: "stdio", required: true },
+  ]) {
+    const edited = render({ schema_version: 1, mcpServers: { realm: entry } }, MUSE_FORMAT);
+    writeFileSync(r.file, edited);
+    await assert.rejects(r.adapter.install(r.env, { dryRun: false }), refusedWith("foreign-content", "POLICY_DENIED"));
+    assert.equal(readFileSync(r.file, "utf8"), edited);
+  }
+});
+
+void test("HOSTID-01 muse-code: a trimmed entry Realm never wrote is not Realm's to repair", async (t) => {
+  const seed = render({ mcpServers: { realm: { command: "realm", args: ["mcp", "--host", "muse-code"] } } }, MUSE_FORMAT);
+  const r = buildRig(t, DESCRIPTOR, { seed });
+  await assert.rejects(r.adapter.install(r.env, { dryRun: false }), refusedWith("foreign-content", "POLICY_DENIED"));
+  assert.equal(readFileSync(r.file, "utf8"), seed);
+});

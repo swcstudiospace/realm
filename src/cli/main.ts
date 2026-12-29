@@ -33,6 +33,7 @@ import { defaultSpawnDaemon, launchFilteredDaemon, type SpawnDaemon } from "../d
 import { formatDiagnoseLine, startDiagnose } from "../daemon/diagnose.js";
 import { newCorrelationId } from "../observe/ids.js";
 import { defaultRunCommand, runChecks, type DoctorOptions } from "../doctor/checks.js";
+import { spellThroughAnchor } from "../fs/root.js";
 import { applySafeFixes, FixRefusal, type FixAction } from "../doctor/fix.js";
 import { runHeal } from "../doctor/heal.js";
 import { runtimeChecks } from "../doctor/runtime-checks.js";
@@ -848,13 +849,18 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
     pid: deps.pid ?? process.pid,
   };
   const socketPath = controlSocketPath(stateDir);
+  // Every workspace path the operator or the host hands over is spelled through the configured workspaceRoot first, so
+  // a bind-mounted alias of it (the same folders under a second mount point) is the same workspace.
+  const anchored = (path: string): string => spellThroughAnchor(runtimeConfig.workspaceRoot, path);
+  const named = parsed.workspace === undefined ? undefined : anchored(parsed.workspace);
+  const cwd = (): string => anchored(deps.cwd ?? process.cwd());
   switch (command) {
     case "ssh-session":
       return runSshSession(parsed.words, { env: deps.env, stateDir, socketPath, cwd: process.cwd(), protectedRoots: [runtimeRootsOf(runtimeConfig).secretRoot, runtimeRootsOf(runtimeConfig).sandboxStateRoot] }, sshSessionEntryOptions());
     case "up":
     case "mcp":
     case "acp": {
-      const workspaceRoot = parsed.workspace ?? deps.cwd ?? process.cwd();
+      const workspaceRoot = named ?? cwd();
       // Absolute POSIX path by string operations: node:path is outside the P6-D7 allowlist.
       if (!workspaceRoot.startsWith("/")) {
         return {
@@ -867,22 +873,22 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
         return runUp(resolved, socketPath, workspaceRoot, runtimeConfig.workspaceRoot);
       }
       if (command === "mcp") {
-        return runStdio("mcp", resolved, socketPath, workspaceRoot, parsed.host, parsed.reattach, parsed.workspace === undefined);
+        return runStdio("mcp", resolved, socketPath, workspaceRoot, parsed.host, parsed.reattach, named === undefined);
       }
       return runStdio("acp", resolved, socketPath, workspaceRoot, parsed.host, parsed.reattach);
     }
     case "down":
-      return runDown(resolved, socketPath, parsed.workspace ?? deps.cwd ?? process.cwd());
+      return runDown(resolved, socketPath, named ?? cwd());
     case "status":
-      return runStatus(resolved, socketPath, parsed.workspace ?? deps.cwd ?? process.cwd(), parsed.minimal);
+      return runStatus(resolved, socketPath, named ?? cwd(), parsed.minimal);
     case "metrics":
-      return runMetrics(resolved, socketPath, parsed.workspace ?? deps.cwd ?? process.cwd());
+      return runMetrics(resolved, socketPath, named ?? cwd());
     case "doctor":
       return parsed.words.length === 0
-        ? runDoctor(resolved, runtimeConfig, socketPath, parsed.workspace)
+        ? runDoctor(resolved, runtimeConfig, socketPath, named)
         : runDoctorFix(resolved, runtimeConfig, parsed.words[1] === "--dry-run");
     case "heal": {
-      const workspaceRoot = parsed.workspace ?? deps.cwd ?? process.cwd();
+      const workspaceRoot = named ?? cwd();
       return isAbsoluteWorkspace(workspaceRoot)
         ? runHealCommand(resolved, runtimeConfig, socketPath, workspaceRoot, parsed.words.includes("--dry-run"))
         : { exitCode: 2, stdout: "", stderr: "realm heal: the workspace root must be an absolute path (use --workspace <path>)\n" };
@@ -894,13 +900,13 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
     case "broker":
       return runBrokerCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs });
     case "confinement":
-      return runConfinementCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs, policyPath: defaultPolicyPath(stateDir), stateDir, cwd: deps.cwd ?? process.cwd(), image: runtimeConfig.image, now: resolved.now });
+      return runConfinementCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs, policyPath: defaultPolicyPath(stateDir), stateDir, cwd: cwd(), image: runtimeConfig.image, now: resolved.now });
     case "drift":
-      return runDriftCommand(parsed.words, { stateDir, cwd: deps.cwd ?? process.cwd(), now: resolved.now, policyPath: defaultPolicyPath(stateDir) });
+      return runDriftCommand(parsed.words, { stateDir, cwd: cwd(), now: resolved.now, policyPath: defaultPolicyPath(stateDir) });
     case "break-glass":
-      return runBreakGlassCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs, cwd: deps.cwd ?? process.cwd() });
+      return runBreakGlassCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs, cwd: cwd() });
     case "grant-dir":
-      return runGrantDirCommand(parsed.words, { socketPath, stateDir, send: resolved.send, timeoutMs: resolved.timeoutMs, cwd: deps.cwd ?? process.cwd() });
+      return runGrantDirCommand(parsed.words, { socketPath, stateDir, send: resolved.send, timeoutMs: resolved.timeoutMs, cwd: cwd() });
     case "preflight":
       return runPreflightCommand(parsed.words, { ...resolved, socketPath });
     case "lease":
