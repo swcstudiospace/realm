@@ -89,7 +89,7 @@ export function createAuditRepairer(deps: AuditRepairDeps): AuditRepairer {
 
   // Tells substrate what each published anchor says against the local copy. Returns the symptom an anchor proves, and
   // why the report failed when it did: the local check goes on without substrate, and the anchor is reported again.
-  async function reportAnchors(sessionId: string, projectId: string): Promise<{ readonly symptom?: AuditFence["symptom"]; readonly failed?: unknown }> {
+  async function reportAnchors(sessionId: string, projectId: string): Promise<{ readonly symptom?: AuditFence["symptom"]; readonly failed?: Error }> {
     const jobs = anchorJobsOfKind(stateDir, sessionId, "audit").filter((job) => job.state === "anchored" && !reported.has(job.receiptId));
     if (jobs.length === 0) {
       return {};
@@ -102,7 +102,7 @@ export function createAuditRepairer(deps: AuditRepairDeps): AuditRepairer {
     }
     const lines = content === undefined ? [] : splitAuditLines(content);
     let symptom: AuditFence["symptom"] | undefined;
-    let failed: unknown;
+    let failed: Error | undefined;
     for (const job of jobs) {
       const { lineCount, rootSha256 } = job.record;
       const verdict = content === undefined ? undefined : verifyAnchorRecord(content, job.record);
@@ -130,7 +130,7 @@ export function createAuditRepairer(deps: AuditRepairDeps): AuditRepairer {
           });
           reported.add(job.receiptId);
         } catch (error: unknown) {
-          failed = error;
+          failed = error instanceof Error ? error : new Error("the anchor report failed", { cause: error });
         }
       }
     }

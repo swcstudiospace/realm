@@ -12,7 +12,7 @@ import { fakeDataplane } from "../support/fake-dataplane.js";
 
 void test("a damaged chain is fenced until an operator reseals it with the proposed root, then appends verify again", async (t) => {
   const stateDir = mkdtempSync(join(tmpdir(), "realm-audit-"));
-  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
   const line = { sessionId: "s1", tool: "read", outcome: "ok" } as const;
   appendAudit(stateDir, line);
   appendAudit(stateDir, line);
@@ -26,7 +26,7 @@ void test("a damaged chain is fenced until an operator reseals it with the propo
   });
   const repairer = createAuditRepairer({ stateDir, client: fake.client, logger: createLogger({ sink: { write: () => true }, level: "error", now: () => new Date() }), now: () => new Date(0) });
   await repairer.detect({ sessionId: "s1", workspaceRoot: "/work/p" });
-  assert.throws(() => appendAudit(stateDir, line));
+  assert.throws(() => { appendAudit(stateDir, line); });
   assert.equal(readFileSync(file, "utf8"), damaged);
 
   await repairer.advanceFenced();
@@ -38,7 +38,7 @@ void test("a damaged chain is fenced until an operator reseals it with the propo
 
   const stored = fake.records.get("case");
   assert.ok(stored);
-  fake.records.set("case", { ...stored, state: "resealed", data: { ...stored.data, newSegmentRoot: prepared[0]?.payload["newSegmentRoot"] } });
+  fake.records.set("case", { ...stored, state: "resealed", data: { ...stored.data, newSegmentRoot: prepared[0].payload["newSegmentRoot"] } });
   await repairer.advanceFenced();
   appendAudit(stateDir, line);
   const check = verifyAuditFile(file);
@@ -58,7 +58,7 @@ function damaged(stateDir: string): string {
 
 void test("Given a crash after quarantine, When restarted, Then no new entry is appended to the damaged segment.", async (t) => {
   const stateDir = mkdtempSync(join(tmpdir(), "realm-audit-"));
-  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
   const file = damaged(stateDir);
   const fake = fakeDataplane({
     create: (_feature, input) => ({ key: "case", state: "detected", data: input }),
@@ -71,13 +71,13 @@ void test("Given a crash after quarantine, When restarted, Then no new entry is 
   const restarted = createAuditRepairer(deps);
   await restarted.detect({ sessionId: "s1", workspaceRoot: "/work/p" });
   await restarted.advanceFenced();
-  assert.throws(() => appendAudit(stateDir, entry));
+  assert.throws(() => { appendAudit(stateDir, entry); });
   assert.equal(readFileSync(file, "utf8"), before);
 });
 
 void test("an unreadable chain resealed by an operator gets a genesis segment", async (t) => {
   const stateDir = mkdtempSync(join(tmpdir(), "realm-audit-"));
-  t.after(() => rmSync(stateDir, { recursive: true, force: true }));
+  t.after(() => { rmSync(stateDir, { recursive: true, force: true }); });
   appendAudit(stateDir, entry);
   const file = auditFileOf(stateDir, "s1");
   writeAuditFence(stateDir, "s1", { projectId: "p", symptom: "unreadable", lastGoodSeq: 0, headDigest: "0".repeat(64), gapToSeq: 0, at: new Date(0).toISOString() });

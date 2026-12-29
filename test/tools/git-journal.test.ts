@@ -13,7 +13,7 @@ const ok = (stdout: string) => ({ exitCode: 0, stdout, stderr: "" });
 
 void test("a push journals the remote, ref and commits, and a rejected one that moved nothing is voided", async (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "realm-git-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => { rmSync(root, { recursive: true, force: true }); });
   const journalled: unknown[] = [];
   let pushExit = 1;
   let voided = 0;

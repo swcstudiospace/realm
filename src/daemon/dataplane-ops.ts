@@ -128,7 +128,7 @@ export function startDaemonDataplane(deps: DaemonDataplaneDeps): DaemonDataplane
     return running;
   };
   const interval = deps.intervalMs ?? DATAPLANE_TICK_MS;
-  const timer = interval > 0 ? setInterval(() => void tick().catch(() => logger.warn("dataplane.pass_failed")), interval) : undefined;
+  const timer = interval > 0 ? setInterval(() => void tick().catch(() => { logger.warn("dataplane.pass_failed"); }), interval) : undefined;
   timer?.unref();
 
   return {

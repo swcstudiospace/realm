@@ -64,7 +64,7 @@ void test("a write under a review path is held until approved, then applied with
   assert.equal(await admitted.committed(), null);
   const last = calls.at(-1);
   assert.equal(last?.args["action"], "apply");
-  assert.deepEqual(last?.args["input"], { observedDigest: sha("new") });
+  assert.deepEqual(last.args["input"], { observedDigest: sha("new") });
 });
 
 void test("an approval found already applied after a restart is recorded, one the file moved past is marked stale", async (t) => {

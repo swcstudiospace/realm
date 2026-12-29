@@ -14,7 +14,7 @@ import { fakeDataplane } from "../support/fake-dataplane.js";
 
 void test("Given a crash after adoption, When resumed, Then losing forks are reaped once.", async (t) => {
   const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-fork-")));
-  t.after(() => rmSync(base, { recursive: true, force: true }));
+  t.after(() => { rmSync(base, { recursive: true, force: true }); });
   const stateDir = join(base, "state");
   const origin = join(base, "project");
   mkdirSync(origin);

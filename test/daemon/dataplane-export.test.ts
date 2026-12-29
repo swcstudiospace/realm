@@ -12,7 +12,7 @@ const states: Record<string, string> = { claim: "scanning", flag: "flagged", rel
 
 void test("only the scanned bytes are delivered, and a secret is held back until an operator releases it", async (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "realm-export-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => { rmSync(root, { recursive: true, force: true }); });
   writeFileSync(join(root, "clean.txt"), "hello");
   writeFileSync(join(root, "key.txt"), `AKIA${"A".repeat(16)}`);
   const fake = fakeDataplane({
@@ -41,7 +41,7 @@ void test("only the scanned bytes are delivered, and a secret is held back until
 
 void test("Given a release is retried, When the destination already has the digest, Then no second copy is made.", async (t) => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "realm-export-")));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  t.after(() => { rmSync(root, { recursive: true, force: true }); });
   writeFileSync(join(root, "clean.txt"), "hello");
   const fake = fakeDataplane({
     create: (_feature, input) => ({ key: String(input["path"]), state: "quarantined", data: input }),
