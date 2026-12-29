@@ -23,6 +23,8 @@ export interface DataplanePorts {
   // Replaces the running sandbox's network policy with exactly these rules and waits for it to load. Throws when it could not.
   readonly applyEgress: (rules: readonly EgressRule[]) => Promise<void>;
   readonly now: () => number;
+  // Told what a round could not do (for example a swallowed settle failure). It must not throw.
+  readonly onError?: (error: unknown) => void;
 }
 
 export interface Confined {

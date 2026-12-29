@@ -473,13 +473,14 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
       const known = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(remoteSha) ? remoteSha : undefined;
       const scratch = `refs/realm-pull-check/${branch}`;
       let scratchFetched = false;
+      // The commit ls-remote named and the rewrite judged, when it is local: the merge below
+      // takes exactly it, never a tracking ref a fetch could move to a different commit.
+      let pinned: string | undefined;
       try {
         await rewrite(async () => {
           if (known !== undefined && (await run(["cat-file", "-e", `${known}^{commit}`])).exitCode === 0) {
+            pinned = known;
             return changedFiles(run, [`HEAD...${known}`]);
-          }
-          if ((await run(["cat-file", "-e", `${tracking}^{commit}`])).exitCode === 0) {
-            return changedFiles(run, [`HEAD...${tracking}`]);
           }
           // The commit is nowhere local yet: fetch only to a scratch ref the merge below promotes
           // to the tracking ref once admitted, and the denial path deletes.
@@ -503,6 +504,9 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
         }
         await run(["update-ref", "-d", scratch]).catch(() => undefined);
         return merged;
+      }
+      if (pinned !== undefined) {
+        return run(["merge", "--ff-only", pinned]);
       }
       const fetched = await run(["fetch", "--no-recurse-submodules", url, `+refs/heads/${branch}:${tracking}`]);
       if (fetched.exitCode !== 0) {

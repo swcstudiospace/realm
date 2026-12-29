@@ -134,6 +134,12 @@ export class ExecSteering {
       return;
     }
     if (exec.retry === "resync") {
+      // Substrate's record decides: adopt its sequence before acting, so a freeze (or a later
+      // stop) is not replayed with a stale local seq substrate has already moved past.
+      const storedSeq = stored.data["directiveSeq"];
+      if (typeof storedSeq === "number") {
+        exec.seq = storedSeq;
+      }
       if (stored.state === "paused") {
         await this.#signal(execId, "STOP");
         exec.state = "paused";
@@ -241,10 +247,12 @@ export class ExecSteering {
       } else if (exec.state === "pausing" || exec.state === "paused") {
         await this.#stop(execId, exec, exec.seq + 1, "the exec deadline passed while paused");
       }
-    } catch {
+    } catch (error: unknown) {
       // No failure may drop tracking of a possibly paused exec: a transport or sandbox error is
       // indistinguishable from a programming error here, so every failure falls through to the
       // retry below, which keeps a paused or terminating exec listed until it is reaped.
+      // Surface it first, so a persistent defect in this path is not retried silently forever.
+      this.#ports.onError?.(error);
     }
     // A kill that did not go through stays listed and is retried each round until substrate has the exec reaped.
     if (exec.state === "running" || exec.state === "exited") {

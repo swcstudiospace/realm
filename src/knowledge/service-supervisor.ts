@@ -37,6 +37,8 @@ export class ServiceSupervisor {
   readonly #file: StateFile;
   // Refuses a command the confinement in force does not admit.
   readonly #admit: (argv: readonly string[]) => Promise<void>;
+  // Units whose stop note this process has already emitted: ticks must not repeat it.
+  readonly #stopNoted = new Set<string>();
 
   constructor(ports: DataplanePorts, file: StateFile, admit: (argv: readonly string[]) => Promise<void>) {
     this.#ports = ports;
@@ -118,7 +120,16 @@ export class ServiceSupervisor {
   }
 
   async #requestStop(unit: string): Promise<void> {
-    await this.#ports.client.emit(this.#ports.sessionId, "note", "service stop requested", { action: "realm.service.stop", unit });
+    if (this.#stopNoted.has(unit)) {
+      return;
+    }
+    this.#stopNoted.add(unit);
+    try {
+      await this.#ports.client.emit(this.#ports.sessionId, "note", "service stop requested", { action: "realm.service.stop", unit });
+    } catch (error: unknown) {
+      this.#stopNoted.delete(unit);
+      throw error;
+    }
   }
 
   async #kill(name: string): Promise<void> {

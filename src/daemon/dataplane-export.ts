@@ -79,7 +79,9 @@ function workspaceBytes(request: ExportRequest): Buffer {
 function makeDirectories(dir: string): boolean {
   // A ".." component is refused outright, never resolved lexically: after a symlink it names a
   // different directory than the lexical parent, so no ancestor check may be trusted for it.
-  if (dir.split("/").includes("..")) {
+  // Split on either separator, on every platform: a destination spelling its escapes
+  // with the other platform's separator must not slip the refusal past dirname recursion.
+  if (dir.split(/[\\/]+/).includes("..")) {
     return false;
   }
   const parent = dirname(dir);
@@ -235,7 +237,8 @@ export function createExports(deps: ExportDeps): Exports {
       writeFileSync(`${blobOf(digest)}.tmp`, content, { mode: 0o600 });
       renameSync(`${blobOf(digest)}.tmp`, blobOf(digest));
       writing.set(digest, (writing.get(digest) ?? 0) + 1);
-      let item: Held;
+      let item: Held | undefined;
+      let recorded = false;
       try {
         const { key } = recordOf(
           await client.create(FEATURE, {
@@ -249,6 +252,7 @@ export function createExports(deps: ExportDeps): Exports {
         );
         item = { key, sessionId: request.sessionId, digest, destination };
         writeStateRecord(heldOf(key), item);
+        recorded = true;
       } finally {
         const others = (writing.get(digest) ?? 1) - 1;
         if (others === 0) {
@@ -256,11 +260,23 @@ export function createExports(deps: ExportDeps): Exports {
         } else {
           writing.set(digest, others);
         }
-        // A refused or failed export leaves no bytes behind.
-        prune(digest);
+        if (item === undefined) {
+          // No substrate record was created: a refused or failed export leaves no bytes.
+          prune(digest);
+        } else if (!recorded) {
+          // Substrate now references this digest: never prune the bytes from under it.
+          // Retry the held record once, and keep a writing marker so sweep spares the blob.
+          try {
+            writeStateRecord(heldOf(item.key), item);
+          } catch {
+            writing.set(digest, (writing.get(digest) ?? 0) + 1);
+          }
+        }
       }
-      const { record, findings, delivered } = await advance(item);
-      return { artefact: item.key, digest, state: record.state, findings, delivered };
+      // Reaching here means the try block completed, so item and its held record exist.
+      const heldItem = item as Held;
+      const { record, findings, delivered } = await advance(heldItem);
+      return { artefact: heldItem.key, digest, state: record.state, findings, delivered };
     },
     async tick() {
       const { items, damaged } = held();

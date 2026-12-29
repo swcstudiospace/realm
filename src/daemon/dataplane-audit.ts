@@ -17,6 +17,8 @@ export interface AuditRepairDeps {
   readonly client: DataplaneClient;
   readonly logger: Logger;
   readonly now: () => Date;
+  // When it answers true advanceFenced winds down instead of issuing further writes.
+  readonly isStopped?: () => boolean;
 }
 
 export interface AuditRepairSession {
@@ -206,6 +208,9 @@ export function createAuditRepairer(deps: AuditRepairDeps): AuditRepairer {
     },
     async advanceFenced() {
       for (const sessionId of fencedSessions(stateDir)) {
+        if (deps.isStopped?.() === true) {
+          return;
+        }
         try {
           const fence = readAuditFence(stateDir, sessionId);
           if (fence !== undefined) {

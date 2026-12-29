@@ -114,6 +114,7 @@ export function createForkRaces(deps: ForkRaceDeps): ForkRaces {
   };
 
   async function reap(race: Race, keep: string | undefined): Promise<void> {
+    const forkIds = race.forks.map((fork) => fork.sessionId);
     for (const fork of [...race.forks]) {
       if (fork.sessionId === keep) {
         continue;
@@ -126,6 +127,9 @@ export function createForkRaces(deps: ForkRaceDeps): ForkRaces {
     }
     rmSync(fileOf(race.race), { force: true });
     originTold.delete(race.race);
+    for (const sessionId of forkIds) {
+      unstartedTold.delete(sessionId);
+    }
   }
 
   // Puts the winner's tree in the origin workspace through the checkpoint library, unless the origin moved.

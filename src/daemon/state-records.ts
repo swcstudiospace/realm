@@ -16,6 +16,8 @@ export function readStateRecords<T>(dir: string, complete: (value: Record<string
   try {
     names = readdirSync(dir);
   } catch {
+    // A directory that cannot be listed may hold records: damaged, not empty.
+    unreadable();
     return [];
   }
   const records: T[] = [];
