@@ -247,7 +247,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
         }
       });
   runtime?.start();
-  // Tool receipts (opt-in): every finished call is reported in the background.
+  // Tool receipts (opt-in): every validated call is reported in the background.
   const receipts = options.substrate?.receipts === true ? createReceiptSink(options.substrate) : undefined;
   const dispatcher = new ToolDispatcher({
     sessionId: options.sessionId,

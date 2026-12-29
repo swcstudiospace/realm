@@ -1,5 +1,5 @@
-// Tool receipts (CDP-158-05, opt-in): each finished ToolDispatcher call is reported to substrate as a `tool.receipt`
-// event. Only the tool, outcome, duration, argument key names and digests leave the daemon, never an argument or a
+// Tool receipts (CDP-158-05, opt-in): each ToolDispatcher call that passes validation is reported to substrate as a
+// `tool.receipt` event. Only the tool, outcome, duration, argument key names and digests leave the daemon, never an argument or a
 // result. Delivery is in the background over a bounded queue: it never fails or delays a call, and what is lost is
 // counted and reported when the session closes.
 
@@ -90,12 +90,15 @@ export function createReceiptSink(config: SubstrateConfig, report: (line: string
         return;
       }
       closed = true;
-      const bound = setTimeout(() => {
-        dropped += queue.length;
-        queue.length = 0;
-      }, config.timeoutMs ?? CLOSE_BOUND_MS);
-      await sending;
+      let bound: NodeJS.Timeout | undefined;
+      const expired = new Promise<void>((resolve) => {
+        bound = setTimeout(resolve, config.timeoutMs ?? CLOSE_BOUND_MS);
+      });
+      await Promise.race([sending, expired]);
       clearTimeout(bound);
+      // What is still queued, or in flight, at the bound is counted as not delivered.
+      dropped += queue.length + (sending === undefined ? 0 : 1);
+      queue.length = 0;
       if (dropped > 0) {
         report(`realm: ${String(dropped)} tool receipts were not delivered to substrate`);
       }

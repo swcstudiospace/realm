@@ -159,7 +159,7 @@ export interface ToolDispatcherDeps {
   readonly dataplane?: DataplaneGate;
   // The live data plane of the session (epoch confinement and exec steering). Absent unless the operator opted in.
   readonly runtime?: DataplaneRuntime;
-  // Told of every finished call, under a call_id that starts with its correlation id (CDP-158-05). Absent unless the operator opted in.
+  // Told of every validated call, under a call_id that starts with its correlation id (CDP-158-05). Absent unless the operator opted in.
   readonly receipts?: ReceiptSink;
   // The daemon-side git runner (P-SPE-26, ruling B): one constructed git argv in the bound
   // workspace, run host-side. Absent, the git tool refuses POLICY_DENIED (not configured).

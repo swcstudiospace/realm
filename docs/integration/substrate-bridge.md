@@ -141,7 +141,8 @@ alone would add no containment.
 ## Tool receipts
 
 With the bridge configured, `REALM_SUBSTRATE_RECEIPTS=1` (off by default, independent of the data plane) reports every
-finished tool call to substrate as a `tool.receipt` event: the tool (`realm_<tool>`), its outcome, start and duration,
+tool call that passes validation to substrate as a `tool.receipt` event (a call refused before that, such as a malformed
+one, is not reported): the tool (`realm_<tool>`), its outcome, start and duration,
 the argument key names, and sha256 digests of the arguments and the result, never their values. The receipt's `call_id`
 is `<correlation id>.<random UUID>`, so calls that reuse a correlation id keep separate receipts. Reporting runs in the
 background and never fails or delays a call; at most 256 receipts wait,
