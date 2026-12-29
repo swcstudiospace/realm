@@ -133,11 +133,6 @@
       "reason": "Phase 92 test-only seam: inclusion proof shape returned by buildMerkleInclusionProof; referenced only by tests"
     },
     {
-      "file": "src/audit/chain.ts",
-      "name": "verifyAuditFile",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
       "file": "src/audit/reconcile.ts",
       "name": "RECONCILE_PROGRESS_FILE",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
@@ -155,11 +150,6 @@
     {
       "file": "src/audit/reconcile.ts",
       "name": "pairingKey",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/audit/redact.ts",
-      "name": "SECRET_VALUE_PATTERNS",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
@@ -859,11 +849,6 @@
     },
     {
       "file": "src/runtime/session-execution.ts",
-      "name": "AGENTOS_WORKLOAD_BINARY",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/runtime/session-execution.ts",
       "name": "HardeningFailedError",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
@@ -1418,11 +1403,6 @@
       "reason": "Phase 93 test-only seam: the deterministic cadence receipt id, pinned by tests; the ledger composes it in-module"
     },
     {
-      "file": "src/audit/checkpoint-chain.ts",
-      "name": "anchorJobsOfKind",
-      "reason": "Phase 93 test-only seam: the per-kind queue fold; tests pin cadence job partitioning through it"
-    },
-    {
       "file": "src/cli/ssh-broker.ts",
       "name": "StartBrokerOptions",
       "reason": "V18-FDPASS test-only seam: the broker start options named by the ssh-session fake starter; src importers pass options inline (Phase 101 broker pivot)"
@@ -1466,11 +1446,6 @@
       "file": "src/daemon/git-broker.ts",
       "name": "createGitBroker",
       "reason": "Realm 20 E9 legacy front: the Phase 106 gitCredentials broker as a thin adapter over the generic broker (src/daemon/broker-core.ts), kept so the shipped git broker contract and its tests decide identically; the composition root builds the generic broker from the whole registry, so only tests build the front"
-    },
-    {
-      "file": "src/core/budgets.ts",
-      "name": "BUDGET_RANGES",
-      "reason": "Realm 20 E15 test-only seam: the budget dimension ranges as inspectable data; test/core/budgets.test.ts pins them to src/core/policy.schema.json, the hardening profile and the exec runner bound so the three copies cannot drift"
     },
     {
       "file": "src/cli/lease.ts",
@@ -1551,6 +1526,61 @@
       "file": "src/daemon/lease-service.ts",
       "name": "FenceGuardInput",
       "reason": "D-1306 test-only seam: the guard input shape, referenced by the lease service tests"
+    },
+    {
+      "file": "src/daemon/swarm-receiver.ts",
+      "name": "signSwarmCall",
+      "reason": "D-1306 test-only seam: test/daemon/swarm-receiver.test.ts pins the signature to the swarm checkout's HMAC encoding"
+    },
+    {
+      "file": "src/daemon/swarm-receiver.ts",
+      "name": "createSwarmReceiver",
+      "reason": "D-1306 test-only seam: drives the receiver with an injected invoke; production builds it through swarmReceiverFor"
+    },
+    {
+      "file": "src/knowledge/dataplane-client.ts",
+      "name": "DataplaneReply",
+      "reason": "D-1306 test-only seam: the reply shape the fake data plane client returns"
+    },
+    {
+      "file": "src/tools/workspace.ts",
+      "name": "editWorkspaceFile",
+      "reason": "D-1306 test-only seam: the anchored edit (planEdit then writeWorkspaceFile) the workspace tests pin; the dispatcher runs the two steps around the data plane gate"
+    },
+    {
+      "file": "src/daemon/dataplane-control.ts",
+      "name": "DataplaneControlContext",
+      "reason": "D-1306 test-only seam: the control method's context shape, built by its tests"
+    },
+    {
+      "file": "src/daemon/dataplane-ops.ts",
+      "name": "DaemonDataplaneDeps",
+      "reason": "D-1306 test-only seam: the daemon pass dependencies, built by its tests"
+    },
+    {
+      "file": "src/daemon/dataplane-ops.ts",
+      "name": "DaemonDataplane",
+      "reason": "D-1306 test-only seam: the daemon pass shape, referenced by its tests"
+    },
+    {
+      "file": "src/knowledge/dataplane-ports.ts",
+      "name": "SandboxResult",
+      "reason": "D-1306 test-only seam: the sandbox port result, returned by the fake ports"
+    },
+    {
+      "file": "src/knowledge/dataplane-ports.ts",
+      "name": "RuntimeState",
+      "reason": "D-1306 test-only seam: the persisted runtime state shape, referenced by its tests"
+    },
+    {
+      "file": "src/knowledge/dataplane.ts",
+      "name": "AdmittedWrite",
+      "reason": "D-1306 test-only seam: the admitted write shape, referenced by the gate tests"
+    },
+    {
+      "file": "src/tools/dispatch.ts",
+      "name": "ToolDispatcherDeps",
+      "reason": "D-1306 test-only seam: the dispatcher dependencies, built by the data plane dispatch tests"
     }
   ]
 }

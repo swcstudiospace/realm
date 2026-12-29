@@ -27,6 +27,7 @@ import type { StateSnapshot } from "../core/state-machine.js";
 import type { GateOutcome } from "../lifecycle/mutation-gate.js";
 import { execRefusalCode, waitLeavingConnecting } from "./state-wait.js";
 import { isAllowlistedRemote, parseGitRemote } from "./git-remote.js";
+import type { JournalledPush, PushDetail } from "../knowledge/dataplane.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
 import { assertCredentialAccess } from "../fs/credentials.js";
 import type { PinnedRoot } from "../fs/root.js";
@@ -138,6 +139,8 @@ export interface GitToolDeps {
   readonly runGit?: GitRunner;
   // The confinement phase's path scope (FF-C-5), as the file tools ask it: throws POLICY_DENIED outside it.
   readonly admitPath?: (relPath: string) => void;
+  // Under the data plane, a push is journalled before it runs; `unchanged` records one that moved nothing.
+  readonly journalPush?: (push: PushDetail) => Promise<JournalledPush>;
   // The dispatcher's audit pair for this call: admission before execute, result after.
   readonly audited: (path: string, execute: () => Promise<GitValue>) => Promise<GitValue>;
 }
@@ -302,6 +305,38 @@ async function assertRecordable(deps: GitToolDeps, params: GitParams, run: (argv
   return undefined;
 }
 
+// Journals what a push will move before running it, and records one that left the remote ref as it was. A remote whose
+// ref cannot be read is not pushed to: the journal could not say what to undo.
+async function journalled(
+  journal: (push: PushDetail) => Promise<JournalledPush>,
+  push: Omit<PushDetail, "before">,
+  url: string,
+  run: (argv: readonly string[]) => Promise<GitRunOutcome>,
+  execute: () => Promise<GitRunOutcome>,
+): Promise<GitRunOutcome> {
+  const remoteHead = async (): Promise<{ readonly listed: GitRunOutcome; readonly head: string | undefined }> => {
+    const listed = await run(["ls-remote", url, push.ref]);
+    const head = listed.stdout.split(/\s/, 1)[0];
+    return { listed, head: listed.exitCode !== 0 ? undefined : head === undefined || head === "" ? "0".repeat(push.after.length) : head };
+  };
+  const { listed, head: before } = await remoteHead();
+  if (before === undefined) {
+    return listed;
+  }
+  const entry = await journal({ ...push, before });
+  let outcome: GitRunOutcome | undefined;
+  try {
+    outcome = await execute();
+    return outcome;
+  } finally {
+    // A failed push may still have reached the remote, so the remote decides. Unread or unrecorded, the entry stands.
+    const moved = outcome?.exitCode === 0 ? before !== push.after : (await remoteHead().catch(() => undefined))?.head !== before;
+    if (!moved) {
+      await entry.unchanged().catch(() => undefined);
+    }
+  }
+}
+
 // Executes one git call between the dispatcher's audit pair. The pre-admission stage resolves
 // what the audit summary and the network gate need (current branch, origin URL) with read-only
 // git invocations; the admitted stage runs exactly one op argv.
@@ -401,7 +436,9 @@ export async function executeGitCall(deps: GitToolDeps, params: GitParams): Prom
       // An empty source would make the refspec delete the remote branch.
       throw makeRealmError("POLICY_DENIED");
     }
-    const pushed = await run(["push", "--no-recurse-submodules", url, `${commit}:refs/heads/${branch}`]);
+    const ref = `refs/heads/${branch}`;
+    const push = (): Promise<GitRunOutcome> => run(["push", "--no-recurse-submodules", url, `${commit}:${ref}`]);
+    const pushed = deps.journalPush === undefined ? await push() : await journalled(deps.journalPush, { remote: `${remote.host}/${remote.repo}`, ref, after: commit }, url, run, push);
     if (pushed.exitCode === 0) {
       // Best-effort only (F-12): the push already succeeded remotely, so a
       // failed or refused tracking-ref update must not report the push as failed.

@@ -99,6 +99,11 @@
       "owner": "SPE-47110",
       "expires": "2027-06-30"
     },
+    "src/effects": {
+      "reason": "New with the substrate data plane (ADR 0033); floor it from a CI measurement",
+      "owner": "substrate-phase-165",
+      "expires": "2027-06-30"
+    },
     "src/events": {
       "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry",
       "owner": "SPE-47110",

@@ -48,6 +48,12 @@ export interface SubstrateConfig {
   readonly url: string;
   readonly token?: string;
   readonly timeoutMs?: number;
+  // The operator opted this daemon into the substrate data plane (REALM_SUBSTRATE_DATAPLANE="1"): its write, push and
+  // credential gates then ask substrate and refuse when it does not answer (src/knowledge/dataplane.ts).
+  readonly dataplane?: boolean;
+  // The substrate surface of the agent whose writes this daemon makes (REALM_SUBSTRATE_WRITER_SURFACE). A change held
+  // for review may not be approved by it; unset, only an operator may approve.
+  readonly writerSurface?: string;
 }
 
 const DEFAULT_TIMEOUT_MS = 5_000;
@@ -106,14 +112,15 @@ export function resolveSubstrateConfig(env: EnvironmentLike): SubstrateConfig | 
   if (env[SUBSTRATE_ALLOW_LOOPBACK_BEARER_ENV] !== "1") {
     return undefined;
   }
-  return { url: parsed.href, token };
+  if (env["REALM_SUBSTRATE_DATAPLANE"]?.trim() !== "1") {
+    return { url: parsed.href, token };
+  }
+  const writerSurface = env["REALM_SUBSTRATE_WRITER_SURFACE"]?.trim();
+  return { url: parsed.href, token, dataplane: true, ...(writerSurface === undefined || writerSurface === "" ? {} : { writerSurface }) };
 }
 
-// One lessons search against substrate memory: initialize, then tools/call
-// memory_search{query, limit: 20}, normalized to the local search hit shape (at most
-// 20 hits, 200-character whitespace-collapsed excerpts). The whole exchange is bound
-// by the config timeout (5 s in production) through withTimeout, with an abort of the
-// underlying fetch at the same deadline. Throws only catalogue RealmErrors.
+// One lessons search against substrate memory: tools/call memory_search{query, limit: 20}, normalized to the local
+// search hit shape (at most 20 hits, 200-character whitespace-collapsed excerpts). Throws only catalogue RealmErrors.
 export async function searchSubstrateLessons(
   config: SubstrateConfig | undefined,
   query: string,
@@ -125,13 +132,20 @@ export async function searchSubstrateLessons(
   if (query.trim() === "") {
     throw makeRealmError("SCHEMA_INVALID");
   }
+  return { hits: hitsOf(await callSubstrateTool(config, "memory_search", { query, limit: SEARCH_MAX_HITS })) };
+}
+
+// One tool call against substrate: initialize, then tools/call, returning the tool result. The whole exchange is bound
+// by the config timeout (5 s in production) through withTimeout, with an abort of the underlying fetch at the same
+// deadline. Throws only catalogue RealmErrors.
+export async function callSubstrateTool(config: SubstrateConfig, name: string, args: Readonly<Record<string, unknown>>): Promise<unknown> {
   const timeoutMs = config.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const controller = new AbortController();
   const abortTimer = setTimeout(() => {
     controller.abort();
   }, timeoutMs);
   try {
-    return await withTimeout(exchange(config, query, controller.signal), timeoutMs, "TOOL_TIMEOUT");
+    return await withTimeout(exchange(config, name, args, controller.signal), timeoutMs, "TOOL_TIMEOUT");
   } catch (error: unknown) {
     if (error instanceof RealmError && error.code === "TOOL_TIMEOUT") {
       throw makeRealmError("REALM_NOT_ACTIVE", "TOOL_TIMEOUT");
@@ -152,7 +166,7 @@ export async function searchSubstrateLessons(
 
 // The two-POST stateless exchange. No session id is read from the initialize reply
 // or sent back: substrate's streamable HTTP transport is stateless per request.
-async function exchange(config: SubstrateConfig, query: string, signal: AbortSignal): Promise<KnowledgeSearchValue> {
+async function exchange(config: SubstrateConfig, name: string, args: Readonly<Record<string, unknown>>, signal: AbortSignal): Promise<unknown> {
   await rpc(config, signal, {
     jsonrpc: "2.0",
     id: 1,
@@ -163,13 +177,12 @@ async function exchange(config: SubstrateConfig, query: string, signal: AbortSig
       clientInfo: { name: "realm", version: packageVersion() },
     },
   });
-  const reply = await rpc(config, signal, {
+  return rpc(config, signal, {
     jsonrpc: "2.0",
     id: 2,
     method: "tools/call",
-    params: { name: "memory_search", arguments: { query, limit: SEARCH_MAX_HITS } },
+    params: { name, arguments: args },
   });
-  return { hits: hitsOf(reply) };
 }
 
 // One JSON-RPC POST, returning the reply's result. HTTP 401/403, a JSON-RPC error
@@ -332,7 +345,7 @@ function hitsOf(result: unknown): KnowledgeSearchHit[] {
 
 // The JSON a tools/call result carries: the first text content block parsed as JSON,
 // else a structuredContent member. Text that is not JSON is no payload.
-function toolPayload(result: Record<string, unknown>): unknown {
+export function toolPayload(result: Record<string, unknown>): unknown {
   const content = result["content"];
   if (Array.isArray(content)) {
     for (const block of content) {
