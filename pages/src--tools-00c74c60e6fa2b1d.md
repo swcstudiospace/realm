@@ -1,39 +1,40 @@
-<!-- openwiki:v1 {"module":"src/tools","sourcesHash":"aaadaf04048a7fa01604559a1c77d4e2e70899757185cf0e5a91961b7005bd6e","sourceSha":"5310ee6a7f0d5f165ba218a1ba00a077369042c7","sources":["src/tools/dispatch.ts","src/tools/git-remote.ts","src/tools/git.ts","src/tools/state-wait.ts","src/tools/workspace.ts"]} -->
+<!-- openwiki:v1 {"module":"src/tools","sourcesHash":"ff47a3b99eb06864d32f7c9f8062aad884f36b67ce7888851d64fcbe4fc8a045","sourceSha":"59b9bd6d8ff248c81b5011e28e43e12ddb18480b","sources":["src/tools/dispatch.ts","src/tools/git-remote.ts","src/tools/git.ts","src/tools/state-wait.ts","src/tools/workspace.ts"]} -->
 # src/tools
 
 > Written by a model from the files listed below. Whoever can change those files can influence this text: check a claim in the code before relying on it.
 
-This part routes validated tool calls to file, execution, checkpoint, rollback, healing, knowledge, and git handlers, returning structured done or refused outcomes.
+This module dispatches validated tool calls to file, execution, checkpoint, knowledge, rollback, healing, and git handlers for a bound session.
 
 ## Interface
 
-- `src/tools/dispatch.ts` exports `ToolDispatcher`, `ToolDispatcherDeps`, `DispatcherController`, `ToolOutcome`, `CallLease`, `TOOL_CALL_TIMEOUT_MS`, `StatusValue`, `CheckpointToolValue`, `CheckpointListItem`, `CheckpointListValue`, `RollbackToolValue`, `RefusalEnvelope`, and `parseRefusal`. `ToolDispatcher.call(raw, context)` validates context, then `#run` branches on the single key of the validated `ToolCall` to private handlers.
-- `src/tools/workspace.ts` exports `writeWorkspaceFile`, `readWorkspaceFile`, `listWorkspaceDir`, `editWorkspaceFile`, `planEdit`, `currentSha256`, `WorkspaceDeps`, `WriteOutcome`, `AuditSink`, `PreWriteObservation`, and `PreWriteHook`. The dispatcher calls these for `read`, `write`, `edit`, and `list`; `planEdit` also feeds the dataplane-gated write path.
-- `src/tools/git.ts` exports `executeGitCall`, `gitClassOf`, `GitToolDeps`, `GitController`, `GitRunner`, `GitRunOutcome`, `GitValue`, and `GitClass`. The dispatcher calls `executeGitCall` with an `audited` callback that supplies its audit pair.
-- `src/tools/git-remote.ts` exports `parseGitRemote`, `isAllowlistedRemote`, and `hasControlCharacter`; `src/tools/git.ts` calls the first two for network operations.
-- `src/tools/state-wait.ts` exports `execRefusalCode` and `waitLeavingConnecting`, called by both `src/tools/dispatch.ts` and `src/tools/git.ts`. Rollback replay in `src/tools/dispatch.ts` calls `this.call` recursively for restore writes.
+- `src/tools/dispatch.ts` exports `ToolDispatcher` with `call(raw, context?)`, `TOOL_CALL_TIMEOUT_MS`, `ToolDispatcherDeps`, `DispatcherController`, `CallLease`, `ToolOutcome`, `RefusalEnvelope`, `parseRefusal`, and result types including `StatusValue`, `CheckpointToolValue`, `CheckpointListValue`, and `RollbackToolValue`. `ToolDispatcher.call` branches in `#run` to every `ToolCall` variant; unmatched values return `SCHEMA_INVALID`.
+- `src/tools/workspace.ts` exports `writeWorkspaceFile`, `readWorkspaceFile`, `listWorkspaceDir`, `editWorkspaceFile`, `planEdit`, `currentSha256`, `WorkspaceDeps`, and `WriteOutcome`. `src/tools/dispatch.ts` calls these for `read`, `write`, `edit`, and `list`, and also calls `planEdit` and `currentSha256` directly.
+- `src/tools/git.ts` exports `executeGitCall`, `gitClassOf`, `GitRunner`, `GitRunOutcome`, `GitValue`, and `GitToolDeps`. `src/tools/dispatch.ts` calls `executeGitCall` for `git` and supplies its audit-pair callback.
+- `src/tools/git-remote.ts` exports `parseGitRemote`, `isAllowlistedRemote`, and `hasControlCharacter`. `src/tools/git.ts` calls the first two to judge network-operation remotes.
+- `src/tools/state-wait.ts` exports `execRefusalCode` and `waitLeavingConnecting`, called by both `src/tools/dispatch.ts` and `src/tools/git.ts`.
 
 ## Contracts
 
-- `call` first runs `validate("tools", raw)`; failure returns `refused` with `tool: null`. Invalid `correlationId`, `upId`, `graphId`, `tenancy`, or `principal` shapes return `SCHEMA_INVALID` before dispatch. `RealmError`s become refused outcomes with catalogue `code`, `retryable`, `reason`, `state: "refused"`, and optional `causeCode`; non-`RealmError`s are rethrown.
-- For `exec`/`run_code`, `checkExecPolicy` and `buildExecArgv` run before admission, `connecting` waits up to `policy.toolQueueMs`, non-`active` throws `execRefusalCode(state)`, the lease is rechecked, and execution is wrapped in `withTimeout(..., TOOL_CALL_TIMEOUT_MS, "TOOL_TIMEOUT")`.
-- Dispatcher-audited tools append an `admission` line before execution and a `result` line after; a `RealmError` from execution appends a result line carrying its code and is rethrown. Pre-admission refusals write no audit line and instead go to the optional `logger.warn("tool.refused", ...)`.
-- In `src/tools/workspace.ts`, writes ask `mutationGate` before any audit line, then run `admitPath`, canonicalization, credential check, lock probe, byte-budget check, and the pre-write hook (whose throws are swallowed). `planEdit` requires an existing, non-truncated, valid-UTF-8 target containing `find` exactly once, else `SCHEMA_INVALID`/`POLICY_DENIED`; a mismatched `ifMatchSha256` is `LOCK_CONFLICT`.
-- In `src/tools/git.ts`, `fieldsOf` rejects fields belonging to other ops, refs must match `REF_PATTERN`, paths are POSIX-normalized before credential and `admitPath` checks, and non-read ops require the mutation gate while all ops require state `active`. Network ops require `policy.gitCredentials.enabled`, a non-detached branch, exactly one origin URL, and `parseGitRemote` plus `isAllowlistedRemote` to pass, else `POLICY_DENIED`; a non-zero git exit is a `done` outcome, not a refusal.
-- `src/tools/git-remote.ts` admits only `https`, `ssh`, `git+ssh`, `ssh+git`, and scp-like forms, requires the scheme-default port, and refuses control characters, password or malformed userinfo, non-canonical or non-public IPv4/IPv6 hosts, and repos not matching `owner/name`.
+- `ToolDispatcher.call` runs `validate("tools", raw)` first. Schema failure returns a `refused` `ToolOutcome` with `tool: null`; context values for correlation ID, `upId`, graph ID, tenancy, and principal are each shape-checked and invalid values return `SCHEMA_INVALID` for the identified tool.
+- `RealmError` failures inside `call` are converted to `refused` outcomes; non-`RealmError` exceptions are rethrown. A pre-admission `RealmError` writes no dispatcher audit line and instead calls the optional logger; failures after admission are recorded by a result audit line where the relevant handler writes one.
+- Dispatcher-audited tools use `#audited`: admission is appended before execution, result after success or after a `RealmError`. If the admission append throws, execution does not run in that helper. `read`, `write`, and `list` are audited inside `src/tools/workspace.ts` instead.
+- `exec` and `run_code` run `checkExecPolicy`, build/validate argv, wait out `connecting` up to `policy.toolQueueMs`, refuse non-`active` states via `execRefusalCode`, recheck the optional lease, then run under `withTimeout(..., TOOL_CALL_TIMEOUT_MS, "TOOL_TIMEOUT")`. `retry` refuses `unbound` and `stopping` before admission and re-reads state inside its audited callback. Knowledge tools in `src/tools/dispatch.ts` do not check controller state.
+- In `src/tools/workspace.ts`, writes check the mutation gate and `admitPath` before canonicalization, credential access, lock probe, budget check, pre-write capture, and `lockedWrite`. Edit planning requires a present, non-truncated, UTF-8 target containing `find` exactly once, and converts digest mismatch to `LOCK_CONFLICT`.
+- In `src/tools/git.ts`, each op accepts only its listed fields. Non-read ops consult the mutation gate; network ops require an enabled `gitCredentials` policy, a non-detached current branch, exactly one origin URL, and `parseGitRemote` plus `isAllowlistedRemote` acceptance. A non-zero git exit is a `done` `GitValue`, not a refusal.
+- `src/tools/git-remote.ts` returns `undefined` for non-HTTPS/SSH-shaped remotes and refuses loopback, private, link-local, documentation, multicast/reserved, and other enumerated non-public IPv4/IPv6 forms. `isAllowlistedRemote` treats host and repo allowlists as independent sets and requires both to be non-empty.
 
 ## Connections
 
-- `src/tools/dispatch.ts` depends on `src/contract/validate.ts`, `src/audit/log.ts`, `src/core/errors.ts`, `src/core/policy.ts`, `src/runtime/openshell.ts`, `src/runtime/session-execution.ts`, `src/session/checkpoint-lineage.ts`, `src/rollback/replay.ts`, `src/doctor/heal.ts`, `src/knowledge/local.ts`, `src/knowledge/substrate.ts`, and optionally `BudgetGate`, `DataplaneGate`, and `DataplaneRuntime`.
-- `src/tools/workspace.ts` depends on `src/fs/canonicalize.ts`, `src/fs/credentials.ts`, `src/fs/read.ts`, `src/fs/list.ts`, `src/fs/write.ts`, `src/fs/locks.ts`, and `src/rollback/store.ts` limits.
-- `src/tools/git.ts` depends on `src/fs/credentials.ts`, `src/fs/root.ts`, `src/core/errors.ts`, and the injected host-side `GitRunner`; it constructs argv arrays only, with no shell form.
+- `src/tools/dispatch.ts` depends on `../contract/validate.js`, `../audit/log.js`, `../core/errors.js`, `../core/policy.js`, `../runtime/openshell.js`, `../runtime/session-execution.js`, `../rollback/*`, `../session/*`, `../knowledge/*`, `../budgets/gate.js`, and `../observe/*`.
+- `src/tools/workspace.ts` depends on `../fs/canonicalize.js`, `../fs/credentials.js`, `../fs/read.js`, `../fs/list.js`, `../fs/write.js`, `../fs/locks.js`, and `../rollback/store.js` constants.
+- `src/tools/git.ts` depends on `../contract/validate.js`, `../core/errors.js`, `../fs/credentials.js`, `../fs/root.js`, and the knowledge dataplane types. `src/tools/state-wait.ts` depends only on core event, error, and state types.
 
 ## Review notes
 
-- Check any new tool adds a `ToolOutcome` variant, a `#run` branch, the correct state/mutation gating, and exactly one audit pair (or delegates it to `src/tools/workspace.ts`).
-- Check refusal ordering: schema and policy checks before admission lines, with pre-admission refusals reaching only the logger.
-- Check context validators (`isPrincipal`, `isTenancy`, `SAFE_GRAPH_ID`) stay exact-key and shape-strict, and that audit entries never receive parameter content beyond summaries, digests, paths, and byte counts.
-- Check git changes keep argv construction centralized, keep remote-side and allowlist-side host parsing in agreement in `src/tools/git-remote.ts`, and keep every recorded path passing `assertPath` before diff, add, or commit runs.
+- Check that refusal ordering stays intact: schema before context checks and admission, exec-policy and argv construction before state admission, and mutation-gate or credential refusals before any audit line that would imply admission.
+- Check that every new `ToolCall` variant gets a `#run` branch, a `ToolOutcome` variant, and an audit path, either through `#audited` or through `src/tools/workspace.ts`.
+- Check changes to `src/tools/git-remote.ts` against both call sides: remote parsing and allowlist matching share host-length caps, IPv6 folding, percent-decoding rules, and non-public-range refusals.
+- Check changes to timeout, lease, budget, dataplane, or runtime paths so `exec` still rechecks state and lease after any `connecting` wait and still caps output and audit summaries as the existing code does.
 
 <!-- openwiki:generated -->
 
