@@ -80,6 +80,13 @@ void test("a command is refused when substrate does not admit writes or holds a 
   await assert.rejects(restricted.rollout.admitCommand(["ls"]), denied);
 });
 
+void test("a rewrite that touches a path held for review is refused", async () => {
+  const { rollout, replies } = rig();
+  replies.admits = { ok: true, result: { writes: true, reviewPaths: ["src"] } };
+  await rollout.admitRewrite(() => Promise.resolve(["docs/a.md", "srcfoo"]));
+  await assert.rejects(rollout.admitRewrite(() => Promise.resolve(["src/a.ts"])), denied);
+});
+
 void test("an approved epoch is reported drained once, after the work under way ends", async () => {
   const { rollout, replies, events } = rig();
   replies.pending = { ok: true, result: [epoch("approved", { narrowing: true }), epoch("active"), epoch("approved", { epoch: "x" }), epoch("approved", { policyDigest: 1 })] };

@@ -159,7 +159,8 @@ void test("a held destination through a symlink and .. is never delivered to", a
   const heldFile = readdirSync(quarantine).find((name) => name.endsWith(".json"));
   assert.ok(heldFile);
   const held = JSON.parse(readFileSync(join(quarantine, heldFile), "utf8")) as { destination: string };
-  held.destination = join(root, "link", "..", "evil", "a.txt");
+  // Spelled out: join() would collapse the "..", leaving a plain destination with nothing to refuse.
+  held.destination = `${root}/link/../evil/a.txt`;
   writeFileSync(join(quarantine, heldFile), JSON.stringify(held));
   const record = fake.records.get("a.txt");
   assert.ok(record);

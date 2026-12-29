@@ -50,7 +50,7 @@ export function createDataplaneRuntime(options: DataplaneRuntimeOptions): Datapl
     ...options,
     state: () => (closed ? "closed" : options.state()),
     // A guaranteed sink for swallowed settle/round failures even when the caller wired none.
-    onError: options.onError ?? ((error: unknown) => console.error(error)),
+    onError: options.onError ?? console.error,
   };
   const execs = new ExecSteering(ports);
   const confinement = new ConfinementRollout(ports, file);

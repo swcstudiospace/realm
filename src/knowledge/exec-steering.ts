@@ -140,6 +140,13 @@ export class ExecSteering {
       exec.seq = storedSeq;
     }
     if (exec.retry === "resync") {
+      if (stored.state === "exited" || stored.state === "lost") {
+        // Substrate closed the record: nothing to resync, and a group left frozen by the failed resume must not stay.
+        await this.#signal(execId, "KILL");
+        exec.state = "exited";
+        this.#execs.delete(execId);
+        return;
+      }
       if (stored.state === "paused") {
         await this.#signal(execId, "STOP");
         exec.state = "paused";

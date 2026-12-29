@@ -214,6 +214,22 @@ void test("a resync whose record moved to terminating kills and reaps instead of
   await finish(0).catch(() => undefined);
 });
 
+void test("a failed re-freeze keeps the resume's refusal, and a record substrate closed is killed and dropped", async () => {
+  const { steering, runs, session, fake, refused } = rig();
+  const { execId, finish } = await held(steering);
+  await steering.directive("exec-pause", execId, 1);
+  refused.add("resume");
+  session.sandbox = (_script, args) => ({ exitCode: args[1] === "STOP" ? 1 : 0, stdout: "S\n" });
+  await assert.rejects(steering.directive("exec-resume", execId, 2), refusedWith("POLICY_DENIED"));
+  const record = fake.records.get(`s1:${execId}`);
+  assert.ok(record);
+  fake.records.set(record.key, { ...record, state: "lost" });
+  await steering.reconcile();
+  assert.equal(runs.at(-1), `realm-signal REALM_EXEC_ID=${execId} KILL`);
+  assert.deepEqual(steering.list(), []);
+  await finish(0);
+});
+
 void test("a deadline kill a generic error interrupts is retried, and a running record is stopped, not dropped", async () => {
   const { steering, ports, fake, session, actions } = rig();
   const { execId, finish } = await held(steering);

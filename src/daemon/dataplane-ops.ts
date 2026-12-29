@@ -94,7 +94,7 @@ export function startDaemonDataplane(deps: DaemonDataplaneDeps): DaemonDataplane
   const client = createDataplaneClient(deps.substrate);
   let stopped = false;
   const audit = createAuditRepairer({ stateDir, client, logger, now: deps.now, isStopped: () => stopped });
-  const budgets = createBudgetExtensions(client, stateDir);
+  const budgets = createBudgetExtensions(client, stateDir, undefined, { isStopped: () => stopped });
   const forks = createForkRaces({ stateDir, client, host: deps.host, logger, isStopped: () => stopped });
   const exports = createExports({ stateDir, client, logger, isStopped: () => stopped });
 
