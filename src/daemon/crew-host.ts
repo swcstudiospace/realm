@@ -37,6 +37,7 @@ import { sessionIdOfWorkspace } from "../session/paths.js";
 import { readWorkspaceEntry, workspaceEntryOf } from "../session/workspace-registry.js";
 import type { AdmissionLedger } from "./admission.js";
 import { isRecord, type ControlSelection } from "./channel.js";
+import type { SessionAccessLocks } from "./method-locks.js";
 import { withSessionLock, type ResolvedSelection, type SessionRegistry } from "./sessions.js";
 
 // The longest a handoff waits for the in-process lock of one member's session: a down of that session is bounded by its teardown, so
@@ -139,13 +140,14 @@ function admitAll(ledger: Pick<AdmissionLedger, "isCommitted" | "reserve" | "rel
   }
 }
 
-// Runs work holding the session locks of every id, taken in sorted order.
-function holdingAll<T>(sessionIds: readonly string[], work: () => Promise<T>): Promise<T> {
+// Runs work holding every id's access lock, exclusive so that no call which uses a member's sandbox runs beside the
+// copy, and then its session lock. Ids are taken in sorted order, the two locks in the order a down takes them.
+function holdingAll<T>(access: SessionAccessLocks, sessionIds: readonly string[], work: () => Promise<T>): Promise<T> {
   const [head, ...rest] = sessionIds;
   if (head === undefined) {
     return work();
   }
-  return withSessionLock(head, () => holdingAll(rest, work), SESSION_LOCK_WAIT_MS);
+  return access.run(head, "exclusive", SESSION_LOCK_WAIT_MS, () => withSessionLock(head, () => holdingAll(access, rest, work), SESSION_LOCK_WAIT_MS));
 }
 
 export interface DaemonCrewsDeps {
@@ -157,6 +159,8 @@ export interface DaemonCrewsDeps {
   readonly events: Pick<EventEmitter, "emit">;
   readonly quota: QuotaLimits;
   readonly registry: SessionRegistry;
+  // The daemon's reader/writer locks, which its control methods hold while they use a session's sandbox.
+  readonly access: SessionAccessLocks;
   readonly ledger: Pick<AdmissionLedger, "isCommitted" | "reserve" | "release">;
   readonly store: CrewStore;
   // The daemon's resolution of a selection (its pins, its ceiling and its pending hydrations).
@@ -182,7 +186,7 @@ function crewPortsOver(deps: DaemonCrewsDeps): CrewPorts {
     admit: (sessionIds) => {
       admitAll(deps.ledger, sessionIds);
     },
-    withSessions: (sessionIds, work) => holdingAll([...new Set(sessionIds)].sort(), work),
+    withSessions: (sessionIds, work) => holdingAll(deps.access, [...new Set(sessionIds)].sort(), work),
   };
 }
 

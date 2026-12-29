@@ -103,7 +103,7 @@ import { isExcludedRootEntry, noteWarning, type ScanNote } from "./workspace-sca
 // Each copy, scan and move runs under this bound. A workspace tree can be large, so a copy of it on a loaded disk can
 // take minutes; five minutes allows that. A hung filesystem call still fails the operation rather than holding the
 // sandbox's stop open indefinitely.
-const CHECKPOINT_OP_TIMEOUT_MS = 300_000;
+export const CHECKPOINT_OP_TIMEOUT_MS = 300_000;
 const PRIVATE_DIR_MODE = 0o700;
 const COPY_FILE_MODE = 0o600;
 export const TREE_DIR = "tree";

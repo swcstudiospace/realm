@@ -132,6 +132,56 @@ void test("HOSTID-01 muse-ssh: a completed recipe refuses a foreign line for the
   );
 });
 
+void test("HOSTID-01 muse-ssh: a key already authorised with options or other spacing is foreign content, never shadowed", () => {
+  const recipe = completedRecipe();
+  const variants = [
+    `restrict ${KEY_LINE}`,
+    `command="/bin/bash" ${KEY_LINE}`,
+    `command="x y" ${KEY_LINE}`,
+    `no-pty,no-port-forwarding ${KEY_LINE}`,
+    `  ${KEY_LINE}`,
+    KEY_LINE.replace(" ", "\t"),
+  ];
+  for (const variant of variants) {
+    assert.throws(
+      () => planRecipe(recipe, planState("install", new Map([[SSH_FILE, `${NEIGHBOR_LINE}${variant}\n`]]))),
+      (error: unknown) => error instanceof HostRefusal && error.refusal === "foreign-content",
+      JSON.stringify(variant),
+    );
+  }
+  // A commented-out copy authorises nothing.
+  const plan = planRecipe(recipe, planState("install", new Map([[SSH_FILE, `# ${KEY_LINE}\n`]])));
+  assert.equal(plan.changes[0]?.after, `# ${KEY_LINE}\n${SSH_LINE}\n`);
+});
+
+void test("HOSTID-01 muse-ssh: installing another key replaces the owned line, so uninstall leaves no forced line", () => {
+  const first = completedRecipe();
+  const installed = planRecipe(first, planState("install", new Map([[SSH_FILE, NEIGHBOR_LINE]])));
+  const before = installed.changes[0]?.after;
+  assert.ok(typeof before === "string");
+  const second = { ...first, keyLine: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIrotated muse@test" };
+  const rotated = planRecipe(second, planState("install", new Map([[SSH_FILE, before]]), installed.entries));
+  const after = rotated.changes[0]?.after;
+  assert.equal(after, NEIGHBOR_LINE + SSH_LINE.replace(KEY_LINE, second.keyLine) + "\n");
+  assert.ok(typeof after === "string");
+  const removed = planRecipe(second, planState("uninstall", new Map([[SSH_FILE, after]]), rotated.entries));
+  assert.equal(removed.changes[0]?.after, NEIGHBOR_LINE);
+});
+
+void test("HOSTID-01 muse-ssh: uninstall keeps the separator when a line was appended after the owned one", () => {
+  const recipe = completedRecipe();
+  const unterminated = NEIGHBOR_LINE.trimEnd();
+  const installed = planRecipe(recipe, planState("install", new Map([[SSH_FILE, unterminated]])));
+  const after = installed.changes[0]?.after;
+  assert.ok(typeof after === "string");
+  const later = "ssh-ed25519 AAAAnewkey new@host\n";
+  const removed = planRecipe(recipe, planState("uninstall", new Map([[SSH_FILE, after + later]]), installed.entries));
+  assert.equal(removed.changes[0]?.after, `${unterminated}\n${later}`);
+  // Nothing appended: the original bytes come back.
+  const restored = planRecipe(recipe, planState("uninstall", new Map([[SSH_FILE, after]]), installed.entries));
+  assert.equal(restored.changes[0]?.after, unterminated);
+});
+
 void test("HOSTID-01 muse-ssh: reinstall and uninstall take a retired settings entry back out", () => {
   const recipe = completedRecipe();
   const stripped = { command: "realm", args: ["mcp", "--host", "muse-ssh"] };
@@ -275,7 +325,10 @@ void test("muse-ssh status: the forced line removed, plain lines left, is drifte
 
 // ---- legacy-home and retired settings (adapter, real receipts) ----------------------
 
-function sshAdapterRig(t: TestContext): { host: FixtureHost; adapter: RecipeHostAdapter; agentPath: string; agentBin: string } {
+function sshAdapterRig(
+  t: TestContext,
+  stageHook?: HostAdapterDeps["stageHook"],
+): { host: FixtureHost; adapter: RecipeHostAdapter; agentPath: string; agentBin: string } {
   const host = makeFixtureHost(t);
   const log = captureLog();
   let counter = 0;
@@ -289,6 +342,7 @@ function sshAdapterRig(t: TestContext): { host: FixtureHost; adapter: RecipeHost
       return `corr-${String(counter)}`;
     },
     readTimeoutMs: 2000,
+    ...(stageHook === undefined ? {} : { stageHook }),
   };
   const adapter = createHostAdapter(HOST_RUNTIMES["muse-ssh"], defaultManifestFor("muse-ssh", "1.2.3"), deps);
   mkdirSync(join(host.home, ".config", "muse"), { recursive: true });
@@ -371,6 +425,38 @@ void test("muse-ssh legacy home: a different-file or content-drifted legacy rece
     const receipt = await readReceipt(host.stateDir, "muse-ssh");
     assert.equal(receipt?.receipt.configHome, variant === "different-file" ? join(host.home, "other") : join(host.home, ".ssh"), variant);
   }
+});
+
+void test("muse-ssh: an upgrade that crashed before removing the retired settings entry removes it on the next install", async (t) => {
+  let crash = true;
+  const { host, adapter, agentBin } = sshAdapterRig(t, (stage, path) => {
+    if (crash && stage === "after-change" && path === SSH_FILE) {
+      crash = false;
+      throw new Error("simulated crash");
+    }
+  });
+  const settingsPath = join(host.home, ".config", "muse", "settings.json");
+  const settings = settingsContent(MUSE_SSH_VALUE);
+  writeFileSync(settingsPath, settings);
+  writeFileSync(join(host.home, ".ssh", "authorized_keys"), SSH_LINE + "\n");
+  writeReceipt(host.stateDir, {
+    schemaVersion: 1,
+    hostId: "muse-ssh",
+    recipeKind: "ssh-forced-command",
+    state: "installed",
+    configHome: host.home,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    entries: [...legacyEntries(settings)],
+  });
+  const env = { ...host.env, pathDirs: [agentBin] };
+  const options = { dryRun: false, workspace: WORKSPACE, keyLine: KEY_LINE };
+  await assert.rejects(adapter.install(env, options));
+  assert.equal(readFileSync(settingsPath, "utf8"), settings, "the crash left the retired entry");
+  assert.equal((await adapter.install(env, options)).status, "installed");
+  assert.equal(readFileSync(settingsPath, "utf8").includes('"realm"'), false);
+  const receipt = await readReceipt(host.stateDir, "muse-ssh");
+  assert.equal(receipt?.receipt.state, "installed");
+  assert.deepEqual(receipt.receipt.entries.map((entry) => entry.path), [SSH_FILE]);
 });
 
 void test("muse-ssh reinstall restores the muse-code entry an earlier release had replaced", async (t) => {

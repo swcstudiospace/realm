@@ -1,8 +1,8 @@
 // RuntimeConfig type and load-time validation (RT-01, D-52, D-73). The checks are hand-written:
 // no schema file and no ajv (D-73). The loader reads no environment. Phase 3 supplies no
 // default image; the caller and the gated suite provide it.
-// Numeric limits live only in HARDENING_PROFILE (src/runtime/hardening.ts) and in the backoff
-// defaults, never here.
+// Numeric limits live in HARDENING_PROFILE (src/runtime/hardening.ts) and in the backoff
+// defaults. The one per-host value here is maxSessions, the host's session cap.
 
 import { isAbsolute, join, relative, sep } from "node:path";
 import { makeRealmError } from "../core/errors.js";
@@ -21,7 +21,12 @@ export interface RuntimeConfig {
   readonly maxCheckpointsPerSession?: number;
   readonly maxCheckpointBytesPerSession?: number;
   readonly maxStateBytes?: number;
+  // The most sessions the daemon admits at once on this host, 1 to MAX_SESSIONS_LIMIT. Absent, the profile's aggregate
+  // budget decides (MAX_CONCURRENT_SESSIONS in hardening.ts).
+  readonly maxSessions?: number;
 }
+
+const MAX_SESSIONS_LIMIT = 64;
 
 export interface RuntimeRoots {
   readonly secretRoot: string;
@@ -41,6 +46,7 @@ const ACCEPTED_KEYS: Readonly<Record<string, true>> = {
   maxCheckpointsPerSession: true,
   maxCheckpointBytesPerSession: true,
   maxStateBytes: true,
+  maxSessions: true,
 };
 
 // D-80: host networking and driver escape. The closed key set refuses these too; naming them here
@@ -83,6 +89,10 @@ export function loadRuntimeConfig(input: unknown): RuntimeConfig {
   const maxCheckpointsPerSession = requireOptionalQuota(record["maxCheckpointsPerSession"]);
   const maxCheckpointBytesPerSession = requireOptionalQuota(record["maxCheckpointBytesPerSession"]);
   const maxStateBytes = requireOptionalQuota(record["maxStateBytes"]);
+  const maxSessions = requireOptionalQuota(record["maxSessions"]);
+  if (maxSessions !== undefined && maxSessions > MAX_SESSIONS_LIMIT) {
+    reject();
+  }
   if (overlapProblems(secretRoot, sandboxStateRoot, workspaceRoot).length > 0) {
     reject();
   }
@@ -95,6 +105,7 @@ export function loadRuntimeConfig(input: unknown): RuntimeConfig {
     ...(maxCheckpointsPerSession === undefined ? {} : { maxCheckpointsPerSession }),
     ...(maxCheckpointBytesPerSession === undefined ? {} : { maxCheckpointBytesPerSession }),
     ...(maxStateBytes === undefined ? {} : { maxStateBytes }),
+    ...(maxSessions === undefined ? {} : { maxSessions }),
   });
 }
 
@@ -144,6 +155,10 @@ export function describeRuntimeConfigProblems(input: unknown): readonly string[]
   }
   if (record["maxStateBytes"] !== undefined && !isQuotaValue(record["maxStateBytes"])) {
     problems.push("maxStateBytes is not a positive integer");
+  }
+  const maxSessions = record["maxSessions"];
+  if (maxSessions !== undefined && !(isQuotaValue(maxSessions) && maxSessions <= MAX_SESSIONS_LIMIT)) {
+    problems.push(`maxSessions is not an integer from 1 to ${String(MAX_SESSIONS_LIMIT)}`);
   }
   const secretRoot = record["secretRoot"];
   const sandboxStateRoot = record["sandboxStateRoot"];

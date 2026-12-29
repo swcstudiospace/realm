@@ -7,7 +7,8 @@
 // the operator configured for the CLI that spawned it (Phase 96). REALM_SUBSTRATE_MCP_URL and
 // REALM_SUBSTRATE_TOKEN are kept for the substrate bridge the daemon entry resolves (Phase 97):
 // the token is the one credential exception — a loopback bearer the daemon-side client sends
-// only to that loopback URL and never logs or audits. SWARM_REALM_KEY_<REALM>, with REALM_SWARM_REALM and
+// only to that loopback URL and never logs or audits. REALM_ANCHOR_KEY_FILE (a path) and REALM_ANCHOR_RPC_URL are kept so an
+// auto-started daemon publishes anchors as the operator configured them; the URL is never logged. SWARM_REALM_KEY_<REALM>, with REALM_SWARM_REALM and
 // REALM_SWARM_ROOT, lets the daemon sign its calls to the swarm. REALM_SUBSTRATE_DATAPLANE turns on the gates of that bridge,
 // and REALM_SUBSTRATE_RECEIPTS its tool receipts.
 
@@ -19,6 +20,7 @@ const ALLOWED_EXACT: Readonly<Record<string, true>> = {
   XDG_RUNTIME_DIR: true,
   XDG_CONFIG_HOME: true,
   REALM_ALLOW_ROOTFUL_PODMAN: true,
+  REALM_PODMAN_SOCKET: true,
   REALM_DRIVER_GATEWAY_ENDPOINT: true,
   REALM_DRIVER_SOCKET: true,
   REALM_DRIVER_GATEWAY_CA: true,
@@ -29,6 +31,8 @@ const ALLOWED_EXACT: Readonly<Record<string, true>> = {
   REALM_SUBSTRATE_MCP_URL: true,
   REALM_SUBSTRATE_TOKEN: true,
   REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER: true,
+  REALM_ANCHOR_KEY_FILE: true,
+  REALM_ANCHOR_RPC_URL: true,
   REALM_SUBSTRATE_DATAPLANE: true,
   REALM_SUBSTRATE_RECEIPTS: true,
   REALM_SWARM_REALM: true,

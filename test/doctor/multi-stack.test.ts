@@ -5,11 +5,15 @@
 // probe, omp-plugin style, so no real process is read for this item.
 
 import { after, test, type TestContext } from "node:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import { readdir } from "node:fs/promises";
 import { RealmError } from "../../src/core/errors.js";
+import { withTimeout } from "../../src/core/timeout.js";
 import { runChecks as runDoctor, type CheckResult, type DoctorOptions } from "../../src/doctor/checks.js";
 import { multiStackCheck, type MultiStackProbe, type MultiStackReading } from "../../src/doctor/multi-stack-check.js";
 
@@ -623,3 +627,92 @@ void test("multi-stack F-1: a deleted driver-socket holder bridges by directory 
   assert.equal(result.status, "pass");
   assert.equal(result.detail, "1 Realm stack found");
 });
+
+void test("multi-stack: a second net/unix record claiming a client socket's inode merges nothing", async (t) => {
+  const { root, procDir } = fixture(t);
+  const a = join(root, "a", "gateway");
+  const driverSock = join(a, "driver.sock");
+  addProcess(procDir, "101", GATEWAY_ARGV, [join(a, "openshell.db")]);
+  addProcess(procDir, "102", DRIVER_ARGV, ["socket:[42512]"]);
+  addProcess(procDir, "203", DAEMON_ARGV, ["socket:[42514]", "socket:[47690]"]);
+  mkdirSync(join(procDir, "net"), { recursive: true });
+  writeFileSync(
+    join(procDir, "net", "unix"),
+    [
+      "Num       RefCount Protocol Flags    Type St Inode Path",
+      `0000000000000000: 00000002 00000000 00010000 0001 01 42512 ${driverSock}`,
+      // The second daemon's client socket, which the kernel lists with no path, then the forged record.
+      "0000000000000000: 00000003 00000000 00000000 0001 03 42514",
+      `0000000000000000: 00000003 00000000 00000000 0001 03 42514 ${driverSock}`,
+      `0000000000000000: 00000002 00000000 00010000 0001 01 47690 ${join(root, "b", "run", "control.sock")}`,
+      "",
+    ].join("\n"),
+  );
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
+});
+
+void test("multi-stack: a process in another net namespace is not resolved through the host's socket table", async (t) => {
+  const { root, procDir } = fixture(t);
+  const gatewayDir = join(root, "state", "gateway");
+  addProcess(procDir, "101", GATEWAY_ARGV, [join(gatewayDir, "openshell.db")]);
+  addProcess(procDir, "102", DRIVER_ARGV, ["socket:[42512]"]);
+  for (const [pid, namespace] of [["self", "net:[4026531840]"], ["102", "net:[4026532999]"]] as const) {
+    mkdirSync(join(procDir, pid, "ns"), { recursive: true });
+    symlinkSync(namespace, join(procDir, pid, "ns", "net"));
+  }
+  mkdirSync(join(procDir, "net"));
+  writeFileSync(
+    join(procDir, "net", "unix"),
+    `0000000000000000: 00000002 00000000 00010000 0001 01 42512 ${join(gatewayDir, "driver.sock")}\n`,
+  );
+  const result = await multiStackCheck({ procDir });
+  assert.equal(result.status, "fail");
+  assert.equal(result.detail, "2 Realm stacks found, 2 of them share one account");
+});
+
+void test(
+  "multi-stack: one running stack in the state-root layout is one stack on the real /proc",
+  { skip: process.platform === "linux" ? false : "needs the Linux /proc" },
+  async (t) => {
+    const { root } = fixture(t);
+    const state = join(root, "state");
+    const store = join(state, "gateway", "openshell.db");
+    const driverSock = join(state, "gateway", "driver.sock");
+    const controlSock = join(state, "run", "control.sock");
+    mkdirSync(join(state, "gateway"), { recursive: true });
+    mkdirSync(join(state, "run"));
+    // Each child prints once it holds its descriptors, then stays alive until killed.
+    const start = async (script: string, source: string, argv0?: string): Promise<string> => {
+      const path = join(root, script);
+      mkdirSync(join(path, ".."), { recursive: true });
+      writeFileSync(path, source);
+      const child = spawn(process.execPath, [path], {
+        stdio: ["ignore", "pipe", "inherit"],
+        ...(argv0 === undefined ? {} : { argv0 }),
+      });
+      const exited = once(child, "exit");
+      t.after(async () => {
+        child.kill("SIGKILL");
+        await exited;
+      });
+      await withTimeout(once(child.stdout, "data"), 10_000, "TOOL_TIMEOUT");
+      return String(child.pid);
+    };
+    const ready = 'process.stdout.write("ready"); setInterval(() => {}, 1000);';
+    const pids = [
+      await start("gateway.js", `require("node:fs").openSync(${JSON.stringify(store)}, "w"); ${ready}`, "openshell-gateway"),
+      await start("runtime/driver/main.js", `require("node:net").createServer().listen(${JSON.stringify(driverSock)}, () => { ${ready} });`),
+      await start(
+        "daemon/main.js",
+        `const net = require("node:net"); net.createServer().listen(${JSON.stringify(controlSock)}, () => { net.connect(${JSON.stringify(driverSock)}, () => { ${ready} }); });`,
+      ),
+    ];
+    const result = await multiStackCheck({
+      readDir: (path: string) => (path === "/proc" ? Promise.resolve(pids) : readdir(path)),
+    });
+    assert.equal(result.detail, "1 Realm stack found");
+    assert.equal(result.status, "pass");
+  },
+);

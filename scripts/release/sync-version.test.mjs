@@ -35,6 +35,7 @@ const LOCK = {
   },
 };
 
+/** @param {{ lock?: object }} [options] */
 function makeRoot({ lock = LOCK } = {}) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'sync-version-test-'));
   tempRoots.push(root);
@@ -132,7 +133,7 @@ test('writes nothing when an adapter manifest is missing, malformed or not an ob
     [(root) => writeFileSync(path.join(root, ADAPTER_JSON[1]), '{ not json'), /cannot parse .*plugin\.json as JSON/],
     [(root) => writeFileSync(path.join(root, ADAPTER_JSON[3]), '[]\n'), /must contain a JSON object/],
   ];
-  for (const [break_, expected] of cases) {
+  for (const [break_, expected] of /** @type {Array<[(root: string) => void, RegExp]>} */ (cases)) {
     const root = makeRoot();
     break_(root);
     const packageBefore = read(root, 'package.json');

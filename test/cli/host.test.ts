@@ -14,7 +14,7 @@ import { runCli, type CliDeps, type CliResult } from "../../src/cli/main.js";
 import { writePresence } from "../../src/host/presence.js";
 import { HOST_RUNTIMES } from "../../src/host/runtimes.js";
 import { HOST_IDS, type HostId, type HostRuntimeEntry, type InstallRecipe } from "../../src/host/types.js";
-import { fixtureEntry, fixtureRecipe, makeFixtureHost, treeHash, writeAt, type FixtureHost } from "../support/fixture-host.js";
+import { FIXTURE_JSON_VALUE, fixtureEntry, fixtureRecipe, makeFixtureHost, treeHash, writeAt, type FixtureHost } from "../support/fixture-host.js";
 
 const IMAGE = `registry.example.com/realm/workload@sha256:${"0".repeat(64)}`;
 const SECRET = "sk-live-0123456789abcdef0123456789abcdef";
@@ -893,6 +893,14 @@ void test("HOST-07-SETUP: a recipe-pending host is reported failed with its code
   const status = json(await runCli(["host", "status", "claude"], m.deps)) as { status: string };
   assert.equal(status.status, "installed", "the healthy host still installed and verifies");
   assert.equal(existsSync(join(m.homes.windsurf, "settings.json")), false);
+});
+
+void test("HOST-07-SETUP: a host already holding Realm's exact entry without a receipt is a no-op success", async (t) => {
+  const m = multiSetupRig(t);
+  writeAt(join(m.homes.claude, "settings.json"), `${JSON.stringify({ mcpServers: { realm: FIXTURE_JSON_VALUE } }, null, 2)}\n`);
+  const rows = json(await setupJson(m.deps, "claude")) as SetupRow[];
+  assert.deepEqual(rows.map((row) => [row.id, row.status, row.verified]), [["claude", "noop", "detected"]]);
+  assert.equal(existsSync(join(m.host.stateDir, "hosts")), false, "an entry Realm did not write gets no receipt");
 });
 
 void test("HOST-07-SETUP: re-running setup on a healthy install is a no-op success", async (t) => {

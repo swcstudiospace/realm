@@ -55,4 +55,6 @@ Without Podman 5.x every test skips with the missing prerequisite
 named (`PODMAN_UNSUPPORTED_VERSION`); on a Podman 5.x host with the
 OpenShell driver and gateway the same command is the live proof.
 The scheduled lane is `.github/workflows/containment.yml` (weekly
-cron + manual dispatch).
+cron + manual dispatch). It runs on `ubuntu-26.04`, which ships Podman 5.x,
+through `scripts/check/run-tests.mjs --require-all-run`: a skipped test, a
+todo test or an empty run fails the lane.

@@ -13,11 +13,12 @@ on:
 permissions:
   contents: read
 
-# Scheduled and manual runs use the runner labelled by the CI_RUNNER variable (one label), else ubuntu-24.04, as in ci.yml.
+# Scheduled and manual runs use the runner labelled by the CI_RUNNER variable (one label), else ubuntu-26.04, whose
+# image ships Podman 5.x (ubuntu-24.04 ships 4.x). A skipped test fails this lane: a run that proved nothing must not be green.
 jobs:
   containment:
     name: Escape suite
-    runs-on: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push' && github.ref == 'refs/heads/main') && !contains(vars.CI_RUNNER, '[') && !contains(vars.CI_RUNNER, ',') && !contains(vars.CI_RUNNER, ' ') && vars.CI_RUNNER || 'ubuntu-24.04' }}
+    runs-on: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push' && github.ref == 'refs/heads/main') && !contains(vars.CI_RUNNER, '[') && !contains(vars.CI_RUNNER, ',') && !contains(vars.CI_RUNNER, ' ') && vars.CI_RUNNER || 'ubuntu-26.04' }}
     timeout-minutes: 30
     permissions:
       contents: read
@@ -38,5 +39,18 @@ jobs:
       - name: Build
         run: npm run build
 
+      - name: Show the Podman version
+        run: podman --version
+
       - name: Run the escape suite
-        run: node --test --test-concurrency=1 dist/test/integration/containment-escape.test.js
+        env:
+          REALM_TEST_RESULTS_DIR: ${{ github.workspace }}/coverage/test-results
+        run: node scripts/check/run-tests.mjs --require-all-run containment --test-concurrency=1 dist/test/integration/containment-escape.test.js
+
+      - name: Upload test results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: containment-test-results
+          path: coverage/test-results
+          if-no-files-found: ignore

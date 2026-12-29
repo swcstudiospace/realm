@@ -42,9 +42,11 @@ import {
   sessionOfRealmSandbox,
 } from "../openshell.js";
 import { listRealmContainers } from "../sweep.js";
+import { CONTAINER_STOP_GRACE_MS } from "../teardown-stages.js";
 import { LAUNCH_FILE_NAME, presentSecretEntries, presentTeardownEntries, removeSecretDirIfEmpty, removeSecretEntries, secretDirExists, secretDirOf, secretDirsUnder } from "./secret-store.js";
 import { assertStrictlyInside } from "./fs-guards.js";
 import {
+  assertGrantSourcesClear,
   assertNoOverlap,
   assertNoOverlapPair,
   assertSandboxStateDir,
@@ -53,9 +55,8 @@ import {
   assertWorkspaceHasNoSocket,
 } from "./lifecycle-guards.js";
 import { sandboxBindingOf } from "./sandbox-binding.js";
-
-// Grace period a sandbox container gets to stop before it is killed. Matches the session composition's grace.
-const STOP_GRACE_MS = 10_000;
+import { grantedSandboxBindingOf } from "../session-grants.js";
+import type { EnvironmentLike } from "../../session/paths.js";
 
 // The grace an adopted sandbox's container gets before the adoption restart kills it. The workload ended with the previous driver's
 // generation, and the runtime ignores SIGTERM, so a long grace only holds the driver's start (and the daemon's health re-attach, which
@@ -98,6 +99,8 @@ export interface DriverLifecycleOptions {
   // Explicit operator opt-in to accept a non-rootless Podman engine, from REALM_ALLOW_ROOTFUL_PODMAN=1 through the driver
   // configuration. Absent keeps the fail-closed default.
   readonly allowRootfulPodman?: boolean | undefined;
+  // The host environment the never-grantable set of directory grants is derived from (HOME, XDG_CONFIG_HOME).
+  readonly env?: EnvironmentLike | undefined;
   // Reads the device of a path without following a symlink. The workspace scan compares the device of every directory under the
   // workspace with the device of the workspace's real path, so a mount of another filesystem nested in the workspace is refused.
   // A same-filesystem bind mount shares its parent's device and is not detected. lstatSync by default.
@@ -204,6 +207,7 @@ export class DriverLifecycle {
   private readonly readProcStatus: (pid: number) => string;
   private readonly readOciConfig: (path: string) => string;
   private readonly allowRootfulPodman: boolean;
+  private readonly env: EnvironmentLike | undefined;
   private readonly lstat: (path: string) => Pick<Stats, "dev">;
   private readonly removeDirectory: (dir: string) => void;
   private swept = false;
@@ -225,6 +229,7 @@ export class DriverLifecycle {
     this.readProcStatus = options.readProcStatus ?? readHostProcStatus;
     this.readOciConfig = options.readOciConfig ?? readHostOciConfig;
     this.allowRootfulPodman = options.allowRootfulPodman ?? false;
+    this.env = options.env;
     this.lstat = options.lstat ?? lstatSync;
     this.removeDirectory = options.removeDirectory ?? removeTree;
   }
@@ -304,11 +309,13 @@ export class DriverLifecycle {
     const sandboxBinding = sandboxBindingOf(
       { workspaceRoot: spec.workspaceDir, stateRoot: this.sandboxStateRoot, secretRoot: this.secretRoot },
       spec.sandboxName,
+      (spec.grantMounts ?? []).map((mount) => ({ id: mount.grantId, path: mount.source, scope: mount.scope })),
     );
     assertSpecBinding(spec, sandboxBinding);
     assertSandboxStateDir(this.sandboxStateRoot, spec);
     assertNoOverlap(spec.workspaceDir, this.sandboxStateRoot, spec.stateDir);
     assertNoOverlapPair(spec.workspaceDir, spec.channelDir);
+    assertGrantSourcesClear(spec, this.sandboxStateRoot, sandboxBinding);
     assertStateDirClear(spec.stateDir);
     assertWorkspaceHasNoSocket(spec.workspaceDir, this.lstat);
     const info = await this.libpod.info();
@@ -394,7 +401,8 @@ export class DriverLifecycle {
     return id;
   }
 
-  // Stops and force-removes the containers that are this sandbox's own, then removes the sandbox's state directory.
+  // Force-removes the containers that are this sandbox's own, then removes the sandbox's state directory. The removal kills a
+  // running container itself, so no separate stop runs first and a failing stop cannot hold the removal back.
   // A container is this sandbox's own only when it carries the managed and sandbox-name labels, and its name is the
   // sandbox name. Every role of the sandbox counts. The name must be a realm sandbox name and one container-name-safe
   // segment. The directory is checked before any container is touched, and a symlink or other non-directory is refused,
@@ -419,7 +427,6 @@ export class DriverLifecycle {
     const listed = await this.libpod.listContainersByLabel(OPENSHELL_SANDBOX_NAME_LABEL_KEY, sandboxName);
     for (const container of listed) {
       if (await isSandboxOwned(this.libpod, container, sandboxName)) {
-        await this.libpod.stopContainer(container.id, STOP_GRACE_MS);
         await this.libpod.removeContainer(container.id, { force: true });
       }
     }
@@ -452,7 +459,7 @@ export class DriverLifecycle {
   async stop(sandboxName: string): Promise<void> {
     this.requireSwept();
     this.requireProvenAdopted(sandboxName);
-    await this.libpod.stopContainer(sandboxName, STOP_GRACE_MS);
+    await this.libpod.stopContainer(sandboxName, CONTAINER_STOP_GRACE_MS);
   }
 
   // F-3: refuses to serve a sandbox adopted on waived live proof until
@@ -690,7 +697,15 @@ export class DriverLifecycle {
       if (!presentSecretEntries(secretDir).includes(join(secretDir, LAUNCH_FILE_NAME))) {
         return "no-artifacts";
       }
-      const binding = sandboxBindingOf({ workspaceRoot, stateRoot: this.sandboxStateRoot, secretRoot: this.secretRoot }, sandboxName);
+      // A still-active grant's mount is expected, and a revoked grant's mount is no longer in the binding, so it reads as
+      // drift and the sandbox is removed: revocation takes full effect at this verify.
+      const binding = grantedSandboxBindingOf({
+        stateDir: roots.workspaceStateDir,
+        sessionId,
+        roots: { workspaceRoot, stateRoot: this.sandboxStateRoot, secretRoot: this.secretRoot },
+        sandboxName,
+        env: this.env,
+      });
       return {
         image: roots.image,
         rootless,
@@ -698,6 +713,7 @@ export class DriverLifecycle {
         workspaceRoot: binding.workspaceRoot,
         stateDir: binding.stateDir,
         channelDir: binding.channelDir,
+        grants: binding.grants,
       };
     } catch {
       // An artifact that cannot be read or verified leaves the binding unbuilt, so the container is not verified.

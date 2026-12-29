@@ -8,7 +8,10 @@
 //     `heartbeatMs` the daemon names, and presents the fencing token on every call (the `fence` member of a tool frame and of
 //     rollbackExecute), which is what the daemon's fence checks on a mutating call.
 //   - A call refused LEASE_STALE_TOKEN (the lease expired, reached its `maxLifeMs`, or the session was recreated) drops the token,
-//     acquires again and replays the call once: a refused call ran nothing, so the replay cannot double an effect.
+//     acquires again and replays the call once: a refused call ran nothing, so the replay cannot double an effect. The daemon
+//     answers a refusal as an error reply, so it reaches the wrapper as a rejected call.
+//   - Clients handed one `shared` map and one session key (the Omp registrations of a process: a session and its subagents) share
+//     one lease: one holder label, one token, one heartbeat. It is released when the last of them ends.
 //   - Fail closed on a lease another driver holds (LEASE_HELD) or a fenced session (SESSION_FENCED): the host stays attached and
 //     read-only. It presents no token, so the daemon refuses every mutating call (LEASE_HELD, retryable, or SESSION_FENCED);
 //     reads, listings and status still work. It asks again at the lease ttl cadence and takes the lease as soon as it frees. It
@@ -36,7 +39,24 @@ export interface HostLeaseOptions {
   readonly timers: HostTimers;
   // Where the one line per change of lease state goes (stderr for a stdio host: never stdout).
   readonly diagnostics: { write(text: string): void };
+  // The leases shared by session key between the clients of one process. Absent, every client holds its own.
+  readonly shared?: SharedLeases;
 }
+
+// One session's lease as the clients of one process hold it. Every lease request goes through a member client that is still open.
+export interface SessionLease {
+  readonly token: () => number | undefined;
+  // Adds a client and resolves once the policy has been read and, when it asks for it, an acquire has been tried.
+  readonly join: (member: DaemonClient) => Promise<void>;
+  // Removes a client; the last one to leave releases the lease. Never rejects.
+  readonly leave: (member: DaemonClient) => Promise<void>;
+  // The end of the lease once its last client has left, or undefined while it can still be joined. Never rejects.
+  readonly ending: () => Promise<void> | undefined;
+  // The daemon refused the presented token as stale: drop it and take a fresh one.
+  readonly refresh: (presented: number) => Promise<void>;
+}
+
+export type SharedLeases = Map<string, SessionLease>;
 
 type CallContext = { readonly correlationId?: string; readonly fence?: number };
 
@@ -57,16 +77,16 @@ export function leaseHolderOf(host: string | null, random: () => number): string
   return `${host ?? "stdio"}-${part()}${part()}${part()}`;
 }
 
-// Wraps a client that has just been adopted. Resolves once the policy has been read and, when it asks for it, the first acquire
-// has been tried, so the first tool call already carries the token the host got.
-export async function leasedClient(inner: DaemonClient, options: HostLeaseOptions): Promise<LeasedClient> {
+// One lease and its heartbeat. after is the end of the lease this one replaces: nothing is asked of the daemon before it, so this
+// process never meets its own unreleased lease as another driver's. retired is called once this lease has ended.
+function sessionLease(options: HostLeaseOptions, retired: () => void, after?: Promise<void>): SessionLease {
   const { timers, diagnostics } = options;
   const holder = options.holder();
+  const members = new Set<DaemonClient>();
   let closed = false;
+  let ending: Promise<void> | undefined;
   let token: number | undefined;
   let phase: "unknown" | "off" | "on" = "unknown";
-  // Read through a function: `run` assigns phase from a closure, which flow analysis of the code after `await run()` cannot see.
-  const phaseNow = (): "unknown" | "off" | "on" => phase;
   let retryTicks = 1;
   let idle = 0;
   let timer: unknown;
@@ -95,10 +115,11 @@ export async function leasedClient(inner: DaemonClient, options: HostLeaseOption
     }, ms);
   };
   const send = (request: LeaseClientRequest): Promise<LeaseClientReply> => {
-    if (inner.lease === undefined) {
+    const [member] = members;
+    if (member?.lease === undefined) {
       return Promise.reject(makeRealmError("POLICY_DENIED"));
     }
-    return inner.lease(request);
+    return member.lease(request);
   };
 
   const acquire = async (): Promise<void> => {
@@ -107,10 +128,6 @@ export async function leasedClient(inner: DaemonClient, options: HostLeaseOption
       if (reply.op === "acquire") {
         token = reply.grant.token;
         say("session lease held by this host");
-        if (isClosed()) {
-          // The client ended while the acquire was in flight: hand the lease back at once instead of holding it to its ttl.
-          await release();
-        }
       }
     } catch (error: unknown) {
       const code = codeOf(error);
@@ -200,7 +217,6 @@ export async function leasedClient(inner: DaemonClient, options: HostLeaseOption
   const release = async (): Promise<void> => {
     const held = token;
     token = undefined;
-    stopTimer();
     if (held === undefined) {
       return;
     }
@@ -225,6 +241,84 @@ export async function leasedClient(inner: DaemonClient, options: HostLeaseOption
     }
   };
 
+  // A step in flight may still be acquiring; its lease is handed back rather than held to its ttl.
+  const finish = async (): Promise<void> => {
+    await after;
+    await inflight;
+    stopTimer();
+    await release();
+    retired();
+  };
+
+  return {
+    token: () => token,
+    join: async (member) => {
+      members.add(member);
+      await after;
+      if (token === undefined && phase !== "off") {
+        await run();
+      }
+      // Until the policy is known the probe cadence asks again; a host whose policy says nothing never arms a timer.
+      if (phase === "unknown" && timer === undefined && !isClosed()) {
+        armTimer(PROBE_MS);
+      }
+    },
+    leave: (member) => {
+      if (members.size > 1) {
+        members.delete(member);
+        return Promise.resolve();
+      }
+      // The last member stays in the set: the release goes through it.
+      closed = true;
+      ending = finish();
+      return ending;
+    },
+    ending: () => ending,
+    refresh: async (presented) => {
+      if (token === presented) {
+        token = undefined;
+        idle = 0;
+      }
+      await run();
+    },
+  };
+}
+
+// The lease of the session key when the options share leases, otherwise one of the client's own. A shared lease that is being
+// released is not joined: the one that replaces it starts once that release is over.
+function leaseFor(options: HostLeaseOptions, sessionKey: string | undefined): SessionLease {
+  const { shared } = options;
+  if (shared === undefined || sessionKey === undefined) {
+    return sessionLease(options, () => undefined);
+  }
+  const current = shared.get(sessionKey);
+  const ending = current?.ending();
+  if (current !== undefined && ending === undefined) {
+    return current;
+  }
+  const lease = sessionLease(
+    options,
+    () => {
+      if (shared.get(sessionKey) === lease) {
+        shared.delete(sessionKey);
+      }
+    },
+    ending,
+  );
+  shared.set(sessionKey, lease);
+  return lease;
+}
+
+// Wraps a client that has just been adopted. Resolves once the policy has been read and, when it asks for it, the first acquire
+// has been tried, so the first tool call already carries the token the host got.
+export async function leasedClient(inner: DaemonClient, options: HostLeaseOptions, sessionKey?: string): Promise<LeasedClient> {
+  const lease = leaseFor(options, sessionKey);
+  let closed = false;
+  let left: Promise<void> | undefined;
+  // This client's share ends once. From then on it presents no token, whoever else still holds the lease.
+  const end = (): Promise<void> => (left ??= lease.leave(inner));
+  const presentedNow = (): number | undefined => (left === undefined ? lease.token() : undefined);
+
   const open = (): void => {
     if (closed) {
       throw makeRealmError("REALM_NOT_ACTIVE");
@@ -247,19 +341,21 @@ export async function leasedClient(inner: DaemonClient, options: HostLeaseOption
         // The caller presents a token of its own: it is the caller's to judge.
         return inner.call(tool, context);
       }
-      const presented = token;
-      const outcome = await inner.call(tool, withFence(context, presented));
-      if (presented === undefined || outcome.outcome !== "refused" || outcome.code !== "LEASE_STALE_TOKEN") {
-        return outcome;
+      const presented = presentedNow();
+      try {
+        return await inner.call(tool, withFence(context, presented));
+      } catch (error: unknown) {
+        if (presented === undefined || !(error instanceof RealmError) || error.code !== "LEASE_STALE_TOKEN") {
+          throw error;
+        }
+        // The token went stale under the call (expired, at its maximum life, or the session was recreated). The refusal ran nothing.
+        await lease.refresh(presented);
+        const fresh = presentedNow();
+        if (fresh === undefined || fresh === presented) {
+          throw error;
+        }
+        return inner.call(tool, withFence(context, fresh));
       }
-      // The token went stale under the call (expired, at its maximum life, or the session was recreated). The refusal ran nothing.
-      if (token === presented) {
-        token = undefined;
-        idle = 0;
-      }
-      await run();
-      const fresh = token;
-      return fresh === undefined || fresh === presented ? outcome : inner.call(tool, withFence(context, fresh));
     },
     rollbackPlan: (toSeq: number): Promise<RollbackPlan> => {
       open();
@@ -267,30 +363,25 @@ export async function leasedClient(inner: DaemonClient, options: HostLeaseOption
     },
     rollbackExecute: (toSeq: number, planDigest: string, context?: { readonly fence?: number }): Promise<RollbackReceipt> => {
       open();
-      const fence = context?.fence ?? token;
+      const fence = context?.fence ?? presentedNow();
       return inner.rollbackExecute(toSeq, planDigest, fence === undefined ? undefined : { fence });
     },
     metrics: () => {
       open();
       return inner.metrics();
     },
-    end: release,
+    end,
     close: (): void => {
       if (closed) {
         return;
       }
       closed = true;
-      void release().finally(() => {
+      void end().finally(() => {
         inner.close();
       });
     },
   };
 
-  // The first step, awaited: the policy read, and the first acquire when the policy asks for it. Until the policy is known the probe
-  // cadence asks again; a host whose policy says nothing never arms a timer.
-  await run();
-  if (phaseNow() === "unknown") {
-    armTimer(PROBE_MS);
-  }
+  await lease.join(inner);
   return wrapped;
 }

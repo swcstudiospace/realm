@@ -318,11 +318,6 @@
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
-      "file": "src/fs/credentials.ts",
-      "name": "isCredentialAllowed",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
       "file": "src/fs/list.ts",
       "name": "ListFound",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
@@ -663,11 +658,6 @@
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
-      "file": "src/runtime/driver/sandbox-binding.ts",
-      "name": "SandboxRoots",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
       "file": "src/runtime/driver/seccomp-delivery.ts",
       "name": "SECCOMP_DIRECTORY_NAME",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
@@ -893,21 +883,6 @@
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
-      "file": "src/session/graph-events.ts",
-      "name": "GraphEventInput",
-      "reason": "D-1306 test-only seam: the graph-events tests type appended inputs against it"
-    },
-    {
-      "file": "src/session/graph-events.ts",
-      "name": "appendEvent",
-      "reason": "D-1306 test-only seam: the graph-events tests append events through it"
-    },
-    {
-      "file": "src/session/graph-events.ts",
-      "name": "readLoopContext",
-      "reason": "D-1306 test-only seam: the graph-events tests read loop context through it"
-    },
-    {
       "file": "src/session/worktree-claim.ts",
       "name": "claimsDirOf",
       "reason": "D-1306 test-only seam: the worktree-claim tests stage dead-owner locks through it"
@@ -1000,11 +975,6 @@
     {
       "file": "src/tools/dispatch.ts",
       "name": "DispatcherController",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/tools/dispatch.ts",
-      "name": "TOOL_CALL_TIMEOUT_MS",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
     {
@@ -1353,19 +1323,9 @@
       "reason": "Realm Native Graph Programme n2-3 test-only seam: the deterministic anchor receipt id, pinned by tests; the ledger composes it in-module"
     },
     {
-      "file": "src/audit/checkpoint-chain.ts",
-      "name": "anchorRetryDelayMs",
-      "reason": "Realm Native Graph Programme n2-3 test-only seam: the anchor publish backoff schedule, pinned by tests; the ledger composes it in-module"
-    },
-    {
       "file": "src/cli/rollback.ts",
       "name": "ROLLBACK_USAGE",
       "reason": "Rollback n2-4 test-only seam: the CLI usage string pinned by CLI contract tests"
-    },
-    {
-      "file": "src/rollback/replay.ts",
-      "name": "ROLLBACK_EXECUTE_MAX_STEPS",
-      "reason": "Rollback n2-4 test-only seam: the per-replay step cap pinned by plan tests; the daemon bound covers it"
     },
     {
       "file": "src/rollback/replay.ts",
@@ -1430,7 +1390,7 @@
     {
       "file": "src/core/binding-receipt.ts",
       "name": "bindingChecksDigest",
-      "reason": "Realm 20 E1 published contract surface (Phase 111, SPE-51387): the check-set digest recompute, the verifier half of the contract \u2014 any provenance consumer re-derives a receipt's checksDigest with it; referenced only by tests until consumers wire in"
+      "reason": "Realm 20 E1 published contract surface (Phase 111, SPE-51387): the check-set digest recompute, the verifier half of the contract — any provenance consumer re-derives a receipt's checksDigest with it; referenced only by tests until consumers wire in"
     },
     {
       "file": "src/session/lineage.ts",
@@ -1581,6 +1541,56 @@
       "file": "src/tools/dispatch.ts",
       "name": "ToolDispatcherDeps",
       "reason": "D-1306 test-only seam: the dispatcher dependencies, built by the data plane dispatch tests"
+    },
+    {
+      "file": "src/continuum/ledger.ts",
+      "name": "openContinuum",
+      "reason": "The continuum node API (docs/continuum.md): the Realm flows that call it are wired separately; referenced by the ledger tests and scripts/continuum until then"
+    },
+    {
+      "file": "src/session/graph-states.ts",
+      "name": "isLegalTransition",
+      "reason": "D-1306 test-only seam: the worktree transition table, checked by the graph-states and conformance tests"
+    },
+    {
+      "file": "src/audit/anchor-publish.ts",
+      "name": "anchorRetryDelayMs",
+      "reason": "Realm Native Graph Programme n2-3 test-only seam: the anchor publish backoff schedule, pinned by tests; the publish pass composes it in-module"
+    },
+    {
+      "file": "src/continuum/ledger.ts",
+      "name": "ContinuumOptions",
+      "reason": "Continuum ledger surface: no src importer yet, flows are wired by a later package; referenced by tests until then"
+    },
+    {
+      "file": "src/continuum/ledger.ts",
+      "name": "Continuum",
+      "reason": "Continuum ledger surface: no src importer yet, flows are wired by a later package; referenced by tests until then"
+    },
+    {
+      "file": "src/cli/ssh-session.ts",
+      "name": "SshSessionOptions",
+      "reason": "Realm for AI Surfaces test-only seam: the ssh-session entry's options shape, named by the ssh-session grant tests to inject the grant-store seam"
+    },
+    {
+      "file": "src/core/directory-grants.ts",
+      "name": "classifyGrantPath",
+      "reason": "Realm for AI Surfaces test-only seam: the four-way grant path classification, referenced by the directory-grant rule tests"
+    },
+    {
+      "file": "src/runtime/driver/sandbox-binding.ts",
+      "name": "grantDestinationOf",
+      "reason": "Realm for AI Surfaces test-only seam: the pure grant-destination derivation the create and both verifiers share, referenced by the grant mount tests"
+    },
+    {
+      "file": "src/continuum/reconcile.ts",
+      "name": "DeltaEdit",
+      "reason": "v19 P121 test-only seam: the edit shape reconcileDeltas consumes; the write-path wiring in the next unit imports it, the reconciliation tests exercise it first"
+    },
+    {
+      "file": "src/continuum/reconcile.ts",
+      "name": "reconcileDeltas",
+      "reason": "v19 P121 test-only seam: the delta-thread reconciliation core, pinned by test/continuum/reconcile.test.ts; the dispatcher write path that calls it lands in the same phase"
     }
   ]
 }

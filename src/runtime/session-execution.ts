@@ -39,7 +39,7 @@ import type { LibpodClient, LibpodInspect } from "./libpod-client.js";
 import { attachRuntimeEvidence } from "./create-evidence.js";
 import { liveCapabilityFailures, readHostProcStatus, type LiveProperty } from "./kernel-caps.js";
 import { readHostOciConfig } from "./seccomp-evidence.js";
-import { sandboxBindingOf } from "./driver/sandbox-binding.js";
+import { grantedSandboxBindingOf } from "./session-grants.js";
 import { watchdogWorkload } from "./exec-watchdog.js";
 import { SandboxSerial } from "./driver/sandbox-serial.js";
 import {
@@ -54,18 +54,24 @@ import {
   buildSandboxNamesArgv,
   deleteSandbox,
   sessionOfRealmSandbox,
-  OPENSHELL_OUTPUT_LIMIT_BYTES,
   OpenShellRunnerError,
   GATEWAY_SANDBOX_NAME_MAX_LENGTH,
   OPENSHELL_MANAGED_LABEL_KEY,
   OPENSHELL_MANAGED_LABEL_VALUE,
   OPENSHELL_SANDBOX_NAME_LABEL_KEY,
+  OPENSHELL_ISOLATION_ROLE_LABEL_KEY,
+  OPENSHELL_SANDBOX_ROLE_VALUE,
+  holdsEgressBeyond,
+  policyDocumentChanged,
   realmSandboxName,
   runOpenShellCreate,
+  sessionWorkloads,
   writePolicyDocument,
   type OpenShellRunner,
   type OpenShellRunOutcome,
 } from "./openshell.js";
+import { recordScratchDir } from "./scratch-record.js";
+import { BoundedOutput } from "./bounded-output.js";
 
 // Bound for the whole OpenShell create, including the label poll (OQ-P3-01).
 const OPENSHELL_CREATE_DEADLINE_MS = 60_000;
@@ -89,7 +95,7 @@ export const AGENTOS_WORKLOAD_BINARY = "/usr/local/bin/node";
 
 // The only environment names the OpenShell CLI receives. Each one is needed by the CLI to locate its
 // configuration and the rootless Podman socket. No other name crosses from the host.
-const OPENSHELL_ENV_NAMES: readonly string[] = Object.freeze(["PATH", "HOME", "XDG_RUNTIME_DIR"]);
+const OPENSHELL_ENV_NAMES: readonly string[] = Object.freeze(["PATH", "HOME", "XDG_CONFIG_HOME", "XDG_RUNTIME_DIR"]);
 
 // The libpod calls the composition needs. The closed client satisfies it.
 export type SessionContainers = Pick<
@@ -122,6 +128,10 @@ export interface SessionExecutionOptions {
   // that list instead of the fixed one, so a sandbox created after a phase switch carries the phase's contract. It is
   // validated again at every create. Absent, the list fixed at construction applies for the whole session.
   readonly egressAllowSource?: () => readonly EgressRule[];
+  // Every egress rule a running sandbox of this session may carry now (the policy list and the live grants). A sandbox
+  // created with a rule outside it is stopped by probe() and refused by start(), and the next create replaces it. Absent,
+  // the list fixed at construction.
+  readonly egressCeiling?: () => readonly EgressRule[];
   // Reads the text of a host process's status file. The create-time check reads the container's init process
   // through it, to prove its capability sets are empty (D-51). Defaults to the host's /proc.
   readonly readProcStatus?: (pid: number) => string;
@@ -130,7 +140,7 @@ export interface SessionExecutionOptions {
   // Bound on the AgentOS stop in stop() and destroy(). Defaults to AGENTOS_STOP_DEADLINE_MS.
   readonly stopDeadlineMs?: number;
   // Bound on the failure-path gateway identity read in probe(): the `openshell sandbox list --names` run and the wait
-  // around it. Defaults to GATEWAY_IDENTITY_TIMEOUT_MS. Asked only after libpod reports no such container.
+  // around it. Defaults to GATEWAY_IDENTITY_TIMEOUT_MS. Asked only after libpod reports no such container or a sandbox delete fails.
   readonly gatewayIdentityTimeoutMs?: number;
   // Explicit operator opt-in (REALM_ALLOW_ROOTFUL_PODMAN="1"): the create binding reports rootless even when libpod info
   // reports a rootful Podman. Absent, the binding carries the libpod flag unchanged and the verifier fails closed on rootful.
@@ -138,6 +148,8 @@ export interface SessionExecutionOptions {
   // The tightened cpu and memory limits the create asks the driver for, and the ceiling the verifier holds the created container
   // to for pids, memory and cpu (policy key budgets, E15). Absent, the profile's limits are requested and no ceiling is checked.
   readonly resources?: ContainerResources;
+  // The host environment the never-grantable set of directory grants is derived from (HOME, XDG_CONFIG_HOME).
+  readonly env?: EnvironmentLike | undefined;
 }
 
 // A container whose hardening check failed. It carries the first failed property of the D-51 list,
@@ -189,12 +201,14 @@ export class SessionExecution implements ExecutionService {
   private readonly sandboxStateRoot: string | undefined;
   private readonly egressAllow: readonly EgressRule[];
   private readonly egressAllowSource: (() => readonly EgressRule[]) | undefined;
+  private readonly egressCeiling: () => readonly EgressRule[];
   private readonly readProcStatus: (pid: number) => string;
   private readonly readOciConfig: (path: string) => string;
   private readonly stopDeadlineMs: number;
   private readonly gatewayIdentityTimeoutMs: number;
   private readonly allowRootfulPodman: boolean | undefined;
   private readonly resources: ContainerResources | undefined;
+  private readonly env: EnvironmentLike | undefined;
   // Sandbox names this instance has deleted with no create since, so a repeated stop makes no second delete call.
   private readonly deletedSandboxes = new Set<string>();
   // Runs the stops and destroys of one sandbox name one at a time. Two concurrent ends (the lifecycle teardown stops once for the
@@ -212,6 +226,7 @@ export class SessionExecution implements ExecutionService {
   constructor(options: SessionExecutionOptions) {
     this.egressAllow = validateEgressAllow(options.egressAllow);
     this.egressAllowSource = options.egressAllowSource;
+    this.egressCeiling = options.egressCeiling ?? (() => this.egressAllow);
     this.libpod = options.libpod;
     this.runner = options.runner;
     this.readProcStatus = options.readProcStatus ?? readHostProcStatus;
@@ -222,6 +237,7 @@ export class SessionExecution implements ExecutionService {
     this.sandboxStateRoot = options.sandboxStateRoot;
     this.allowRootfulPodman = options.allowRootfulPodman;
     this.resources = options.resources;
+    this.env = options.env;
     this.stopDeadlineMs = options.stopDeadlineMs ?? AGENTOS_STOP_DEADLINE_MS;
     if (!(this.stopDeadlineMs > 0) || !Number.isFinite(this.stopDeadlineMs)) {
       throw new RangeError("the AgentOS stop deadline must be a positive finite number");
@@ -265,15 +281,15 @@ export class SessionExecution implements ExecutionService {
         image: runtime.image,
         rootless: info.rootless || this.allowRootfulPodman === true,
         sessionId,
-        ...sandboxBindingOf({ workspaceRoot, stateRoot: sandboxStateRoot, secretRoot }, sandbox),
+        ...grantedSandboxBindingOf({ stateDir: runtime.stateDir, sessionId, roots: { workspaceRoot, stateRoot: sandboxStateRoot, secretRoot }, sandboxName: sandbox, env: this.env }),
         ...(this.resources === undefined ? {} : { resourceCeiling: this.resources }),
       };
-      const policyPath = writePolicyDocument(
-        runtime.stateDir,
-        sessionId,
-        this.egressAllowSource?.() ?? this.egressAllow,
-        AGENTOS_WORKLOAD_BINARY,
-      );
+      const egress = this.egressAllowSource?.() ?? this.egressAllow;
+      // The create reuses a labelled container, so one built from other rules is removed first.
+      if (policyDocumentChanged(runtime.stateDir, sessionId, egress, AGENTOS_WORKLOAD_BINARY, binding.grants)) {
+        await this.removeOutdatedSandbox(sessionId, sandbox);
+      }
+      const policyPath = writePolicyDocument(runtime.stateDir, sessionId, egress, AGENTOS_WORKLOAD_BINARY, binding.grants);
       let containerId: string;
       try {
         containerId = await runOpenShellCreate(
@@ -319,12 +335,30 @@ export class SessionExecution implements ExecutionService {
   // Checks the container is running. It starts nothing itself: the create ran with --detach. It starts the AgentOS runner
   // in the session's sandbox through the supervisor, the only path that starts it (RT-04).
   async start(containerId: string, sandbox: string): Promise<void> {
-    const agentos = this.requireAgentOs(sessionOf(sandbox));
+    const sessionId = sessionOf(sandbox);
+    const agentos = this.requireAgentOs(sessionId);
     const inspect = await this.libpod.inspectContainer(containerId);
-    if (inspect === null || !isRunning(inspect)) {
+    if (inspect === null || !isRunning(inspect) || holdsEgressBeyond(this.config.stateDir, sessionId, this.egressCeiling())) {
       throw makeRealmError("OPENSHELL_START_FAILED");
     }
     await agentos.start();
+  }
+
+  // Deletes the session's sandbox and removes its labelled containers. No sandbox, no calls beyond the lookup. A failed
+  // delete is AGENTOS_STOP_FAILED unless the gateway answers that it no longer holds the sandbox.
+  private async removeOutdatedSandbox(sessionId: string, sandbox: string): Promise<void> {
+    const listed = await this.libpod.listContainersByLabel(OPENSHELL_ISOLATION_ROLE_LABEL_KEY, OPENSHELL_SANDBOX_ROLE_VALUE);
+    const outdated = sessionWorkloads(listed, sessionId);
+    if (outdated.length === 0) {
+      return;
+    }
+    if (!(await this.deleteNamedSandbox(sandbox)) && (await this.gatewayHoldsSandbox(sandbox)) !== false) {
+      throw makeRealmError("AGENTOS_STOP_FAILED");
+    }
+    for (const { id } of outdated) {
+      await this.libpod.removeContainer(id, { force: true });
+    }
+    this.deletedSandboxes.delete(sandbox);
   }
 
   // Healthy only when the container runs and AgentOS reports alive. An unhealthy answer is a false result. A
@@ -340,7 +374,8 @@ export class SessionExecution implements ExecutionService {
   // controller records through enterError so the landed refresh dispatch admits it. Only the listing stdout is read;
   // nothing is logged or copied into an error.
   async probe(containerId: string, sandbox: string): Promise<ProbeResult> {
-    const agentos = this.requireAgentOs(sessionOf(sandbox));
+    const sessionId = sessionOf(sandbox);
+    const agentos = this.requireAgentOs(sessionId);
     const inspect = await this.libpod.inspectContainer(containerId);
     if (inspect === null) {
       if ((await this.gatewayHoldsSandbox(sandbox)) !== true) {
@@ -351,13 +386,22 @@ export class SessionExecution implements ExecutionService {
     if (!isRunning(inspect)) {
       return "unhealthy";
     }
+    if (holdsEgressBeyond(this.config.stateDir, sessionId, this.egressCeiling())) {
+      // A grant ended or the policy tightened under a running sandbox. Stopping it ends the egress now. An unhealthy
+      // session is not probed again, so a failed stop removes the container and deletes the sandbox here, and a removal
+      // that fails too is thrown.
+      if (!(await this.containerStep(containerId, "stop")).ok) {
+        throwIfStopFailed(await this.endContainer(containerId, sandbox, "remove"));
+      }
+      return "unhealthy";
+    }
     return (await agentos.check()) ? "healthy" : "unhealthy";
   }
 
   // Whether the gateway still holds the session's sandbox identity, read from the gateway's own sandbox list. True
   // when listed, false when the listing answers without the name, null when the listing cannot be read: a rejection,
   // a missed bound, a non-zero exit, or unreadable stdout. Only the names are read; nothing is logged, so no gateway
-  // text leaves the probe. Asked only after libpod reports no such container.
+  // text leaves this method. Asked only after libpod reports no such container or a sandbox delete fails.
   private async gatewayHoldsSandbox(sandbox: string): Promise<boolean | null> {
     let outcome: OpenShellRunOutcome;
     try {
@@ -588,8 +632,9 @@ export class SessionExecution implements ExecutionService {
   private async verifyOrRemove(containerId: string, binding: HardeningBinding): Promise<void> {
     let failed: readonly (HardeningProperty | LiveProperty)[] | null;
     let inspectCause: ErrorCode | undefined;
+    let inspect: LibpodInspect | null = null;
     try {
-      const inspect = await this.libpod.inspectContainer(containerId);
+      inspect = await this.libpod.inspectContainer(containerId);
       failed =
         inspect === null
           ? null
@@ -599,6 +644,9 @@ export class SessionExecution implements ExecutionService {
       inspectCause = catalogueCodeOf(error);
     }
     if (failed?.length === 0) {
+      if (inspect !== null) {
+        recordScratchDir(this.config.stateDir, binding.sessionId, inspect);
+      }
       return;
     }
     let removeCause: ErrorCode | undefined;
@@ -793,35 +841,6 @@ function killProcessTree(child: ChildProcess): boolean {
   }
   child.kill("SIGKILL");
   return groupSignalled;
-}
-
-// One captured output stream (D-94). It keeps at most OPENSHELL_OUTPUT_LIMIT_BYTES bytes and drops the
-// rest, so memory stays bounded. It keeps reading after the bound, so a chatty child never blocks on a
-// full pipe.
-class BoundedOutput {
-  private readonly chunks: Buffer[] = [];
-  private size = 0;
-  private cut = false;
-
-  add(chunk: Buffer): void {
-    const room = OPENSHELL_OUTPUT_LIMIT_BYTES - this.size;
-    if (chunk.length <= room) {
-      this.chunks.push(chunk);
-      this.size += chunk.length;
-      return;
-    }
-    this.chunks.push(chunk.subarray(0, room));
-    this.size = OPENSHELL_OUTPUT_LIMIT_BYTES;
-    this.cut = true;
-  }
-
-  text(): string {
-    return Buffer.concat(this.chunks).toString("utf8");
-  }
-
-  truncated(): boolean {
-    return this.cut;
-  }
 }
 
 // The production OpenShell runner (RT-03, S-10, D-94). It starts argv[0] with the rest as arguments and no

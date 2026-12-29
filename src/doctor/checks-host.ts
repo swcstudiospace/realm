@@ -340,13 +340,14 @@ export interface MuseSshPresenceCounts {
 }
 
 export async function readMuseSshPresence(stateDir: string, timeoutMs: number): Promise<MuseSshPresenceCounts> {
-  const presence = await readPresence(stateDir, "muse-ssh", { readTimeoutMs: timeoutMs });
+  // Only attached markers count: the live count is what the status below calls active.
+  const presence = await readPresence(stateDir, "muse-ssh", { readTimeoutMs: timeoutMs, attachedOnly: true });
   return { live: presence.live, unreadable: presence.unreadable };
 }
 
 // The muse-ssh session status the doctor surface reports, derived only from facts: whether the host
 // is installed (the caller's receipt fact) and the live presence count above. `active` rests only on
-// a live presence marker — a process of this host that loaded and settled an attach — never on the
+// a live presence marker — a process of this host whose last attach succeeded — never on the
 // install receipt alone, and a marker is not proof the sandbox is healthy. No live marker while
 // installed is designated-not-active: writes for such a session stay blocked.
 export type MuseSshSessionStatus = "active" | "designated-not-active" | "not-installed";

@@ -57,6 +57,7 @@ import {
   realmSandboxName,
   type OpenShellRunner,
   type OpenShellRunOutcome,
+  writePolicyDocument,
 } from "../../src/runtime/openshell.js";
 import {
   IDENTITY_DENIED_CAUSE,
@@ -444,6 +445,8 @@ async function arrangeSupervisorLink(
     clock: () => new Date(AT),
     pinnedRoot: bindWorkspaceUnderPolicy([workspace], workspace),
   });
+  // The faked create writes no policy document, which the production start and probe require.
+  writePolicyDocument(join(base, "exec-state"), sessionId, [], "/usr/bin/agent");
   await controller.create(workspace);
   return { controller, driver, sandbox };
 }

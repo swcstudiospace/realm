@@ -5,7 +5,7 @@
 
 import { accessSync, constants, readFileSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { isDirectEntry, podmanSocketPath, resolveConfigPath } from "../host-paths.js";
+import { isDirectEntry, podmanSocketPath, resolveConfigPath, withRuntimeDirFallback } from "../host-paths.js";
 import { loadRuntimeConfig, runtimeRootsOf, type RuntimeRoots } from "../config.js";
 import { readRuntimeConfigFile } from "../config-file.js";
 import { makeRealmError, RealmError } from "../../core/errors.js";
@@ -115,6 +115,8 @@ export function loadDriverProcessConfig(
       supervisor: { binary: supervisorBinary, gatewayEndpoint, gatewayCaPath },
       ...(allowRootfulPodman ? { allowRootfulPodman: true } : {}),
       ...(pidsLimit === undefined ? {} : { pidsLimit }),
+      // Only what the never-grantable set of directory grants is derived from.
+      env: { HOME: env["HOME"], XDG_CONFIG_HOME: env["XDG_CONFIG_HOME"] },
     },
     ...(supervisorSha256 === undefined ? {} : { supervisorSha256 }),
     ...(allowRootfulPodman ? { allowRootfulPodman: true } : {}),
@@ -273,6 +275,7 @@ export async function startDriver(config: DriverProcessConfig, seams: DriverStar
   const runtime = seams.runtime ?? runtimeHostOf(config);
   const lifecycle = new DriverLifecycle({
     libpod,
+    env: config.driver.env,
     sandboxStateRoot: config.driver.sandboxStateRoot,
     secretRoot: config.driver.secretRoot,
     allowRootfulPodman: config.allowRootfulPodman,
@@ -306,9 +309,15 @@ export async function startDriver(config: DriverProcessConfig, seams: DriverStar
     for (const removal of adoption.removed) {
       logAdoptionRemoved(config.driver.refusalLog, removal.containerId, removal.cause);
     }
-    await (seams.rebuild ?? rebuildRegistry)({ driver, lifecycle, roots, config: config.driver, runtime }, adoption.adopted);
+    const dropped = new Set<string>();
+    await (seams.rebuild ?? rebuildRegistry)(
+      { driver, lifecycle, roots, config: config.driver, runtime, onDropped: (containerId) => void dropped.add(containerId) },
+      adoption.adopted,
+    );
     for (const kept of adoption.adopted) {
-      logAdoptionKept(config.driver.refusalLog, kept.containerId);
+      if (!dropped.has(kept.containerId)) {
+        logAdoptionKept(config.driver.refusalLog, kept.containerId);
+      }
     }
     rebuilt = true;
   } catch (error: unknown) {
@@ -320,17 +329,38 @@ export async function startDriver(config: DriverProcessConfig, seams: DriverStar
     if (closed) {
       throw error;
     }
-    const refusal = error instanceof RealmError ? error : makeRealmError("SCHEMA_INVALID");
+    const refusal = error instanceof RealmError ? error : makeRealmError("INTERNAL_ERROR");
     addCleanupNote(refusal, [SERVER_NOT_CLOSED]);
     throw refusal;
   }
   return server;
 }
 
+type FatalEvent = "uncaughtException" | "unhandledRejection";
+
+// An uncaught failure prints its catalogue code and exits 1; Node's default would print the message and stack.
+export function installDriverFailureHandlers(
+  writeStderr: (line: string) => void,
+  exit: (code: number) => void,
+  register: (event: FatalEvent, listener: (error: unknown) => void) => void = (event, listener) => void process.on(event, listener),
+): void {
+  for (const event of ["uncaughtException", "unhandledRejection"] as const) {
+    register(event, (error: unknown) => {
+      writeStderr(`realm compute driver failed: ${error instanceof RealmError ? error.code : "INTERNAL_ERROR"}\n`);
+      exit(1);
+    });
+  }
+}
+
 export async function main(): Promise<void> {
   refuseInspectorSignal();
+  installDriverFailureHandlers(
+    (line) => void process.stderr.write(line),
+    (code) => process.exit(code),
+  );
+  const env = withRuntimeDirFallback({ ...process.env });
   const implementationVersion = readPackageVersion(fileURLToPath(new URL(PACKAGE_JSON_RELATIVE_PATH, import.meta.url)));
-  const config = loadDriverProcessConfig({ ...process.env }, implementationVersion);
+  const config = loadDriverProcessConfig(env, implementationVersion);
   const server = await startDriver(config);
   process.stdout.write(`realm compute driver ${config.driver.driverName} listening on ${server.socketPath}\n`);
   const stop = (): void => {
@@ -340,7 +370,7 @@ export async function main(): Promise<void> {
       },
       (error: unknown) => {
         // Only the catalogue code is printed. A raw error message can carry a path or a value.
-        const code = error instanceof RealmError ? error.code : "SCHEMA_INVALID";
+        const code = error instanceof RealmError ? error.code : "INTERNAL_ERROR";
         process.stderr.write(`realm compute driver failed to stop: ${code}\n`);
         process.exit(1);
       },
@@ -353,7 +383,7 @@ export async function main(): Promise<void> {
 if (isDirectEntry(import.meta.url, process.argv[1])) {
   main().catch((error: unknown) => {
     // Only the catalogue code is printed. A raw error message can carry a path or a value.
-    const code = error instanceof RealmError ? error.code : "SCHEMA_INVALID";
+    const code = error instanceof RealmError ? error.code : "INTERNAL_ERROR";
     // The cause code and the failed hardening property names are catalogue names, not values, so they are safe to print beside it.
     const cause = error instanceof RealmError && error.causeCode !== undefined ? ` cause=${error.causeCode}` : "";
     const failed = error instanceof HardeningRefusal ? ` failed=${error.failed.join(",")}` : "";

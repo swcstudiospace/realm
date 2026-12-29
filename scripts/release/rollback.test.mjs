@@ -385,6 +385,7 @@ function runRollback(overrides = {}, fixture = {}) {
 
 // The Pages build job up to its checkout. checkoutRef is the `ref` the Checkout source step would receive, evaluated
 // from the checked-in `with:` block, and stays undefined when a validation step stopped the job before checkout.
+/** @param {{ ref?: string, sha?: string, branch?: string, dispatchedRef?: string }} [inputs] */
 function runPages({ ref = '', sha = '', branch = 'main', dispatchedRef } = {}, fixture = {}) {
   const context = {
     'inputs.source_ref': ref,

@@ -2037,11 +2037,24 @@ void test("O4 R8b: a read that loses the link keeps the code it failed with and 
   startHandlerOf(fixture.pi)(fixture.ctx);
   await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
 
-  fixture.daemon.callError = "TOOL_TIMEOUT";
+  fixture.daemon.lostReply = "TOOL_TIMEOUT";
   const result = await toolOf(fixture.pi, "read").execute("call-r8b", { path: "a.txt", maxBytes: 16 });
   const details = result.details as ToolOutcome;
   assert.ok(details.outcome === "refused" && details.code === "TOOL_TIMEOUT", "the read keeps TOOL_TIMEOUT");
   assert.equal(pendingWaits(fixture.ctx).length, 1, "the loss arms one re-attach wait");
+});
+
+void test("a TOOL_TIMEOUT the daemon answered is not a lost link: the client is kept and no wait is armed", async () => {
+  const fixture = makeFixture({ reattach: { enabled: true, random: seededRandom(9) } });
+  startHandlerOf(fixture.pi)(fixture.ctx);
+  await waitUntil(() => lastLabel(fixture.ui) === ACTIVE_LABEL);
+
+  fixture.daemon.callError = "TOOL_TIMEOUT";
+  const result = await toolOf(fixture.pi, "read").execute("call-deadline", { path: "a.txt", maxBytes: 16 });
+  const details = result.details as ToolOutcome;
+  assert.ok(details.outcome === "refused" && details.code === "TOOL_TIMEOUT", "the read keeps TOOL_TIMEOUT");
+  assert.deepEqual(pendingWaits(fixture.ctx), [], "no re-attach wait is armed");
+  assert.equal(fixture.daemon.count("close"), 0, "the healthy client is not closed");
 });
 
 void test("O4 R9: a hung status read is bounded by GUARD_STATUS_BUDGET_MS and counts as a loss; every wait stays at or below 60 s", async () => {

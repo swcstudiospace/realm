@@ -235,7 +235,8 @@ const SOCKET_TARGET = /^socket:\[(\d+)\]( \(deleted\))?$/;
 // The bound paths of the realm socket names, by socket inode, from /proc/net/unix: one line per
 // socket, whitespace-separated fields, the inode in field 7 and the bound path (when the socket
 // is bound to a filesystem path) in field 8. Abstract sockets (path starting with @) and unnamed
-// sockets name no stack identity and are skipped. An unreadable table gives an empty map: the
+// sockets name no stack identity and resolve to nothing. A socket has exactly one record, so an
+// inode recorded twice (pathless records included) is forged or torn and resolves to nothing. An unreadable table gives an empty map: the
 // probe then groups by descriptor paths alone, exactly as it did before this resolution existed.
 async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string, pid: string, readTimeoutMs: number, namespaceKey?: string, hostNamespaceKey?: string): Promise<ReadonlyMap<string, string>> {
   let text: string;
@@ -328,7 +329,7 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
   const hexAt = (w: number | undefined): string => `[0-9a-fA-F]{${String(w ?? 8)}}`;
   const shapes = [...admittedTuples].map((tuple) => { const widths = tuple.split(",").map(Number); return `${hexAt(widths[0])}: ${widths.slice(1).map(hexAt).join(" ")}`; });
   const RECORD_STARTS = shapes.map((shape) => new RegExp(`^${shape} +\\d+(?:\\s|$)`));
-  const RECORD_PARSES = shapes.map((shape) => new RegExp(`^${shape} +(\\d+) ([\\s\\S]*)$`));
+  const RECORD_PARSES = shapes.map((shape) => new RegExp(`^${shape} +(\\d+)(?: ([\\s\\S]*))?$`));
   // F-2: no loose fallback. A continuation line of a multi-line bound path can
   // itself look like a 7-field record whose remainder is a realm socket path;
   // treating it as a record start splits the previous path and resolves its
@@ -354,7 +355,7 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
       if (last !== undefined) records[records.length - 1] = `${last}\n${line}`;
     }
   }
-  const ambiguousInodes = new Set<string>();
+  const seenInodes = new Set<string>();
   for (const line of records) {
     // Greedy remainder after exactly one separator: trailing spaces in the
     // path are preserved, and a path joined from continuation lines is used
@@ -369,15 +370,13 @@ async function unixSocketPaths(options: MultiStackCheckOptions, procDir: string,
     // joined path; skipping it split one stack into per-process fallbacks.
     // Truncated-fragment bridging is prevented by the strict RECORD_START
     // joining above, not by dropping newline paths.
-    if (inode === undefined || path === undefined || path === "" || path.startsWith("@")) {
-      continue;
-    }
-    if (ambiguousInodes.has(inode)) continue;
-    if (paths.has(inode)) {
+    if (inode === undefined) continue;
+    if (seenInodes.has(inode)) {
       paths.delete(inode);
-      ambiguousInodes.add(inode);
       continue;
     }
+    seenInodes.add(inode);
+    if (path === undefined || path === "" || path.startsWith("@")) continue;
     // F-2: a deleted bound socket's table entry carries its path (cleaned
     // of the deleted suffix here; keysOf re-appends it), so the holder can
     // bridge by directory instead of falling back bare.
@@ -451,19 +450,18 @@ async function keysOf(
         deletedIdentity = undefined;
       }
     }
-    // F-5: a live resolved socket is trusted only when the bound file at the
-    // resolved path is the descriptor's socket (inode match, socket kind,
-    // link unchanged; no dev match -- an fd stat reports sockfs dev 0 while
-    // lstat of the bound path reports the filesystem device). A
-    // newline-forged /proc/net/unix fragment resolving to a victim
-    // driver.sock fails this and falls back to the bare socket target
-    // (keys nothing), so two stacks cannot be directory-bridged.
+    // F-5: a live resolved socket is trusted only when the descriptor is still
+    // that socket (socket kind, link unchanged) and a socket is bound at the
+    // resolved path. Their inodes are not compared: the descriptor stat gives
+    // the sockfs inode, the path the filesystem inode, and they never match. A
+    // forged /proc/net/unix record claiming another socket's inode is refused
+    // by the one-record-per-inode rule in unixSocketPaths.
     if (resolved !== undefined && !socketDeleted) {
       try {
         const descriptorStat = await withTimeout(stat(join(fdDir, fd)), readTimeoutMs, "TOOL_TIMEOUT");
         const reread = await withTimeout(readLinkOf(options)(join(fdDir, fd)), readTimeoutMs, "TOOL_TIMEOUT").catch(() => null);
         const bound = await withTimeout(lstat(resolved), readTimeoutMs, "TOOL_TIMEOUT").catch(() => null);
-        if (reread !== target || !descriptorStat.isSocket() || bound === null || !bound.isSocket() || bound.ino !== descriptorStat.ino) {
+        if (reread !== target || !descriptorStat.isSocket() || bound === null || !bound.isSocket()) {
           resolvedTarget = target;
         }
       } catch {
@@ -491,11 +489,11 @@ async function keysOf(
 
 // Groups processes sharing any key into one stack (union by key). Two processes also group when
 // their keys name files in the same directory: one stack's gateway holds only its store, its
-// driver only the driver socket beside that store, and its daemon the driver and control
-// sockets, so no single key is held by all three — the directory the store and the sockets
-// share is the identity that joins them (the gateway/ directory of a state root, joined to the
-// daemon through the driver's socket directory). A second stack's store and sockets live in
-// its own directories, so it never merges. A group formed across accounts
+// driver only the driver socket beside that store, and its daemon only the control socket in
+// run/ (its client connection to the driver has no bound path), so no single key is held by all
+// three — the gateway/ directory of a state root is the identity that joins them (the daemon's
+// run/control.sock stands for the gateway/ directory beside run/). A second stack's store and
+// sockets live in its own directories, so it never merges. A group formed across accounts
 // keeps the first process's owner; grouping alone then decides the count, as the sharing damage
 // itself is the gateway-store item's verdict.
 function groupStacks(processes: readonly MultiStackObservation[]): readonly MultiStackObservation[] {
@@ -822,6 +820,8 @@ function socketDirsOf(keys: readonly string[]): ReadonlySet<string> {
       if (name === DRIVER_SOCKET_NAME || name === CONTROL_SOCKET_NAME || (kind === "socket-deleted" && name === "realm.sock")) {
         const dir = dirname(effectivePath);
         if (dir !== effectivePath) dirs.add(dir);
+        // The daemon listens in <state>/run; its stack's store and driver socket are in <state>/gateway.
+        if (name === CONTROL_SOCKET_NAME && basename(dir) === "run") dirs.add(join(dirname(dir), "gateway"));
       }
     }
   }
@@ -862,18 +862,18 @@ async function defaultProbe(options: MultiStackCheckOptions, procDir: string, re
   const pids = await listPidNames(options, procDir, readTimeoutMs);
   const processes: MultiStackObservation[] = [];
   // Read and parse the unix table once per net namespace per probe, keyed by the pid's
-  // net link (net:[ino]); pids whose link cannot be read share the fallback scope.
+  // namespace link (ns/net -> net:[ino]); a pid whose link cannot be read gets its own scope.
   const unixCache = new Map<string, Promise<ReadonlyMap<string, string>>>();
   let hostNamespaceKeyPromise: Promise<string | undefined> | undefined;
   const hostNamespaceKeyOf = (): Promise<string | undefined> => {
-    hostNamespaceKeyPromise ??= withTimeout(readLinkOf(options)(join(procDir, "self", "net")), readTimeoutMs, "TOOL_TIMEOUT").catch(() => undefined);
+    hostNamespaceKeyPromise ??= withTimeout(readLinkOf(options)(join(procDir, "self", "ns", "net")), readTimeoutMs, "TOOL_TIMEOUT").catch(() => undefined);
     return hostNamespaceKeyPromise;
   };
   const unixPathsForPid = (pid: string): Promise<ReadonlyMap<string, string>> => {
     const load = async (): Promise<ReadonlyMap<string, string>> => {
       let namespaceKey: string;
       try {
-        namespaceKey = await withTimeout(readLinkOf(options)(join(procDir, pid, "net")), readTimeoutMs, "TOOL_TIMEOUT");
+        namespaceKey = await withTimeout(readLinkOf(options)(join(procDir, pid, "ns", "net")), readTimeoutMs, "TOOL_TIMEOUT");
       } catch {
         namespaceKey = `unscoped:${pid}`;
       }

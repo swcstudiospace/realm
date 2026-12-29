@@ -10,12 +10,11 @@ behaviour. Contents: [Purpose](#purpose) · [Layout](#layout) ·
 
 ## Purpose
 
-Bind worktrees to graphs, serialize one live claimant per worktree, and keep an
-append-only per-graph transition log from which the loop context is derived in memory.
-The four modules are `src/session/worktree-registry.ts` (registry),
-`src/session/worktree-claim.ts` (claim lock), `src/session/graph-states.ts` (pure
-transition table), and `src/session/graph-events.ts` (event log and loop-context read
-model).
+Bind worktrees to graphs and serialize one live claimant per worktree.
+The three modules are `src/session/worktree-registry.ts` (registry),
+`src/session/worktree-claim.ts` (claim lock) and `src/session/graph-states.ts` (pure
+transition table). The earlier per-graph event log (`graph-events.ts`) is removed; phase
+state is recorded by the [continuum ledger](../continuum.md).
 
 ## Layout
 
@@ -27,12 +26,6 @@ All state lives under `<stateDir>`; nothing is written inside any worktree root:
 - `<stateDir>/worktree-claims/<worktreeId>.lock` — the single live claimant record
   (`schema, pid, startTicks, bootId, worktreeId`), plus invisible
   `.claim.tmp-*` names during publication. Directory mode `0700`, owner files `0600`.
-- `<stateDir>/graph-events/<graphId>.jsonl` — one append-only JSONL log per graph; each
-  line is one claimed worktree transition with its per-worktree monotonic `seq`.
-
-There are no `graphs/` or `loop-context/` directories. The loop context is derived from
-the log in memory by `readLoopContext` on every read and is never cached to disk, so
-there is no derived artifact to hand-edit, go stale, or reconcile.
 
 ## State vocabularies
 
@@ -44,21 +37,22 @@ conflicted, failed, completed`; `conflicted` → `reconciling, paused, failed`; 
 → `queued, running, failed`; `failed` → `queued`; `completed` → terminal. Unknown names
 are illegal; `isLegalTransition` answers membership only and never throws.
 
-`RootState` derivation from the per-worktree latest `to`, in precedence order:
-`conflicted` if any latest is `conflicted`; `reconciled` if every latest (non-empty log)
-is `completed`; `progressing` if any latest is `running`, `reconciling`, or `waiting`;
-`degraded` if any latest is `paused` (there is no degraded worktree state; `paused` is
-the impaired marker); otherwise `progressing`. An empty log is the only `idle` case:
-`failed` never promotes to `degraded`, and a non-empty log is never `idle`.
+`RootState` summarises the latest state of each worktree. No Realm module derives it
+since the event log was removed; a consumer that does applies, in precedence order:
+`idle` if no worktree has a state (the only `idle` case); `conflicted` if any latest is
+`conflicted`; `reconciled` if every latest is `completed`; `progressing` if any latest
+is `running`, `reconciling`, or `waiting`; `degraded` if any latest is `paused` (there
+is no degraded worktree state; `paused` is the impaired marker); otherwise
+`progressing`. `failed` never promotes to `degraded`.
 
 ## Fail-closed properties
 
 - Validation runs before any filesystem touch: ids must match the safe set, paths must
-  already be canonical absolute, `graphId`/`runtimeId` must be non-empty, the registry
-  entry must hold exactly the nine contract fields, and the `from → to` edge must be
-  allow-listed — else `SCHEMA_INVALID` with zero bytes written.
+  already be canonical absolute, `graphId`/`runtimeId` must be non-empty, and the registry
+  entry must hold exactly the nine contract fields — else `SCHEMA_INVALID` with zero bytes
+  written.
 - Private storage: `0700` directories are `lstat`-checked real directories (a symlink is
-  refused), entry and log files are forced to `0600` after open so a umask cannot widen
+  refused), entry files are forced to `0600` after open so a umask cannot widen
   them, and opens use `O_NOFOLLOW | O_NONBLOCK` so a FIFO at the path is refused rather
   than blocking the open.
 - Identity is pinned: the worktree id is derived from the canonical root so aliases
@@ -73,27 +67,22 @@ the impaired marker); otherwise `progressing`. An empty log is the only `idle` c
 - Atomicity and rollback: registry writes are atomic with a prior-hash guard and a
   conflicting re-register leaves the stored entry untouched; claim temp files are synced
   before the link and removed on every path (an unremovable temp fails the acquisition
-  with `CLEANUP_FAILED` and releases a self-published lock); log lines are single
-  `O_APPEND` writes with file `fsync` plus directory `fsync` on create. A torn tail is
-  dropped and a bad middle line skipped on read, so one bad line cannot brick the log; a
-  missing log is the valid empty graph. After a late `fsync` failure the caller must
-  `readLoopContext` before retrying, never blindly repeat the append.
+  with `CLEANUP_FAILED` and releases a self-published lock).
 - Only pre-existing catalogue codes are used (`SCHEMA_INVALID`, `LOCK_CONFLICT`,
-  `PATH_ESCAPE`, `POLICY_DENIED`, `CLEANUP_FAILED`); `graph-states.ts` throws none, and
-  `graph-events.ts` throws only `SCHEMA_INVALID`. No secrets, tokens, or environment
-  reads appear in any of the four modules.
+  `PATH_ESCAPE`, `POLICY_DENIED`, `CLEANUP_FAILED`); `graph-states.ts` throws none.
+  No secrets, tokens, or environment reads appear in any of the three modules.
 
 ## Ultrathink handoff
 
 `graphId` is the join key. What lives where:
 
-- Realm owns the worktree registry, the claim locks, the per-graph event log (source of
-  truth for transitions), and the derived loop context. Realm never reads tracker rows.
+- Realm owns the worktree registry, the claim locks and the continuum ledger. Realm never
+  reads tracker rows.
 - Ultrathink owns plans, tracker rows, the completion gate
   (`API-UltrathinkCompletionGate`), and advisory notices. The gate never writes session
   answers.
 
-Handoff direction: Realm exposes claimed per-worktree transitions and the derived root;
+Handoff direction: Realm exposes claimed worktrees and recorded phase transitions;
 the Ultrathink gate consumes them to validate freshness and decide proceed/continue.
 The exact wire shape beyond `graphId` is not yet defined and is pending with the
 ratification below.
@@ -109,6 +98,6 @@ records no decision and edits no decision record.
 ## References
 
 - `src/session/worktree-registry.ts`, `src/session/worktree-claim.ts`,
-  `src/session/graph-states.ts`, `src/session/graph-events.ts` (SPE-40639)
+  `src/session/graph-states.ts` (SPE-40639)
 - [Runtime decision](runtime-decision.md) — S-08 layering, D-46, D-47
 - `docs/architecture/blueprint.md` §18 — Ultrathink completion-gate slice

@@ -47,6 +47,9 @@ import { HEALTH_PROBE_INTERVAL_MS, type SessionEntry } from "../../src/daemon/se
 import type { CheckResult } from "../../src/doctor/checks.js";
 import { createLogger, nullLogger, type Logger } from "../../src/observe/logger.js";
 import { connectDaemon } from "../../src/daemon/client.js";
+import { buildInventory, resetIdOf } from "../../src/core/reset-contract.js";
+import { PENDING_STEPS, ResetJournalStore, type ResetState } from "../../src/session/reset-journal.js";
+import { resetJournalPathOf, resetsDirOf } from "../../src/session/paths.js";
 import { ERROR_CATALOGUE } from "../../src/core/errors.js";
 import { renameSync } from "node:fs";
 import { SessionStore } from "../../src/session/store.js";
@@ -905,7 +908,7 @@ void test("D-1401: the sweep roots return the code of a root that does not bind 
     }
     return 7;
   });
-  assert.deepEqual(result.failureCodes, ["POLICY_DENIED", "SCHEMA_INVALID"], "a root that does not bind, then a device that cannot be read");
+  assert.deepEqual(result.failureCodes, ["POLICY_DENIED", "INTERNAL_ERROR"], "a root that does not bind, then a device that cannot be read");
   assert.deepEqual(result.roots, [fixture.ws, refused, child, sessions, runtime, audit], "every failed root is kept and walked");
 });
 
@@ -942,7 +945,7 @@ void test("D-1401: a device failure for a root a later bound root covers is not 
     }
     return 7;
   });
-  assert.deepEqual(result.failureCodes, ["SCHEMA_INVALID"], "only mid's unreadable device relation counts");
+  assert.deepEqual(result.failureCodes, ["INTERNAL_ERROR"], "only mid's unreadable device relation counts");
   assert.deepEqual(
     result.failureByRoot.map((failure) => failure.root),
     [mid],
@@ -1797,6 +1800,10 @@ void test("QUAL-01: a down whose socket file cannot be removed answers SCHEMA_IN
     (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID",
     "a socket file that cannot be removed fails done",
   );
+  // The state directory's ownership is released all the same: the next start takes it.
+  rmSync(daemon.socketPath, { recursive: true });
+  const next = await startDaemon(daemonParts(fixture).options);
+  t.after(() => cleanupDaemon(next));
 });
 
 void test("QUAL-01: a failed start whose socket file cannot be removed keeps its code and names the removal cause", async () => {
@@ -1821,7 +1828,7 @@ void test("QUAL-01: a failed start whose socket file cannot be removed keeps its
   );
 });
 
-void test("QUAL-01: a reply that cannot be encoded is answered SCHEMA_INVALID, not a silent close", async (t) => {
+void test("QUAL-01: a reply that cannot be encoded is answered INTERNAL_ERROR, not a silent close", async (t) => {
   const fixture = makeDirs();
   const { options } = daemonParts(fixture);
   const daemon = await startDaemon(options);
@@ -1831,7 +1838,7 @@ void test("QUAL-01: a reply that cannot be encoded is answered SCHEMA_INVALID, n
   await sendRequest(daemon.socketPath, { id: "up-1", method: "up", params: { workspaceRoot: fixture.ws } });
   recordDispatcherCalls(entryOf(daemon, fixture), () => Promise.resolve(unencodable as ToolOutcome));
   const reply = await sendRequest(daemon.socketPath, { id: "big-1", method: "tool", params: { ...selectedBy(fixture.ws), tool: { status: {} } } });
-  assert.deepEqual(reply, { id: "big-1", error: { code: "SCHEMA_INVALID" } });
+  assert.deepEqual(reply, { id: "big-1", error: { code: "INTERNAL_ERROR" } });
 });
 
 void test("QUAL-01: a listening server that fails stops the daemon, and done rejects with that error's code", async (t) => {
@@ -2644,6 +2651,82 @@ void test("T2 (e): a down of the last session makes done resolve", async (t) => 
   await awaitDone(daemon);
 });
 
+function writeResetJournal(fixture: Fixture, store: ResetJournalStore, state: ResetState): void {
+  const sessionId = sessionOf(fixture);
+  const inventory = buildInventory({
+    sessionId,
+    workspaceRoot: fixture.ws,
+    workspace: { digest: "a".repeat(64), entries: 1, coverage: "covered" },
+    lineage: { records: 1, head: "b".repeat(64), priorReceiptDigest: null },
+    audit: { head: null },
+    policySha256: "d".repeat(64),
+    image: IMAGE,
+    scratch: [],
+  });
+  const at = "2026-01-01T00:00:00.000Z";
+  store.write({
+    schema: 1,
+    resetId: resetIdOf(sessionId, inventory.digest),
+    sessionId,
+    state,
+    inventory,
+    sandboxWasActive: true,
+    steps: PENDING_STEPS,
+    audit: { begin: false, end: false },
+    startedAt: at,
+    updatedAt: at,
+  });
+}
+
+void test("a down of the last session keeps the daemon serving while a reset journal is unfinished", async (t) => {
+  const fixture = makeDirs();
+  const daemon = await startDaemon(daemonParts(fixture).options);
+  t.after(() => cleanupDaemon(daemon));
+  const journal = new ResetJournalStore(fixture.stateDir, sessionOf(fixture));
+  for (const state of ["running", "rollback-failed"] as const) {
+    writeResetJournal(fixture, journal, state);
+    await sendRequest(daemon.socketPath, upRequest(`r-up-${state}`, fixture.ws));
+    const down = await sendRequest(daemon.socketPath, { id: `r-down-${state}`, method: "down", params: selectedBy(fixture.ws) });
+    assert.equal(down.error, undefined);
+    const status = await sendRequest(daemon.socketPath, { id: `r-status-${state}`, method: "status", params: selectedBy(fixture.ws) });
+    assert.equal(status.error, undefined, `the daemon still answers while the reset is ${state}`);
+  }
+  writeResetJournal(fixture, journal, "rolled-back");
+  await sendRequest(daemon.socketPath, { id: "r-down-end", method: "down", params: selectedBy(fixture.ws) });
+  await awaitDone(daemon);
+});
+
+void test("an unreadable reset journal does not keep the daemon up after the last down", async (t) => {
+  const fixture = makeDirs();
+  const daemon = await startDaemon(daemonParts(fixture).options);
+  t.after(() => cleanupDaemon(daemon));
+  await sendRequest(daemon.socketPath, upRequest("u-up", fixture.ws));
+  mkdirSync(resetsDirOf(fixture.stateDir), { recursive: true });
+  writeFileSync(resetJournalPathOf(fixture.stateDir, sessionOf(fixture)), "{not json");
+  await sendRequest(daemon.socketPath, { id: "u-down", method: "down", params: selectedBy(fixture.ws) });
+  await awaitDone(daemon);
+});
+
+void test("a read of the largest maxBytes crosses the control socket byte for byte", async (t) => {
+  const fixture = makeDirs();
+  // Every byte value, so the content is not valid UTF-8 and nothing can pass it on as text.
+  const content = Buffer.alloc(1_048_576, Buffer.from(Array.from({ length: 256 }, (_, byte) => byte)));
+  writeFileSync(join(fixture.ws, "big.bin"), content);
+  const daemon = await startDaemon(daemonParts(fixture).options);
+  t.after(() => cleanupDaemon(daemon));
+  await sendRequest(daemon.socketPath, upRequest("big-up", fixture.ws));
+  const client = connectDaemon(daemon.socketPath, selectionOf(fixture.ws));
+  t.after(() => {
+    client.close();
+  });
+  const outcome = await client.call({ read: { path: "big.bin", maxBytes: 1_048_576 } });
+  if (outcome.outcome !== "done" || outcome.tool !== "read" || outcome.value.status !== "found") {
+    assert.fail(`expected a found read, got ${outcome.outcome}`);
+  }
+  assert.equal(outcome.value.truncated, false);
+  assert.ok(content.equals(outcome.value.content));
+});
+
 void test("T2 (f): stop() on StartedDaemon with two sessions calls controller.stop for each and sends no control request", async (t) => {
   const fixture = makeDirs();
   // Every control request is logged once as control.request (OBS-02), so the count is the number of requests the daemon served.
@@ -3160,6 +3243,33 @@ function destroyedNoticeOf(containers: number, records: number): string {
 function adoptedNoticeOf(sessions: number): string {
   return `${String(sessions)} session(s) from the previous daemon were adopted and kept. Their records were kept and each was brought back while the daemon served; a session that did not come back is in error.`;
 }
+
+void test("a start that fails after hydrating a survivor releases the survivor's handle", async () => {
+  const fixture = makeDirs();
+  const released: string[] = [];
+  const parts = daemonParts(fixture, {
+    ...survivorOptionsOf(fixture),
+    onStartup: () => {
+      throw makeRealmError("SCHEMA_INVALID");
+    },
+    buildHandle: (handleOptions) => {
+      const handle = buildDaemonHandle(handleOptions);
+      return {
+        ...handle,
+        release: () => {
+          released.push(handleOptions.sessionId);
+          handle.release();
+        },
+      };
+    },
+  });
+  await seedSurvivor(fixture, parts, fixture.ws);
+  await boundedWait(
+    assert.rejects(startDaemon(parts.options), (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID"),
+    "the failed start",
+  );
+  assert.deepEqual(released, [sessionOf(fixture)]);
+});
 
 void test("startup with a verified survivor: the session is adopted, its record and registry entry are kept, its controller reaches active, its container is not removed", async (t) => {
   const fixture = makeDirs();

@@ -1,10 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createDriftObserver, loadToolchainBaseline, pinnedImageDigest } from "../../src/health/drift-observer.js";
+import { sandboxBindingOf } from "../../src/runtime/driver/sandbox-binding.js";
+import { HARDENING_PROFILE } from "../../src/runtime/hardening.js";
 import type { LibpodInspect } from "../../src/runtime/libpod-client.js";
+import { realmSandboxName } from "../../src/runtime/openshell.js";
+import { DirectoryGrantStore } from "../../src/session/directory-grant-store.js";
 import { IMAGE_DIGEST, SESSION, TOOLCHAINS_LABEL } from "../support/health-fixtures.js";
 
 type DriftObserverDeps = Parameters<typeof createDriftObserver>[0];
@@ -50,6 +54,7 @@ function deps(libpod: DriftObserverDeps["libpod"], overrides: Partial<DriftObser
     sandboxStateRoot: "/var/lib/realm/sandboxes",
     readOciConfig: () => "",
     readProcStatus: () => "",
+    stateDir: "/var/lib/realm/state",
     ...overrides,
   };
 }
@@ -173,4 +178,48 @@ void test("a baseline file that is not the declared shape is SCHEMA_INVALID, and
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+void test("a granted directory's mount is expected, and one under $XDG_CONFIG_HOME/muse is never granted", async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-drift-grant-")));
+  t.after(() => {
+    rmSync(base, { recursive: true, force: true });
+  });
+  const stateDir = join(base, "state");
+  const shared = join(base, "config", "muse");
+  mkdirSync(stateDir);
+  mkdirSync(shared, { recursive: true });
+  const pinned = statSync(shared);
+  const grant = {
+    id: "dg-0123456789ab",
+    sessionId: SESSION,
+    path: shared,
+    dev: pinned.dev,
+    ino: pinned.ino,
+    scope: "read-only",
+    lifetime: { kind: "session", expiresAt: Date.now() + 3_600_000 },
+    grantorUid: 1000,
+    reason: "r",
+    createdAt: 1,
+    state: "active",
+  } as const;
+  new DirectoryGrantStore(stateDir).save(SESSION, [grant]);
+  const binding = sandboxBindingOf(
+    { workspaceRoot: TARGET.workspaceRoot, stateRoot: "/var/lib/realm/sandboxes", secretRoot: "/var/lib/realm/secrets" },
+    realmSandboxName(SESSION),
+    [grant],
+  );
+  const mounts = [
+    { Type: "bind", Source: binding.workspaceRoot, Destination: "/workspace", RW: true },
+    { Type: "bind", Source: binding.stateDir, Destination: "/realm-state", RW: false },
+    { Type: "bind", Source: binding.channelDir, Destination: HARDENING_PROFILE.channelDestination, RW: true },
+    { Type: "volume", Name: "scratch-vol", Destination: HARDENING_PROFILE.scratchDestination, RW: true },
+    ...binding.grants.map((mount) => ({ Type: "bind", Source: mount.source, Destination: mount.destination, RW: false })),
+  ];
+  const { libpod } = recordingLibpod(inspectWith({ Mounts: mounts }));
+  const granted = await createDriftObserver(deps(libpod, { stateDir })).observe(TARGET);
+  assert.equal(granted.hardeningFailures?.includes("mounts"), false, "the granted mount is not drift");
+  const env = { HOME: base, XDG_CONFIG_HOME: join(base, "config") };
+  const protectedPath = await createDriftObserver(deps(libpod, { stateDir, env })).observe(TARGET);
+  assert.equal(protectedPath.hardeningFailures?.includes("mounts"), true, "a never-grantable mount is drift");
 });

@@ -303,10 +303,13 @@ void test("CAPT-07: after the bound is spent a refusal is still answered, writes
     }
   }
   assert.equal(refused, 70, "the refusal itself is never bound");
-  assert.equal(r.audit.length, 59, "the attach used one line of the bucket of 60");
+  assert.equal(r.audit.length, 60, "refusals have their own bucket of 60");
   const dropped = r.logs().filter((entry) => entry["event"] === "capability.audit_dropped");
-  assert.equal(dropped.length, 11);
-  assert.equal(dropped.at(-1)?.["dropped"], 11);
+  assert.equal(dropped.length, 10);
+  assert.equal(dropped.at(-1)?.["dropped"], 10);
+  // A spent refusal bucket does not stop an attach, of this host or another.
+  minted(r.gate.attach({ sessionId: SESSION, host: "cursor" }));
+  minted(r.gate.attach({ sessionId: SESSION, host: "claude" }));
 });
 
 void test("CAPT-06: check never throws, whatever its input", (t) => {
@@ -585,4 +588,19 @@ void test("n2-2: close ends the verified session until a re-attach establishes i
   r.clock.ms += 1_000;
   const second = minted(r.gate.attach({ sessionId: SESSION, host: "claude" }));
   assert.ok(r.gate.check({ tool: { read: { path: "a" } }, token: second.token, sessionId: SESSION }).ok);
+});
+
+void test("two clients of one host do not supersede each other, and only a stale session token carries a cause code", (t) => {
+  const r = rig(t, undefined);
+  const call = (token: string) => r.gate.check({ tool: { read: { path: "a" } }, token, sessionId: SESSION });
+  const first = minted(r.gate.attach({ sessionId: SESSION, host: "claude", client: "one" }));
+  r.clock.ms += 1_000;
+  const second = minted(r.gate.attach({ sessionId: SESSION, host: "claude", client: "two" }));
+  assert.equal(call(first.token).ok, true);
+  assert.equal(call(second.token).ok, true);
+  r.clock.ms += 1_000;
+  minted(r.gate.attach({ sessionId: SESSION, host: "claude", client: "one" }));
+  assert.deepEqual(call(first.token), { ok: false, tool: "read", causeCode: "CAPABILITY_SESSION_STALE" });
+  assert.equal(call(second.token).ok, true);
+  assert.deepEqual(call("rcap1.a.b"), { ok: false, tool: "read" });
 });

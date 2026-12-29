@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js";
-import { makeRealmError, RealmError, type ErrorCode } from "../../src/core/errors.js";
+import { makeRealmError, RealmError } from "../../src/core/errors.js";
 import { isLeaseHolder, type LeaseClientReply, type LeaseClientRequest } from "../../src/core/lease-contract.js";
 import type { DaemonClient, DaemonStatus } from "../../src/daemon/client.js";
 import { isLeasedClient, leaseHolderOf, leasedClient, type HostLeaseOptions } from "../../src/host/host-lease.js";
@@ -35,7 +35,6 @@ const grantFor = (holder: string, token: number) => ({
   expiresAt: "2026-01-01T00:00:30.000Z",
 });
 
-const refusedOutcome = (code: ErrorCode): ToolOutcome => ({ outcome: "refused", tool: "write", code, retryable: false, state: "refused", reason: "refused" });
 const doneOutcome = (): ToolOutcome => ({
   outcome: "done",
   tool: "retry",
@@ -43,7 +42,8 @@ const doneOutcome = (): ToolOutcome => ({
 });
 
 // The fake daemon end of the lease protocol, with the daemon's fence rule for a tool call: a call that presents a token other than
-// the lease's current one is refused LEASE_STALE_TOKEN; with another driver's lease live and no token it is LEASE_HELD.
+// the lease's current one is refused LEASE_STALE_TOKEN; with another driver's lease live and no token it is LEASE_HELD. A refusal
+// rejects the call, as the real client does with the daemon's error reply.
 function clientOver(w: World): DaemonClient {
   return {
     status: () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE")),
@@ -52,10 +52,10 @@ function clientOver(w: World): DaemonClient {
       w.calls.push({ tool, context });
       const fence = context?.fence;
       if (fence !== undefined && (w.lease === null || w.lease.token !== fence)) {
-        return Promise.resolve(refusedOutcome("LEASE_STALE_TOKEN"));
+        return Promise.reject(makeRealmError("LEASE_STALE_TOKEN"));
       }
       if (fence === undefined && w.otherHolds) {
-        return Promise.resolve(refusedOutcome("LEASE_HELD"));
+        return Promise.reject(makeRealmError("LEASE_HELD"));
       }
       return Promise.resolve(doneOutcome());
     },
@@ -186,6 +186,95 @@ void test("FF-L-5: a call refused LEASE_STALE_TOKEN drops the token, acquires ag
   );
 });
 
+void test("FF-L-5: clients that share a session key hold one lease, and it is released when the last of them ends", async () => {
+  const w = world("hostAcquire");
+  const rig = manualTimers();
+  let labels = 0;
+  const shared: HostLeaseOptions = {
+    ...options(rig.timers),
+    holder: () => {
+      labels += 1;
+      return `omp-${String(labels)}`;
+    },
+    shared: new Map(),
+  };
+  const parent = await leasedClient(clientOver(w), shared, "session-a");
+  const child = await leasedClient(clientOver(w), shared, "session-a");
+  assert.equal(w.requests.filter((r) => r.op === "acquire").length, 1, "the second client takes no lease of its own");
+  assert.equal(rig.intervals.size, 1, "one heartbeat for the shared lease");
+  // The lease went stale: the child's replay takes a fresh token, and the parent presents it too.
+  w.lease = null;
+  await child.call({ write: {} });
+  await parent.call({ write: {} });
+  assert.deepEqual(w.calls.map((c) => c.context?.fence), [1, 2, 2]);
+  child.close();
+  await settle();
+  assert.deepEqual(w.lease, { holder: "omp-1", token: 2 }, "a member that ends leaves the lease held");
+  await rig.fire();
+  assert.deepEqual(w.requests.at(-1), { op: "renew", holder: "omp-1", token: 2 });
+  parent.close();
+  await settle();
+  assert.equal(w.lease, null, "the last member releases it");
+  assert.equal(rig.intervals.size, 0);
+  assert.equal(w.closed, 2);
+  const next = await leasedClient(clientOver(w), shared, "session-a");
+  assert.deepEqual(w.lease, { holder: "omp-2", token: 3 }, "a later client starts a lease under a new label");
+  next.close();
+});
+
+void test("FF-L-5: a client that starts while the shared lease is being released waits for the release and then takes the lease", async () => {
+  const w = world("hostAcquire");
+  const rig = manualTimers();
+  let labels = 0;
+  const shared: HostLeaseOptions = {
+    ...options(rig.timers),
+    holder: () => {
+      labels += 1;
+      return `omp-${String(labels)}`;
+    },
+    shared: new Map(),
+  };
+  // A daemon that holds the release back until the test lets it through, and refuses an acquire while a lease is in force.
+  const freed: (() => void)[] = [];
+  const daemon = (): DaemonClient => {
+    const inner = clientOver(w);
+    const lease = (request: LeaseClientRequest): Promise<LeaseClientReply> => inner.lease?.(request) ?? Promise.reject(makeRealmError("POLICY_DENIED"));
+    return {
+      ...inner,
+      lease: async (request) => {
+        if (request.op === "release") {
+          await new Promise<void>((resolve) => {
+            freed.push(resolve);
+          });
+        }
+        if (request.op === "acquire" && w.lease !== null) {
+          throw makeRealmError("LEASE_HELD");
+        }
+        return lease(request);
+      },
+    };
+  };
+  const first = await leasedClient(daemon(), shared, "session-a");
+  first.close();
+  const starting = [leasedClient(daemon(), shared, "session-a"), leasedClient(daemon(), shared, "session-a")] as const;
+  await settle();
+  assert.equal(freed.length, 1, "the release is in flight");
+  assert.equal(w.requests.filter((r) => r.op === "acquire").length, 1, "nothing is asked for while it is");
+  freed.at(0)?.();
+  const [next, sibling] = await Promise.all(starting);
+  assert.deepEqual(w.lease, { holder: "omp-2", token: 2 });
+  await next.call({ write: {} });
+  await sibling.call({ write: {} });
+  assert.deepEqual(w.calls.map((c) => c.context?.fence), [2, 2], "both share the lease that replaced it");
+  next.close();
+  sibling.close();
+  await settle();
+  freed.at(1)?.();
+  await settle();
+  assert.deepEqual(w.requests.at(-1), { op: "release", holder: "omp-2", token: 2 });
+  assert.equal(shared.shared?.size, 0, "an ended lease is forgotten");
+});
+
 void test("FF-L-5: a lease another driver holds leaves the host attached read-only, saying so once, until it frees", async () => {
   const w = world("hostAcquire");
   w.otherHolds = true;
@@ -194,8 +283,11 @@ void test("FF-L-5: a lease another driver holds leaves the host attached read-on
   const leased = (): boolean => w.lease !== null;
   const client = await leasedClient(clientOver(w), options(rig.timers));
   assert.equal(leased(), false);
-  const refused = await client.call({ write: {} });
-  assert.equal(refused.outcome === "refused" ? refused.code : "done", "LEASE_HELD", "no token is presented, so the daemon refuses the mutation");
+  await assert.rejects(
+    client.call({ write: {} }),
+    (error: unknown) => error instanceof RealmError && error.code === "LEASE_HELD",
+    "no token is presented, so the daemon refuses the mutation",
+  );
   assert.equal(w.calls.at(0)?.context?.fence, undefined);
   const acquiresBefore = w.requests.filter((r) => r.op === "acquire").length;
   await rig.fire();

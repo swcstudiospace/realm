@@ -144,7 +144,9 @@ export class AgentOsSupervisor {
     // Not registered for cancellation: a stop that overtakes a create waits for it and deletes the container it makes (B-3).
     const created = await settle(() => this.driver.create(request, timeoutMs), this.callTimeoutMs, new Set<() => void>());
     if (!created.ok) {
-      throw makeRealmError("OPENSHELL_START_FAILED");
+      // The driver's cause (the identity denial among them), else the code it failed with, stays visible as the cause.
+      const cause = created.causeCode ?? (created.code === "OPENSHELL_START_FAILED" ? undefined : created.code);
+      throw makeRealmError("OPENSHELL_START_FAILED", cause);
     }
   }
 

@@ -177,6 +177,10 @@ export class FakeDriver {
         this.calls.push(`read:scratch:${sessionId}`);
         return this.scratchError === undefined ? Promise.resolve(this.scratch) : Promise.reject(makeRealmError(this.scratchError));
       },
+      bindingReachable: (sessionId) => {
+        this.calls.push(`read:binding:${sessionId}`);
+        return Promise.resolve(true);
+      },
       issueBindingReceipt: async (workspaceRoot, sessionId) => {
         await this.#enter("issue", `issue:${sessionId}`);
         const receipt = issueBindingReceipt({

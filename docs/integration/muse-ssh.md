@@ -113,6 +113,27 @@ Landlock requires of an unprivileged process. Nothing in the session gains
 privilege through a setuid or file-capability binary, so `sudo` does not
 work inside it.
 
+## Directory grants
+
+The owner may grant the session directories beyond its workspace with `realm grant-dir add` at a terminal on this
+host (`docs/policy-reference.md`, `directoryGrantCeiling`). `ssh-session` reads the session's records when it builds
+the confinement rules:
+
+- A read-write grant makes that directory writable to the confined agent. The session's rules already leave the file
+  system readable, so a read-only grant adds no access to the agent's own tree; it matters to the Realm tools and the
+  sandbox.
+- A grant made while the agent runs takes effect in its Landlock rules at the next launch, and a revoked or expired
+  one stays in the running rules until the agent exits. Realm tool calls under `grants/<id8>/` follow the current
+  records at once.
+- If an active grant's directory was deleted or replaced by another one, the launch is refused; revoke that grant.
+- A grant store that cannot be read grants nothing, and the admission line records `grantsUnreadable: true`.
+  Otherwise the line lists the applied `grants` and the `grantsDeduped` ids.
+- `realm grant-dir add` is refused while the policy sets `allowUnrestrictedUnixSockets` to `true`. `revoke` then
+  needs a proof file the CLI writes in the state directory, which a confined session cannot.
+- The broker does not forward the `directory-grants` control methods. The owner key in
+  `<state dir>/grants/owner.key` is readable by the confined agent, as by every process of the same user: what keeps
+  the session from granting itself directories is the broker and the CONNECT restriction, not the key.
+
 ## Operator setup
 
 The steps in this section are operator setup on the host and in the
@@ -139,6 +160,11 @@ server configuration or a global forced command.
    is not on it). The forced command runs in a shell, so these paths and
    the workspace may hold only letters, digits and `_ / . , : = @ % + -`.
    An interactive agent needs a terminal, so the line does not refuse pty.
+   A wrapper script for the agent is followed to its target only when its
+   `exec` line passes nothing but `"$@"`. Installing again with another key
+   replaces the earlier line, so the old key loses access. The install
+   refuses as `foreign-content` when a line Realm does not own already holds
+   the key, whatever its options.
 4. Pin form by hand: the installer writes only the explicit form, so a
    pin-form deployment is a hand-written line in `authorized_keys`:
 

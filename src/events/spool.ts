@@ -14,7 +14,8 @@
 // carries its owner's token (pid and nonce): a lock is taken over only when its holder's process is gone (or, as a last resort,
 // after a hard bound), a holder checks it still owns the lock before it persists the reservation, and only the owner removes
 // it, so a stalled holder can neither be stolen from while alive nor remove a successor's lock. A lock not taken within its
-// bound fails the delivery (counted, never blocking a tool call).
+// bound fails the delivery (counted, never blocking a tool call). The append descriptor is opened and closed inside that
+// lock on every delivery: other processes append to and rotate the same files, so a kept descriptor or size goes stale.
 
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
@@ -61,7 +62,7 @@ export interface SpoolSinkOptions {
 }
 
 export interface SpoolSink extends EventSink {
-  // Closes the append descriptor. The next delivery reopens it.
+  // Closes the append descriptor. Every delivery already closes its own, so none is held between deliveries.
   close(): void;
 }
 
@@ -362,6 +363,8 @@ export function createSpoolSink(options: SpoolSinkOptions): SpoolSink {
           }
           return { ok: true, envelope };
         } finally {
+          // Closed before the lock is released: the next delivery reopens the live file and reads its size again.
+          file.close();
           removeLockIf(token);
         }
       } catch (error: unknown) {

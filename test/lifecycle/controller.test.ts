@@ -542,6 +542,18 @@ void test("a record write that fails as a raw probe failure still takes the real
   assert.equal(store.load(SESSION)?.state, "active", "the failed write leaves the last saved record");
 });
 
+void test("a record write that fails as stop begins still stops the container, then surfaces the write error", async (t) => {
+  const { controller, store, exec, workspace } = fixture(t);
+  await controller.create(workspace);
+  failWritesOfState(store, "stopping");
+
+  await assert.rejects(controller.stop(), (error: unknown) => error instanceof Error && error.message === "disk full");
+
+  assert.equal(exec.callCount("stop"), 1);
+  assert.equal(exec.resources()[0]?.started, false);
+  assert.equal(controller.snapshot().state, "unbound");
+});
+
 void test("grant-then-swap: a swapped workspace is refused POLICY_DENIED and the granted binding is released", async (t) => {
   const { controller, store, base, workspace } = fixture(t);
   await controller.create(workspace);
@@ -610,6 +622,34 @@ void test("refresh swaps the container under the same session: record cleared, c
   assert.deepEqual(
     lines.map((line) => `${line.tool}/${line.phase}/${line.outcome}`),
     ["refresh.begin/admission/ok", "refresh.end/result/ok"],
+  );
+  assert.equal(lines[0]?.correlationId, lines[1]?.correlationId);
+});
+
+void test("a refresh that a destroy overtakes still closes its audit pair", async (t) => {
+  const { controller, store, exec, workspace, base } = fixture(t, { sessionRefresh: "on" });
+  await controller.create(workspace);
+  const oldId = store.load(SESSION)?.containerId;
+  assert.ok(oldId);
+  exec.setHealth(oldId, "unhealthy");
+  await controller.probe();
+  const release = exec.holdNext("create");
+  const inCreate = new Promise<void>((resolve) => {
+    exec.beforeCall("create", () => {
+      resolve();
+    });
+  });
+
+  const refreshing = controller.refresh({ probeOutcome: "unhealthy", gatewayAnswers: true, sandboxListed: false });
+  await inCreate;
+  const destroying = controller.destroy();
+  release();
+  await Promise.all([refreshing, destroying]);
+
+  const lines = refreshAuditLines(base).filter((line) => line.tool === "refresh.begin" || line.tool === "refresh.end");
+  assert.deepEqual(
+    lines.map((line) => `${line.tool}/${line.outcome}`),
+    ["refresh.begin/ok", "refresh.end/REALM_STOPPING"],
   );
   assert.equal(lines[0]?.correlationId, lines[1]?.correlationId);
 });

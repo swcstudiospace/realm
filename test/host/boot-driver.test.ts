@@ -622,6 +622,60 @@ void test("call: a mutating call whose reply was lost has an unknown outcome; a 
   }
 });
 
+void test("call: a refusal the daemon answered carries the catalogue's retryable flag", async () => {
+  for (const [code, retryable] of [
+    ["LOCK_CONFLICT", true],
+    ["LEASE_HELD", true],
+    ["POLICY_DENIED", false],
+  ] as const) {
+    const daemon = new FakeDaemon({ root: ROOT });
+    daemon.call = () => Promise.reject(makeRealmError(code));
+    const { driver } = build([ok(daemon)]);
+    await driver.start(ROOT);
+    const outcome = await driver.call({ exec: { argv: ["true"] } });
+    assert.equal(outcome.outcome, "refused");
+    assert.equal(outcome.code, code);
+    assert.equal(outcome.retryable, retryable, code);
+    await driver.shutdown();
+  }
+});
+
+void test("a TOOL_TIMEOUT the daemon answered keeps the link: nothing is reported lost and the next call is forwarded", async () => {
+  const daemon = new FakeDaemon({ root: ROOT });
+  let dispatched = 0;
+  daemon.call = () => {
+    dispatched += 1;
+    return Promise.reject(makeRealmError("TOOL_TIMEOUT"));
+  };
+  const { driver, events } = build([ok(daemon)], true);
+  await driver.start(ROOT);
+  await driver.call({ exec: { argv: ["true"] } });
+  assert.equal(driver.status().link, "linked");
+  assert.equal(daemon.closeCalls, 0);
+  await driver.call({ list: { path: ".", depth: 1 } });
+  assert.equal(dispatched, 2);
+  assert.deepEqual(events.map((event) => event.phase), ["attached"]);
+  await driver.shutdown();
+});
+
+void test("a kept client that answers the poll again after a lost link is reported reattached; a refused attach is not", async () => {
+  for (const [outcomeOf, phases] of [
+    [ok, ["attached", "link-lost", "reattached"]],
+    [(daemon: FakeDaemon) => refused(daemon, "PODMAN_MISSING"), ["refused", "link-lost"]],
+  ] as const) {
+    const daemon = new FakeDaemon({ root: ROOT });
+    const { driver, events, timers, boot } = build([outcomeOf(daemon)]);
+    await driver.start(ROOT);
+    daemon.failStatus("TOOL_TIMEOUT");
+    await timers.advance(boot.statusPollMs);
+    daemon.failStatus(null);
+    await timers.advance(boot.statusPollMs);
+    await timers.advance(boot.statusPollMs);
+    assert.deepEqual(events.map((event) => event.phase), phases);
+    await driver.shutdown();
+  }
+});
+
 void test("retry: with re-attach off, a lost link attaches afresh", async () => {
   const first = new FakeDaemon({ root: ROOT });
   first.call = () => Promise.reject(makeRealmError("REALM_NOT_ACTIVE"));

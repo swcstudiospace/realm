@@ -14,7 +14,7 @@ import { bindRoot } from "../../src/fs/root.js";
 import type { PinnedRoot } from "../../src/fs/root.js";
 import type { ToolOutcome } from "../../src/tools/dispatch.js";
 import type { GateOutcome } from "../../src/lifecycle/mutation-gate.js";
-import { writeCallDigestOf } from "../../src/audit/checkpoint-chain.js";
+import { CheckpointLedger, writeCallDigestOf } from "../../src/audit/checkpoint-chain.js";
 import { capturePreImage } from "../../src/rollback/store.js";
 import {
   assertRollbackAuditVerified,
@@ -23,6 +23,7 @@ import {
   type ReplayDeps,
   ROLLBACK_EXECUTE_MAX_STEPS,
 } from "../../src/rollback/replay.js";
+import { makeHarness, SESSION as DISPATCH_SESSION } from "../support/fake-tools.js";
 
 const SESSION = "sess-rollback";
 const GENESIS = "0".repeat(64);
@@ -60,6 +61,7 @@ function makeFixture(t: { after: (fn: () => void) => void }): Fixture {
 interface ChainEntry {
   readonly tool: string;
   readonly correlationId: string;
+  readonly outcome?: string;
   // The content the audited write left at the path: the call digest the record carries is the one of this write.
   readonly wrote?: { readonly path: string; readonly content: string };
 }
@@ -77,7 +79,7 @@ function writeChain(f: Fixture, entries: readonly ChainEntry[]): void {
       sessionId: SESSION,
       correlationId: entry.correlationId,
       tool: entry.tool,
-      outcome: "ok",
+      outcome: entry.outcome ?? "ok",
       call:
         entry.wrote === undefined
           ? sha256Hex(entry.correlationId)
@@ -452,4 +454,131 @@ void test("execute restores a file that still holds its audited write, condition
   assert.equal(readFileSync(join(f.ws, "doc.txt"), "utf8"), "original");
   assert.equal(tools.length, 1);
   assert.deepEqual(tools[0], { write: { path: "doc.txt", content: "original", ifMatchSha256: sha256Hex("agent text") } });
+});
+
+void test("execute verifies audit anchor jobs only: a cadence job's digest root does not refuse it", (t) => {
+  const f = makeFixture(t);
+  writeChain(f, [{ tool: "write", correlationId: "c1" }]);
+  writeAuditLines(f);
+  const ledger = new CheckpointLedger({ stateDir: f.stateDir, sessionId: SESSION });
+  assert.ok(ledger.enqueueAnchorDigest({ kind: "heartbeat", digestSha256: sha256Hex("tick"), pseudonym: "0123456789abcdef" }));
+  assert.doesNotThrow(() => {
+    assertRollbackAuditVerified({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 });
+  });
+});
+
+// --- The replay keeps its own pre-images --------------------------------------------------
+
+void test("a replay over a full store restores every step: its own captures cannot evict what it still needs", async (t) => {
+  const f = makeFixture(t);
+  const versions = ["v0", "v1", "v2", "v3", "v4"];
+  writeChain(
+    f,
+    versions.slice(1).map((content, index) => ({ tool: "write", correlationId: `c${String(index + 1)}`, wrote: { path: "doc.txt", content } })),
+  );
+  // Four 2-byte pre-images exactly fill an 8-byte store.
+  const capture = (correlationId: string, text: string, at?: string): void => {
+    capturePreImage(
+      { stateDir: f.stateDir, sessionId: SESSION, correlationId, path: "doc.txt", preImage: Buffer.from(text), existed: true, tooLarge: false },
+      at,
+      8,
+    );
+  };
+  versions.slice(0, 4).forEach((text, index) => {
+    capture(`c${String(index + 1)}`, text, `2026-01-01T00:00:0${String(index)}.000Z`);
+  });
+  writeFileSync(join(f.ws, "doc.txt"), "v4", "utf8");
+  const plan = planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0 });
+  const deps = depsFor(f, new Map(), []);
+  const capturing: ReplayDeps = {
+    ...deps,
+    dispatcherCall: (tool, correlationId) => {
+      capture(correlationId, readFileSync(join(f.ws, "doc.txt"), "utf8"));
+      return deps.dispatcherCall(tool, correlationId);
+    },
+  };
+  const receipt = await executeRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 0, planDigest: plan.digest, deps: capturing });
+  assert.equal(receipt.done.length, 4);
+  assert.equal(receipt.blockedAt, null);
+  assert.equal(readFileSync(join(f.ws, "doc.txt"), "utf8"), "v0");
+});
+
+// --- Reused correlation ids ---------------------------------------------------------------
+
+void test("plan stops at a step whose correlation id another write used: a created file is not deleted", (t) => {
+  const f = makeFixture(t);
+  writeChain(f, [
+    { tool: "write", correlationId: "x", wrote: { path: "f.txt", content: "A" } },
+    { tool: "write", correlationId: "x", wrote: { path: "f.txt", content: "B" } },
+  ]);
+  captureWrite(f, "x", "f.txt", null, false);
+  const plan = planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 1 });
+  assert.deepEqual(plan.steps, []);
+  assert.match(plan.blockedAt?.reason ?? "", /ambiguous/u);
+});
+
+void test("plan counts a failed write under the same correlation id: its capture may be stale", (t) => {
+  const f = makeFixture(t);
+  writeChain(f, [
+    { tool: "write", correlationId: "x", outcome: "LOCK_CONFLICT" },
+    { tool: "write", correlationId: "x", wrote: { path: "f.txt", content: "E" } },
+  ]);
+  captureWrite(f, "x", "f.txt", Buffer.from("C"), true);
+  const plan = planRollback({ stateDir: f.stateDir, sessionId: SESSION, toSeq: 1 });
+  assert.deepEqual(plan.steps, []);
+  assert.match(plan.blockedAt?.reason ?? "", /ambiguous/u);
+});
+
+// --- Rollback calls on the chain (real dispatcher and ledger) -----------------------------
+
+function makeLedgeredDispatcher(t: Parameters<typeof makeHarness>[0]) {
+  const h = makeHarness(t, {
+    onAuditLine: () => {
+      ledger.syncNow();
+    },
+  });
+  const ledger = new CheckpointLedger({ stateDir: h.stateDir, sessionId: DISPATCH_SESSION });
+  const rollback = async (params: { readonly seq?: number; readonly correlationId?: string; readonly dryRun?: boolean }) => {
+    const outcome = await h.dispatcher.call({ rollback: params });
+    assert.ok(outcome.outcome === "done" && outcome.tool === "rollback");
+    return outcome.value;
+  };
+  return { h, rollback };
+}
+
+void test("a dry run, a refused rollback and an executed one do not block later rollbacks", async (t) => {
+  const { h, rollback } = makeLedgeredDispatcher(t);
+  await h.dispatcher.call({ write: { path: "doc.txt", content: "changed" } });
+  await rollback({ seq: 0, dryRun: true });
+  const refused = await h.dispatcher.call({ rollback: { correlationId: "nope" } });
+  assert.equal(refused.outcome, "refused");
+
+  const first = await rollback({ seq: 0 });
+  assert.ok(!first.dryRun);
+  assert.deepEqual(first.receipt.done, [{ seq: 1, kind: "restore" }]);
+  assert.equal(h.doc(), "original");
+
+  // Undo of the undo: chain seq 3 is the refused call, so the range holds the restore write and the rollback's own record.
+  const undo = await rollback({ seq: 3 });
+  assert.ok(!undo.dryRun);
+  assert.equal(undo.receipt.done.length, 1);
+  assert.equal(undo.receipt.blockedAt, null);
+  assert.equal(h.doc(), "changed");
+});
+
+void test("a delete made by a rollback is chained and ends a later replay", async (t) => {
+  const { h, rollback } = makeLedgeredDispatcher(t);
+  await h.dispatcher.call({ write: { path: "made.txt", content: "created" } });
+  await rollback({ seq: 0 });
+  assert.equal(existsSync(join(h.ws, "made.txt")), false);
+  await h.dispatcher.call({ write: { path: "doc.txt", content: "later" } });
+
+  const later = await rollback({ seq: 0, dryRun: true });
+  assert.ok(later.dryRun);
+  // Seq 1 the create, 2 the delete pair, 3 the rollback call, 4 the later write.
+  assert.equal(later.plan.headSeq, 4);
+  assert.deepEqual(later.plan.steps.map((step) => step.seq), [4]);
+  assert.equal(later.plan.blockedAt?.seq, 2);
+  assert.equal(later.plan.blockedAt.tool, "rollback");
+  assert.deepEqual(later.plan.pending, [1]);
 });

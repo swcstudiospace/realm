@@ -171,6 +171,21 @@ void test("policy-file: a policy file inside its own workspace root fails with a
   assert.match(fixOf(result), /move it outside every workspace root/);
 });
 
+void test("policy-file: a declaration the loader refuses, or a malformed overlay, fails the item instead of rejecting the report", async (t) => {
+  const { base, workspace, stateDir, policyPath } = layout(t);
+  const broker = { id: "mirror", kind: "git-credential", hosts: ["github.com"], paths: ["acme/widgets"] };
+  writePolicy(policyPath, { workspaceRoots: [workspace], brokers: [broker, broker] });
+  const duplicate = resultOf(await runChecks({ policyPath, stateDir, env: DOCTOR_ENV }), "policy-file");
+  assert.equal(duplicate.status, "fail");
+  assert.match(duplicate.detail, /SCHEMA_INVALID/);
+  const overlayPath = join(base, "overlay.json");
+  writeFileSync(overlayPath, "not json");
+  writePolicy(policyPath, { workspaceRoots: [workspace], confinement: { overlayPath } });
+  const results = await runChecks({ policyPath, stateDir, env: DOCTOR_ENV });
+  assert.equal(resultOf(results, "policy-file").status, "fail");
+  assert.equal(resultOf(results, "confinement").status, "fail");
+});
+
 void test("state-dir: a missing directory warns that it is created on first use (D-37, D-44)", async (t) => {
   const { base, policyPath } = layout(t);
   const result = resultOf(await runChecks({ policyPath, stateDir: join(base, "not-yet"), env: DOCTOR_ENV }), "state-dir");

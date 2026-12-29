@@ -433,7 +433,8 @@ async function runSetup(args: SetupArgs, ports: Ports): Promise<CliResult> {
       failures += 1;
       continue;
     }
-    if (verified !== "installed") {
+    // A host already holding Realm's exact entry is a noop with no receipt, which status reports as detected.
+    if (verified !== "installed" && !(installed.outcome === "noop" && verified === "detected")) {
       rows.push({ id, status: "failed", code: "POLICY_DENIED", reason: "verify-failed", verified });
       failures += 1;
       continue;

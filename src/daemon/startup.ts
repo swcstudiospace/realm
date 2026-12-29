@@ -4,7 +4,7 @@
 // and the report they produce (CRASH-01, CRASH-02, CRASH-04).
 
 import { statSync } from "node:fs";
-import { basename, isAbsolute, relative, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, sep } from "node:path";
 import { appendAudit } from "../audit/log.js";
 import { reconcileAuditLogs } from "../audit/reconcile.js";
 import type { Policy, SessionRecord } from "../contract/validate.js";
@@ -15,7 +15,8 @@ import { DEFAULT_SWEEP_DEADLINE_MS, ORPHAN_TEMP_MIN_AGE_MS, sweepOrphanTempFiles
 import { hydrateAdopted } from "../lifecycle/adoption.js";
 import { storedPinOf } from "../lifecycle/session-state.js";
 import type { Logger } from "../observe/logger.js";
-import { sandboxBindingOf } from "../runtime/driver/sandbox-binding.js";
+import { grantedSandboxBindingOf } from "../runtime/session-grants.js";
+import type { EnvironmentLike } from "../session/paths.js";
 import type { HardeningBinding } from "../runtime/hardening.js";
 import { isRealmSandboxName, OPENSHELL_SANDBOX_NAME_LABEL_KEY, realmSandboxName } from "../runtime/openshell.js";
 import { type SessionContainers, type SessionProperty, verdictOf } from "../runtime/session-execution.js";
@@ -31,6 +32,7 @@ import {
 } from "../session/reap.js";
 import { QUARANTINE_RETENTION_MS, type SessionStore } from "../session/store.js";
 import { sweepCleanRoomStages } from "../session/clean-room-stage.js";
+import { CLEAN_ROOM_STAGE_DIR } from "../session/workspace-scan-rules.js";
 import { listWorkspaceEntryIds, removeWorkspaceEntry } from "../session/workspace-registry.js";
 import type { ControlSelection } from "./channel.js";
 import type { ReconcileSeedOutcome } from "./reconcile.js";
@@ -139,7 +141,7 @@ interface StartupMaintenanceDeps {
   // Hydrates the container of one adopted session and resolves with the session's snapshot.
   readonly hydrate: (sessionId: string, containerId: string) => Promise<StateSnapshot>;
   // Opens the gate: the daemon serves from here on. Called once the reap, the sweep and the reconciliation are done.
-  readonly serve: () => void;
+  readonly serve: (notice: string | undefined) => void;
   // The adopted sessions whose hydration has not settled. A session is added after the reap and removed when its hydration settles.
   readonly pending: Set<string>;
   readonly policy: Policy;
@@ -687,7 +689,8 @@ export async function runStartupMaintenance(deps: StartupMaintenanceDeps): Promi
     auditComplete = false;
   }
   // The gate opens once the reap, the sweep and the reconciliation are done; the adopted sessions then hydrate (hydrateAdopted).
-  deps.serve();
+  // The notice goes with it: the report may follow much later, after the reconcile seeds have settled.
+  deps.serve(startupNoticeOf({ containersRemoved: reaped.counts.removed, recordsDeleted: reaped.counts.deleted, adopted: reaped.counts.adopted }));
   // Each adopted session's hydration outcome, recorded as it settles: a session that did not come back active
   // joins the reconcile seed below, beside the reap's kept records (SPE-51270).
   const hydrationStates = new Map<string, string>();
@@ -815,7 +818,7 @@ import { captureOwners, ownerOfPath, type RecordOwner } from "./record-owners.js
 export { sweepRootsOf, type SweepRoots };
 // The notice text (D-1404): present only when the startup maintenance destroyed a container or a session record, or adopted a
 // session. The destroyed and the adopted sessions are two sentences, joined by a space.
-export function startupNoticeOf(report: StartupReport): string | undefined {
+export function startupNoticeOf(report: Pick<StartupReport, "containersRemoved" | "recordsDeleted" | "adopted">): string | undefined {
   if (report.containersRemoved === 0 && report.recordsDeleted === 0 && report.adopted === 0) {
     return undefined;
   }
@@ -838,6 +841,8 @@ export function startupNoticeOf(report: StartupReport): string | undefined {
 export interface AdoptionVerdictDeps {
   readonly libpod: SessionContainers;
   readonly stateDir: string;
+  // The canonical path of the configured workspace root, which holds the daemon's clean-room staging area.
+  readonly workspaceRoot: string;
   readonly logger: Logger;
   readonly image: string;
   readonly secretRoot: string | undefined;
@@ -848,6 +853,8 @@ export interface AdoptionVerdictDeps {
   // libpod rootless flag unchanged.
   readonly allowRootfulPodman?: boolean;
   readonly resolve: (selection: ControlSelection) => ResolvedSelection;
+  // The host environment the never-grantable set of directory grants is derived from (HOME, XDG_CONFIG_HOME).
+  readonly env?: EnvironmentLike | undefined;
 }
 
 // The adoption verdict of one session record against its container candidate (verdictOf). The record's workspace resolves
@@ -857,6 +864,10 @@ export function adoptionVerdictOver(
   deps: AdoptionVerdictDeps,
 ): (record: SessionRecord, candidate: InspectedCandidate) => Promise<ReapVerdict<RemovalCause>> {
   return async (record: SessionRecord, candidate: InspectedCandidate): Promise<ReapVerdict<RemovalCause>> => {
+    // A clean room lives for one request of the daemon that opened it, so a room left behind is never adopted.
+    if (dirname(record.workspaceRoot) === join(deps.workspaceRoot, CLEAN_ROOM_STAGE_DIR)) {
+      return { ok: false, property: "workspace-root", causeCode: "POLICY_DENIED" };
+    }
     let resolved: ResolvedSelection;
     try {
       resolved = deps.resolve({ workspaceRoot: record.workspaceRoot, sessionId: record.sessionId });
@@ -884,10 +895,13 @@ export function adoptionVerdictOver(
       image: deps.image,
       rootless: info.rootless || deps.allowRootfulPodman === true,
       sessionId: record.sessionId,
-      ...sandboxBindingOf(
-        { workspaceRoot: resolved.pinned.realPath, stateRoot: sandboxStateRoot, secretRoot },
-        realmSandboxName(record.sessionId),
-      ),
+      ...grantedSandboxBindingOf({
+        stateDir: deps.stateDir,
+        sessionId: record.sessionId,
+        roots: { workspaceRoot: resolved.pinned.realPath, stateRoot: sandboxStateRoot, secretRoot },
+        sandboxName: realmSandboxName(record.sessionId),
+        env: deps.env,
+      }),
     };
     return verdictOf(candidate.inspect, {
       sessionId: record.sessionId,

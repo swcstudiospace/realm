@@ -37,7 +37,7 @@ import { applySafeFixes, FixRefusal, type FixAction } from "../doctor/fix.js";
 import { runHeal } from "../doctor/heal.js";
 import { runtimeChecks } from "../doctor/runtime-checks.js";
 import type { createMcpServer } from "../mcp/server.js";
-import { loadRuntimeConfig, retiredKeyNotes, type RuntimeConfig } from "../runtime/config.js";
+import { loadRuntimeConfig, retiredKeyNotes, runtimeRootsOf, type RuntimeConfig } from "../runtime/config.js";
 import { helpResult, isAbsoluteWorkspace, parseArgv, USAGE } from "./argv.js";
 import { readRuntimeConfigFile } from "../runtime/config-file.js";
 import { defaultPolicyPath, isDirectEntry, resolveConfigPath } from "../runtime/host-paths.js";
@@ -59,6 +59,7 @@ import { runAuditCommand } from "./audit.js";
 import { runCheckpointCommand } from "./checkpoint.js";
 import { runRollbackCommand } from "./rollback.js";
 import { runBreakGlassCommand } from "./break-glass.js";
+import { runGrantDirCommand } from "./grant-dir.js";
 import { runBrokerCommand } from "./broker.js";
 import { runEventsCommand } from "./events.js";
 import { runConfinementCommand } from "./confinement.js";
@@ -849,7 +850,7 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
   const socketPath = controlSocketPath(stateDir);
   switch (command) {
     case "ssh-session":
-      return runSshSession(parsed.words, { env: deps.env, stateDir, socketPath, cwd: process.cwd() }, sshSessionEntryOptions());
+      return runSshSession(parsed.words, { env: deps.env, stateDir, socketPath, cwd: process.cwd(), protectedRoots: [runtimeRootsOf(runtimeConfig).secretRoot, runtimeRootsOf(runtimeConfig).sandboxStateRoot] }, sshSessionEntryOptions());
     case "up":
     case "mcp":
     case "acp": {
@@ -898,6 +899,8 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
       return runDriftCommand(parsed.words, { stateDir, cwd: deps.cwd ?? process.cwd(), now: resolved.now, policyPath: defaultPolicyPath(stateDir) });
     case "break-glass":
       return runBreakGlassCommand(parsed.words, { socketPath, send: resolved.send, timeoutMs: resolved.timeoutMs, cwd: deps.cwd ?? process.cwd() });
+    case "grant-dir":
+      return runGrantDirCommand(parsed.words, { socketPath, stateDir, send: resolved.send, timeoutMs: resolved.timeoutMs, cwd: deps.cwd ?? process.cwd() });
     case "preflight":
       return runPreflightCommand(parsed.words, { ...resolved, socketPath });
     case "lease":

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdtempSync, realpathSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -113,10 +113,73 @@ void test("eviction drops the oldest bytes first and keeps the metadata", (t) =>
   assert.equal(fresh?.status, "stored");
 });
 
+void test("eviction does not count the bytes of a record whose bytes file is already gone", (t) => {
+  const stateDir = makeState(t);
+  const capture = (correlationId: string, second: number): void => {
+    capturePreImage(
+      { stateDir, sessionId: SESSION, correlationId, path: "a.txt", preImage: Buffer.alloc(8, "a"), existed: true, tooLarge: false },
+      new Date(Date.UTC(2026, 0, 1, 0, 0, second)).toISOString(),
+      16,
+    );
+  };
+  capture("first", 0);
+  capture("second", 1);
+  rmSync(join(stateDir, "rollback", SESSION, "first.bytes"));
+  capture("third", 2);
+  rmSync(join(stateDir, "rollback", SESSION, "second.bytes"));
+  capture("fourth", 3);
+  capture("fifth", 4);
+  const stored = ["first", "second", "third", "fourth", "fifth"].filter((id) => readPreImageBytes(stateDir, SESSION, id) !== null);
+  assert.deepEqual(stored, ["fourth", "fifth"]);
+});
+
+void test("the record cap removes the oldest captures of any status, bytes included", (t) => {
+  const stateDir = makeState(t);
+  const dir = join(stateDir, "rollback", SESSION);
+  mkdirSync(dir, { recursive: true });
+  // Seeded directly: 500 real captures would fsync a thousand times.
+  for (let index = 0; index < 500; index += 1) {
+    const correlationId = `seed-${String(index).padStart(3, "0")}`;
+    const status = index % 2 === 0 ? "stored" : "created";
+    writeFileSync(
+      join(dir, `${correlationId}.json`),
+      JSON.stringify({
+        sessionId: SESSION,
+        correlationId,
+        path: "doc.txt",
+        existed: status === "stored",
+        status,
+        bytes: status === "stored" ? 1 : 0,
+        sha256: null,
+        capturedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, index)).toISOString(),
+      }),
+    );
+    if (status === "stored") {
+      writeFileSync(join(dir, `${correlationId}.bytes`), "x");
+    }
+  }
+  capturePreImage({ stateDir, sessionId: SESSION, correlationId: "latest", path: "doc.txt", preImage: Buffer.from("new"), existed: true, tooLarge: false });
+  assert.equal(readdirSync(dir).filter((name) => name.endsWith(".json")).length, 400);
+  assert.equal(readPreImage(stateDir, SESSION, "seed-000"), undefined);
+  assert.equal(existsSync(join(dir, "seed-000.bytes")), false);
+  assert.equal(readPreImage(stateDir, SESSION, "seed-499")?.status, "created");
+  assert.deepEqual(readPreImageBytes(stateDir, SESSION, "seed-498"), Buffer.from("x"));
+  assert.deepEqual(readPreImageBytes(stateDir, SESSION, "latest"), Buffer.from("new"));
+});
+
 void test("a missing capture reads as undefined and its bytes as null", (t) => {
   const stateDir = makeState(t);
   assert.equal(readPreImage(stateDir, SESSION, "absent"), undefined);
   assert.equal(readPreImageBytes(stateDir, SESSION, "absent"), null);
+});
+
+void test("a bytes file over the per-file cap is not read into memory", (t) => {
+  const stateDir = makeState(t);
+  capturePreImage({ stateDir, sessionId: SESSION, correlationId: "grown", path: "doc.txt", preImage: Buffer.from("old"), existed: true, tooLarge: false });
+  const bytesFile = readdirSync(stateDir, { recursive: true, encoding: "utf8" }).find((name) => name.endsWith(".bytes"));
+  assert.ok(bytesFile !== undefined);
+  writeFileSync(join(stateDir, bytesFile), Buffer.alloc(ROLLBACK_FILE_MAX_BYTES + 1));
+  assert.equal(readPreImageBytes(stateDir, SESSION, "grown"), null);
 });
 
 void test("the per-file cap is 8 MiB", () => {

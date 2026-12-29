@@ -274,6 +274,20 @@ void test("TD-04: a budget that runs out right after the replacement create reco
   assert.equal(f.exec.resources().length, 0);
 });
 
+void test("TD-04: a budget that runs out after a recovered start failure does not keep that failure for destroy", async (t) => {
+  const clock = scriptedClock(t);
+  const f = fixture(t);
+  await activeThenRemoved(f);
+  f.exec.beforeCall("destroy", () => {
+    clock.advance(60_000);
+  });
+  assert.equal((await f.controller.create(f.workspace)).reason, "STARTUP_BUDGET_EXCEEDED");
+  f.exec.beforeCall("destroy", () => undefined);
+
+  assert.equal((await f.controller.destroy()).state, "unbound");
+  assert.equal(f.store.load(SESSION), null);
+});
+
 void test("TD-04: a recovery destroy that outlived the budget finishes before a later create issues a create or destroy", async (t) => {
   const f = fixture(t);
   const clock = scriptedClock(t);

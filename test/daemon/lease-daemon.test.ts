@@ -8,6 +8,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { ERROR_CATALOGUE } from "../../src/core/errors.js";
 import { verifyReapReceipt, type ReapReceipt } from "../../src/core/lease-contract.js";
 import { sendRequest, type ControlReply } from "../../src/daemon/channel.js";
 import { selectionOf } from "../../src/daemon/client.js";
@@ -131,11 +132,15 @@ class Driver {
     return this.tool({ write: { path: "doc.txt", content } }, fence);
   }
 
-  rollbackExecute(fence?: number): Promise<ControlReply> {
+  rollbackPlan(): Promise<ControlReply> {
+    return this.send("rollback-plan", "rollback-plan", { selection: selectionOf(this.rig.ws), toSeq: 0 });
+  }
+
+  rollbackExecute(fence?: number, planDigest = "a".repeat(64)): Promise<ControlReply> {
     return this.send("rollback-execute", "rollback-execute", {
       selection: selectionOf(this.rig.ws),
       toSeq: 0,
-      planDigest: "a".repeat(64),
+      planDigest,
       ...(fence === undefined ? {} : { fence }),
     });
   }
@@ -346,3 +351,45 @@ void test("FF-L-3: a rollback replay on a leased session runs only under the hol
   assert.deepEqual(rejected.map((line) => line["outcome"]), ["LEASE_HELD", "LEASE_STALE_TOKEN"]);
   assert.deepEqual(rejected.map((line) => line["path"]), ["tool:rollback", "tool:rollback"]);
 });
+
+// The replay runs newest first, so the last write of each case is the step that lands before the takeover and the first
+// write is the step the superseded holder must no longer reach: a delete (held by the mutation gate) or a restore (held by
+// the replay's own write call).
+for (const next of ["delete", "restore"] as const) {
+  void test(`FF-L-8: a lease taken over mid-replay stops rollback-execute before the next ${next} step`, async (t) => {
+    const r = rig();
+    const path = next === "delete" ? "new.txt" : "other.txt";
+    if (next === "restore") {
+      writeFileSync(join(r.ws, path), "other original");
+    }
+    const daemon = await r.start(t);
+    const d = new Driver(r, daemon);
+    resultOf(await d.up());
+    const token = await d.acquire("driver-a");
+    assert.equal(resultOf(await d.tool({ write: { path, content: "from driver a" } }, token))["outcome"], "done");
+    assert.equal(resultOf(await d.write("from driver a", token))["outcome"], "done");
+    const digest = resultOf(await d.rollbackPlan())["digest"];
+    assert.ok(typeof digest === "string", "the plan carries a digest");
+
+    const dispatcher = daemon.session(r.sessionId)?.handle.dispatcher;
+    assert.ok(dispatcher !== undefined, "the session is admitted");
+    const call = dispatcher.call.bind(dispatcher);
+    const takeover: { token?: number } = {};
+    t.mock.method(dispatcher, "call", async (...args: Parameters<typeof call>) => {
+      const outcome = await call(...args);
+      if (takeover.token === undefined) {
+        r.clock.now += 1200;
+        takeover.token = await d.acquire("driver-b");
+      }
+      return outcome;
+    });
+
+    const receipt = resultOf(await d.rollbackExecute(token, digest));
+    assert.ok(takeover.token !== undefined && takeover.token > token, "driver-b took the lease over during the replay");
+    assert.equal((receipt["done"] as unknown[]).length, 1, "only the step before the takeover ran");
+    assert.equal(recordOf(receipt["blockedAt"])["reason"], ERROR_CATALOGUE.LEASE_STALE_TOKEN.reason);
+    assert.equal(docText(r), "original", "the step admitted under the live lease landed");
+    assert.equal(readFileSync(join(r.ws, path), "utf8"), "from driver a", "the superseded holder wrote nothing further");
+    assert.equal(auditLines(r).find((line) => line["tool"] === "lease.reject")?.["outcome"], "LEASE_STALE_TOKEN");
+  });
+}

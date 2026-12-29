@@ -27,7 +27,7 @@ import type { State } from "../core/states.js";
 import type { DaemonClient, DaemonStatus } from "../daemon/client.js";
 import { sessionIdOfWorkspace } from "../session/paths.js";
 import { isLeasedClient } from "./host-lease.js";
-import { isUnknownOutcome } from "./unknown-outcome.js";
+import { isCallLinkLost, isUnknownOutcome } from "./unknown-outcome.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
 import {
   attachFailureDisposition,
@@ -146,6 +146,9 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
   let lastStatus: DaemonStatus | null = null;
   let daemonAnswered = false;
   let lost = false;
+  // Whether the adopted client's attach succeeded. A refused attach keeps its client and its poll, so an answered status
+  // read there is no recovery.
+  let attachOk = false;
   let streak = 0;
   let poll: unknown = null;
   let wait: unknown = null;
@@ -367,6 +370,7 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
     current = null;
     client = daemon;
     lost = false;
+    attachOk = attachRefusal === null;
     mode = status.mode;
     lastStatus = status;
     const refusalCause = attachRefusal === null ? undefined : causeOf(attachRefusal);
@@ -497,6 +501,10 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
       if (client !== daemon) {
         return;
       }
+      // A kept client that answers again recovered its link: without this the observer's marker stays failed.
+      if (lost && attachOk) {
+        emit("reattached", streak + 1, sessionStart, undefined, status.snapshot.state);
+      }
       lost = false;
       mode = status.mode;
       lastStatus = status;
@@ -603,14 +611,13 @@ export function createBootDriver(deps: HostBootDeps, boot: ResolvedBoot): BootDr
     } catch (error: unknown) {
       const code = codeOf(error);
       const causeCode = causeOf(error);
-      const lostLink = isLinkLostCode(code);
-      if (lostLink && client === daemon) {
+      if (isCallLinkLost(code, error) && client === daemon) {
         loseLink(code, causeCode);
       }
       if (isUnknownOutcome(tool, error)) {
         return refused(name, "AUDIT_OUTCOME_UNKNOWN", ERROR_CATALOGUE.AUDIT_OUTCOME_UNKNOWN.retryable, code);
       }
-      return refused(name, code, lostLink, causeCode);
+      return refused(name, code, ERROR_CATALOGUE[code].retryable, causeCode);
     }
   };
 

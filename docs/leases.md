@@ -92,8 +92,10 @@ refused rather than treated as "no lease". The git credential broker answers no 
 An admitted call is also held to the lease while it runs: an `exec` that waited in the queue asks the fence again before
 it starts (a lease taken over or fenced in the meantime refuses it), and its runner deadline is bounded by what the lease
 has left (at least one second). Writes, edits and the other synchronous mutations run in the tick that admitted them, so
-there is nothing between the check and the commit; a git operation that reaches the network is not re-checked while it
-runs.
+there is nothing between the check and the commit; the `git` tool checks the lease again before every git subprocess, not
+while one runs. A checkpoint create or restore and a heal are likewise checked before they start and then run to completion, so a
+takeover never leaves one half applied. A rollback, whether the `rollback` tool or `rollback-execute`, asks again before
+each step: after a takeover it replays nothing further, and the receipt's `blockedAt` carries the refusal's reason.
 
 The lease operations are audited too (FF-L-7): each `acquire`, `renew`, `release` and `recover`, refused or done, is one
 result line (tool `lease.<op>`, outcome `ok` or the code, `path: holder:<label>`). The holder is the label the caller
@@ -115,6 +117,8 @@ policy with leases `off` (or a daemon that predates the key) never makes a host 
 
 - After a successful `up` the host reads the policy cadence (the `lease` status op), acquires under a holder label unique to
   the process and to the attach (`<host id>-<12 random characters>`), and heartbeats every `heartbeatMs`.
+- Omp runs the plugin again in each subagent of a process. Those registrations share the session's one lease (one
+  holder label, one token), and it is released when the last one ends.
 - It presents the fencing token on every call (the `fence` member of a tool frame and of `rollback-execute`), so mutating
   calls run under the lease and a stale duplicate host is refused.
 - A call refused `LEASE_STALE_TOKEN` (the lease expired, reached `maxLifeMs`, or the session was recreated) makes the host
@@ -124,8 +128,8 @@ policy with leases `off` (or a daemon that predates the key) never makes a host 
   It presents no token, so the daemon refuses its mutating calls (`LEASE_HELD`, retryable, or `SESSION_FENCED`) while reads,
   listings, knowledge lookups and status keep working. It says so once on stderr (never stdout), asks again about once per
   `ttlMs`, and takes the lease as soon as it frees. It never forces a lease.
-- At shutdown (stdin end, a signal, the end of an Omp session) it releases the lease within two seconds; one it cannot
-  release expires at `ttlMs`.
+- At shutdown (stdin end, a signal, the end of the last Omp registration on the session) it releases the lease within
+  two seconds; one it cannot release expires at `ttlMs`.
 
 ## Commands
 

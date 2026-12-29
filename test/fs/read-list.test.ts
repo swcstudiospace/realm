@@ -2,7 +2,7 @@ import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { RealmError, type ErrorCode } from "../../src/core/errors.js";
@@ -131,4 +131,61 @@ void test("listing a regular file is PATH_ESCAPE and listing a missing directory
   const { root } = fixture(t);
   assertRejectsWith(() => listDir(root, "a.txt", { credentialAllow: [] }), "PATH_ESCAPE");
   assert.deepEqual(listDir(root, "missing", { credentialAllow: [] }), { status: "absent" });
+});
+
+const canBeRefused = process.getuid?.() !== 0;
+
+void test("an unreadable subdirectory leaves the listing marked truncated, and an unreadable target is PATH_ESCAPE", { skip: canBeRefused ? false : "root reads every directory" }, (t) => {
+  const { ws, root } = fixture(t);
+  const locked = join(ws, "d");
+  chmodSync(locked, 0o000);
+  // Restored in the body: the fixture's own cleanup hook runs before any registered here, and needs to read the tree.
+  try {
+    const listing = expectListed(listDir(root, "", { credentialAllow: [], depth: 2 }));
+    assert.equal(listing.truncated, true);
+    assert.equal(listing.entries.some((entry) => entry.name === "d"), true);
+    assert.equal(listing.entries.some((entry) => entry.name.startsWith("d/")), false);
+    assertRejectsWith(() => listDir(root, "d", { credentialAllow: [] }), "PATH_ESCAPE");
+  } finally {
+    chmodSync(locked, 0o700);
+  }
+});
+
+void test("a list names an entry that is neither file, directory nor link as other", (t) => {
+  const { ws, root } = fixture(t);
+  execFileSync("mkfifo", [join(ws, "pipe")]);
+  const listing = expectListed(listDir(root, "", { credentialAllow: [] }));
+  assert.equal(listing.entries.find((entry) => entry.name === "pipe")?.kind, "other");
+});
+
+void test("list descends to the requested depth without following links or entering credential directories", (t) => {
+  const { ws, root } = fixture(t);
+  mkdirSync(join(ws, "d", "deep"));
+  writeFileSync(join(ws, "d", "deep", "leaf.txt"), "");
+  mkdirSync(join(ws, ".ssh"));
+  writeFileSync(join(ws, ".ssh", "known_hosts"), "");
+  const names = (depth: number): string[] =>
+    expectListed(listDir(root, "", { credentialAllow: [], depth })).entries.map((entry) => entry.name);
+  const top = [".ssh", "a.txt", "d", "dangling", "link", "outlink"];
+  assert.deepEqual(names(0), top);
+  assert.deepEqual(names(1), top);
+  assert.deepEqual(names(2), [".ssh", "a.txt", "d", "d/deep", "d/inner.txt", "dangling", "link", "outlink"]);
+  assert.deepEqual(names(9), [".ssh", "a.txt", "d", "d/deep", "d/deep/leaf.txt", "d/inner.txt", "dangling", "link", "outlink"]);
+});
+
+void test("a deep list keeps the shallow entries under the cap and reports truncation", (t) => {
+  const { ws, root } = fixture(t);
+  for (let i = 0; i < 1005; i += 1) {
+    writeFileSync(join(ws, "d", `f${String(i).padStart(4, "0")}`), "");
+  }
+  const listing = expectListed(listDir(root, "", { credentialAllow: [], depth: 2 }));
+  assert.equal(listing.entries.length, 1000);
+  assert.equal(listing.truncated, true);
+  assert.equal(listing.entries.some((entry) => entry.name === "outlink"), true);
+});
+
+void test("read refuses a file past the size limit", (t) => {
+  const { ws, root } = fixture(t);
+  truncateSync(join(ws, "a.txt"), 64 * 1024 * 1024 + 1);
+  assertRejectsWith(() => readFileCapped(root, "a.txt", { maxBytes: 16, credentialAllow: [] }), "POLICY_DENIED");
 });

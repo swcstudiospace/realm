@@ -122,11 +122,12 @@ function parsePnpm(text) {
     if (node.has(key)) {
       return { error: `${key} is listed twice in pnpm-lock.yaml` };
     }
-    const opened = match[2] === undefined && match[4] === undefined;
-    const value = opened ? new Map() : (match[4] ?? true);
-    node.set(key, value);
-    if (opened) {
-      stack.push(value);
+    if (match[2] === undefined && match[4] === undefined) {
+      const opened = new Map();
+      node.set(key, opened);
+      stack.push(opened);
+    } else {
+      node.set(key, match[4] ?? true);
     }
   }
   return { root };

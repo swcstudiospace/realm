@@ -33,6 +33,8 @@ export const CONTROL_METHODS = [
   "verify-clean",
   "break-glass",
   "break-glass-approve",
+  "directory-grants",
+  "directory-grants-admin",
   "confinement-proof",
   "crew",
   "session-budgets",
@@ -110,6 +112,9 @@ export const CONTROL_TIMEOUT_MS: Readonly<Record<ControlMethod, number>> = Objec
   // confinement proof (E16) adds one bounded libpod inspect and info call and a policy read, so it gets 30 s.
   "break-glass": 5_000,
   "break-glass-approve": 5_000,
+  // Directory grants (Realm for AI Surfaces) read and write one small store file and at most two audit lines: the 5 s of status.
+  "directory-grants": 5_000,
+  "directory-grants-admin": 5_000,
   "confinement-proof": 30_000,
   // Loop crews (Realm 20, E13): create, status and dissolve are a few record reads and writes; a handoff runs two boundary
   // snapshots (1_020_000 each), an import (two 300 s steps), a restore (4 steps), a verification scan (300 s) and, on a failure
@@ -194,7 +199,7 @@ function isWorkspaceRoot(value: unknown): value is string {
 // src/observe/ids.ts without importing it, so this module keeps its
 // five-import allowlist (P6-D10).
 const CORRELATION_ID_PATTERN = /^[A-Za-z0-9_-]{1,64}$/;
-// The graph id shape (R1): the same safe file-name set as src/session/graph-events.ts.
+// The graph id shape (R1): the same safe file-name set as src/continuum/ledger.ts.
 const GRAPH_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
 // The arguments of a phase-boundary snapshot (E2): the phase marker the loop declares, an optional label that tells
@@ -399,15 +404,15 @@ export function parseControlSelection(
   if (selection === undefined) {
     throw makeRealmError("SCHEMA_INVALID");
   }
-  // capability-attach names the host that attaches. This module checks the shape of the label only; membership in HOST_IDS
-  // is the daemon's check (the channel keeps its five-import allowlist).
+  // capability-attach names the host (shape only; HOST_IDS is the daemon's check) and, optionally, the client instance.
   if (method === "capability-attach") {
-    const bare = hasExactKeys(params, ["selection", "host"]);
-    const challenge = hasExactKeys(params, ["selection", "host", "address"]);
-    const confirm = hasExactKeys(params, ["selection", "host", "address", "requestId", "signature"]);
+    const { client, ...shape } = params;
+    const bare = hasExactKeys(shape, ["selection", "host"]);
+    const challenge = hasExactKeys(shape, ["selection", "host", "address"]);
+    const confirm = hasExactKeys(shape, ["selection", "host", "address", "requestId", "signature"]);
     if (
       (!bare && !challenge && !confirm) ||
-      !isHostLabel(params["host"]) ||
+      !isHostLabel(params["host"]) || (Object.hasOwn(params, "client") && (typeof client !== "string" || !SIWS_REQUEST_ID.test(client))) ||
       ((challenge || confirm) && (typeof params["address"] !== "string" || !SIWS_ADDRESS.test(params["address"]))) ||
       (confirm &&
         (typeof params["requestId"] !== "string" ||
@@ -552,6 +557,11 @@ export function parseControlSelection(
   }
   // break-glass and break-glass-approve carry the selection and their own members, which src/daemon/break-glass-control.ts checks.
   if (method === "break-glass" || method === "break-glass-approve") {
+    return { selection };
+  }
+  // directory-grants and directory-grants-admin carry the selection and their own members, which
+  // src/daemon/directory-grants-control.ts checks.
+  if (method === "directory-grants" || method === "directory-grants-admin") {
     return { selection };
   }
   // session-budgets (Realm 20, E15) carries the selection and optionally the budgets to tighten, which src/daemon/session-budgets.ts checks.
@@ -842,14 +852,14 @@ async function readBounded(socket: Socket, timeoutMs: number): Promise<string> {
       socket.off("error", onError);
       socket.off("close", onClose);
     };
-    // A reply is capped like a request line. The bytes before its newline are counted chunk by chunk, so an
-    // oversized reply is refused and its socket closed without the whole line ever being held.
+    // A reply is capped at twice a request line: a read of 1 MiB crosses as base64. The bytes are counted chunk by chunk, so
+    // an oversized reply is refused and its socket closed without the whole line ever being held.
     const onData = (chunk: unknown): void => {
       const bytes: Buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
       const end = bytes.indexOf(0x0a);
       const take = end === -1 ? bytes.length : end;
       size += take;
-      if (size > MAX_CONTROL_LINE_BYTES) {
+      if (size > 2 * MAX_CONTROL_LINE_BYTES) {
         cleanup();
         socket.destroy();
         reject(makeRealmError("SCHEMA_INVALID"));

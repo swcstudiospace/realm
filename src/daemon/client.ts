@@ -10,9 +10,11 @@
 // fixed at construction and never inferred from the socket or from a previous up, and every selected request carries
 // it. close() marks this client closed and affects no other client and no session; a client holds no session state,
 // so a new client for the same selection starts from nothing. The one thing a host client holds is the capability token
-// it was given at attach (CAPT-06): a variable of the connectDaemon closure, in no property, log or error.
+// it was given at attach (CAPT-06): a variable of the connectDaemon closure, in no property, log or error. Each client
+// names its own random instance id at attach, so clients of one host never supersede each other's tokens.
 
 import { Buffer } from "node:buffer";
+import { randomUUID } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { ERROR_CODES, makeRealmError, RealmError } from "../core/errors.js";
 import { STATES } from "../core/states.js";
@@ -170,6 +172,46 @@ function isToolOutcome(value: unknown): value is ToolOutcome {
   return false;
 }
 
+// Node's JSON form of a Buffer spends at most four characters a byte, so content up to this size fits one reply line in it.
+const MAX_NUMBER_ARRAY_BYTES = 250_000;
+
+// The wire form of a done tool outcome, as the daemon replies it. A found read too large for Node's JSON form of a Buffer
+// (a number array) crosses as base64; a smaller one keeps that form, which a client that predates base64 can still read.
+export function wireOutcome(outcome: Extract<ToolOutcome, { readonly outcome: "done" }>): unknown {
+  if (outcome.tool !== "read" || outcome.value.status !== "found" || outcome.value.content.byteLength <= MAX_NUMBER_ARRAY_BYTES) {
+    return outcome;
+  }
+  const { buffer, byteOffset, byteLength } = outcome.value.content;
+  const data = Buffer.from(buffer, byteOffset, byteLength).toString("base64");
+  return { ...outcome, value: { ...outcome.value, content: { type: "Base64", data } } };
+}
+
+// The other half: the bytes of a { type: "Base64", data } content are handed on as a Buffer. Any other content passes
+// through: the presenters read the Buffer JSON form an older daemon sends and refuse the rest.
+function withReadBytes(outcome: ToolOutcome): ToolOutcome {
+  if (outcome.outcome !== "done" || outcome.tool !== "read") {
+    return outcome;
+  }
+  const value: unknown = outcome.value;
+  if (!isRecord(value) || outcome.value.status !== "found") {
+    return outcome;
+  }
+  const content: unknown = value["content"];
+  if (!isRecord(content) || content["type"] !== "Base64") {
+    return outcome;
+  }
+  const data = content["data"];
+  if (typeof data !== "string") {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  // Buffer.from skips what is not base64 and stops at a cut-off group, so only text that encodes back to itself is taken.
+  const bytes = Buffer.from(data, "base64");
+  if (bytes.toString("base64") !== data) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  return { ...outcome, value: { ...outcome.value, content: bytes } };
+}
+
 function isReplayStep(value: unknown): value is { kind: string; seq: number; correlationId: string; path: string } {
   return (
     isRecord(value) &&
@@ -243,8 +285,12 @@ function isRollbackReceipt(value: unknown): value is RollbackReceipt {
 }
 
 // The one derivation of a selection in src/: the realpath of the workspace root and the session id that root maps to.
-// A path that does not resolve is POLICY_DENIED, as bindRoot refuses it.
+// An empty path (which realpath would read as the working directory) or one that does not resolve is POLICY_DENIED,
+// as bindRoot refuses it.
 export function selectionOf(workspaceRoot: string): ControlSelection {
+  if (workspaceRoot === "") {
+    throw makeRealmError("POLICY_DENIED");
+  }
   let real: string;
   try {
     real = realpathSync(workspaceRoot);
@@ -335,6 +381,7 @@ export async function attachCapability(
   ask: (params: Readonly<Record<string, unknown>>) => Promise<unknown>,
   base: Readonly<Record<string, unknown>>,
   loadSiwsIdentity: (() => HostIdentity) | undefined,
+  client?: string,
 ): Promise<{ readonly token: string; readonly expiresAt: number } | undefined> {
   // The SIWS identity, loaded only when the entry injected a loader. Under siws auth the first request
   // carries the address and the daemon answers with a challenge to sign; under label auth the address
@@ -348,14 +395,32 @@ export async function attachCapability(
       identity = undefined;
     }
   }
+  // A daemon from before per-client records refuses the client member as SCHEMA_INVALID; the attach is then sent
+  // without it. A SCHEMA_INVALID answer to that one too means a daemon that does not know the method.
+  let named = client !== undefined;
+  const send = (members: Readonly<Record<string, string>>): Promise<unknown> =>
+    ask({ ...base, ...(named ? { client } : {}), ...members });
+  const opening = identity === undefined ? {} : { address: identity.address };
+  const unknownShape = (error: unknown): boolean => error instanceof RealmError && error.code === "SCHEMA_INVALID";
   let answer: unknown;
   try {
-    answer = await ask({ ...base, ...(identity === undefined ? {} : { address: identity.address }) });
+    answer = await send(opening);
   } catch (error: unknown) {
-    if (error instanceof RealmError && error.code === "SCHEMA_INVALID") {
+    if (!unknownShape(error)) {
+      throw error;
+    }
+    if (!named) {
       return undefined;
     }
-    throw error;
+    named = false;
+    try {
+      answer = await send(opening);
+    } catch (bare: unknown) {
+      if (!unknownShape(bare)) {
+        throw bare;
+      }
+      return undefined;
+    }
   }
   // A reply that is none of the shapes is SCHEMA_INVALID and is thrown: only the daemon's own refusal means an older daemon.
   let reply = attachReplyOf(answer);
@@ -366,7 +431,7 @@ export async function attachCapability(
       throw makeRealmError("SCHEMA_INVALID");
     }
     const signature = Buffer.from(identity.sign(new TextEncoder().encode(reply.challenge.message))).toString("base64url");
-    const confirmed = await ask({ ...base, address: identity.address, requestId: reply.challenge.requestId, signature });
+    const confirmed = await send({ address: identity.address, requestId: reply.challenge.requestId, signature });
     reply = attachReplyOf(confirmed);
     if (reply.mode === "enforce" && "challenge" in reply) {
       throw makeRealmError("SCHEMA_INVALID");
@@ -387,6 +452,7 @@ export function connectDaemon(
   const selected = selectionParams(selection);
   const { host } = options;
   const now = options.now ?? ((): number => Date.now());
+  const clientId = randomUUID();
   let nextId = 0;
   let closed = false;
   // The capability token, held only here: a variable of this closure, never a property of the client, never logged, never put
@@ -441,18 +507,21 @@ export function connectDaemon(
     return reply.result;
   };
 
-  // The token for the next tool request, or undefined when none is to be sent: no host, or a daemon whose mode is off (asked
-  // again after MODE_OFF_MEMORY_MS). The first call, and any call within RENEW_MARGIN_MS of the expiry, attaches. Concurrent
-  // callers share one attach. A failed attach is thrown as its RealmError.
+  // The token for the next tool request, or undefined when none is to be sent: no host, a daemon whose mode is off (asked
+  // again after MODE_OFF_MEMORY_MS), or an older daemon that does not know the method (its SCHEMA_INVALID is read as off,
+  // which is right because such a daemon enforces nothing). The first call, and any call within RENEW_MARGIN_MS of the
+  // expiry, attaches. Concurrent callers share one attach. The held token is replaced only by an answer from the daemon; a
+  // failed attach is thrown as its RealmError unless the held token has not expired yet, which is then used.
   const attach = async (attachAs: HostId): Promise<string | undefined> => {
     const at = now();
-    held.token = undefined;
     const granted = await attachCapability(
       (params) => request("capability-attach", params),
       { ...selected, host: attachAs },
       options.loadSiwsIdentity,
+      clientId,
     );
     if (granted === undefined) {
+      held.token = undefined;
       held.offUntilMs = at + MODE_OFF_MEMORY_MS;
       return undefined;
     }
@@ -471,9 +540,17 @@ export function connectDaemon(
     if (held.token === undefined && at < held.offUntilMs) {
       return Promise.resolve(undefined);
     }
-    held.pending ??= attach(host).finally(() => {
-      held.pending = undefined;
-    });
+    held.pending ??= attach(host)
+      .catch((error: unknown) => {
+        // A renewal that fails leaves the held token in use for as long as it is valid; the next call asks again.
+        if (held.token !== undefined && now() < held.expiresAtMs) {
+          return held.token;
+        }
+        throw error;
+      })
+      .finally(() => {
+        held.pending = undefined;
+      });
     return held.pending;
   };
 
@@ -502,17 +579,32 @@ export function connectDaemon(
       const token = await tokenForCall();
       const correlationId = context?.correlationId;
       const fence = context?.fence;
-      const result = await request("tool", {
-        tool,
-        ...selected,
-        ...(token === undefined ? {} : { token }),
-        ...(fence === undefined ? {} : { fence }),
-        ...(correlationId !== undefined && isCorrelationId(correlationId) ? { correlationId } : {}),
-      });
+      const send = (presented: string | undefined): Promise<unknown> =>
+        request("tool", {
+          tool,
+          ...selected,
+          ...(presented === undefined ? {} : { token: presented }),
+          ...(fence === undefined ? {} : { fence }),
+          ...(correlationId !== undefined && isCorrelationId(correlationId) ? { correlationId } : {}),
+        });
+      let result: unknown;
+      try {
+        result = await send(token);
+      } catch (error: unknown) {
+        if (!(error instanceof RealmError) || error.causeCode !== "CAPABILITY_SESSION_STALE") {
+          throw error;
+        }
+        // The daemon refused the token before dispatch, so nothing ran: attach again (unless a concurrent call
+        // already replaced the token) and send the call once more.
+        if (held.token === token) {
+          held.token = undefined;
+        }
+        result = await send(await tokenForCall());
+      }
       if (!isToolOutcome(result)) {
         throw makeRealmError("SCHEMA_INVALID");
       }
-      return result;
+      return withReadBytes(result);
     },
     async lease(leaseRequest: LeaseClientRequest): Promise<LeaseClientReply> {
       const params = { ...selected, ...leaseRequest };

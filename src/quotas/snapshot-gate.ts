@@ -167,12 +167,13 @@ export async function enforceSnapshotQuota(
       checkpointCount: committed.length + 1 - evictedCount,
       checkpointBytes: committedBytes + newBytes - evictedBytes,
     };
+    const stateAfterCreate = Math.max(0, stateBytes - evictedBytes) + newBytes;
     if (tenantScoped && tenantMap !== undefined) {
       return checkQuotaFit({
         sessionId,
         checkpointCount: creating.checkpointCount,
         checkpointBytes: creating.checkpointBytes,
-        stateBytes,
+        stateBytes: stateAfterCreate,
         limits: quota,
         tenant,
         tenantSessions: [...otherSessions, creating],
@@ -183,7 +184,7 @@ export async function enforceSnapshotQuota(
       sessionId,
       checkpointCount: creating.checkpointCount,
       checkpointBytes: creating.checkpointBytes,
-      stateBytes,
+      stateBytes: stateAfterCreate,
       limits: quota,
     });
   };

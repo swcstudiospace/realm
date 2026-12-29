@@ -20,8 +20,8 @@ import {
   fsyncSync,
   fstatSync,
   openSync,
-  readFileSync,
   readlinkSync,
+  readSync,
   realpathSync,
   renameSync,
   rmSync,
@@ -43,6 +43,8 @@ export interface AtomicWriteOptions {
   // fail-closed default every internal store relies on; only a surface whose created
   // files must be readable beyond the writer (the workspace write tool) opts in.
   readonly createMode?: number;
+  // Bound on the existing target the pre-rename re-check will hash; a larger one is POLICY_DENIED.
+  readonly maxPriorBytes?: number;
   // Test seam. "after-recheck" fires after the pin and prior-hash re-check, immediately before the rename.
   readonly stageHook?: StageHook;
   // Overrides /proc/self/fd, as in canonicalize.ts. A missing directory fails closed with PATH_ESCAPE.
@@ -80,10 +82,41 @@ export function sha256Hex(content: string | Uint8Array): string {
   return createHash("sha256").update(content).digest("hex");
 }
 
+// The largest file the workspace file tools read or replace. Hashing is synchronous, so an unbounded
+// file would stall the process that holds every session.
+export const WORKSPACE_FILE_MAX_BYTES = 64 * 1024 * 1024;
+
+const HASH_CHUNK_BYTES = 64 * 1024;
+
+// Hashes an open descriptor from its current position in fixed-size chunks, handing each chunk to
+// onChunk (the buffer is reused). Returns null when the content exceeds maxBytes.
+export function hashDescriptor(
+  fd: number,
+  maxBytes: number,
+  onChunk?: (chunk: Buffer) => void,
+): { readonly sha256: string; readonly byteLength: number } | null {
+  const hash = createHash("sha256");
+  const buffer = Buffer.allocUnsafe(HASH_CHUNK_BYTES);
+  let byteLength = 0;
+  for (;;) {
+    const count = readSync(fd, buffer, 0, buffer.length, null);
+    if (count === 0) {
+      return { sha256: hash.digest("hex"), byteLength };
+    }
+    byteLength += count;
+    if (byteLength > maxBytes) {
+      return null;
+    }
+    const chunk = buffer.subarray(0, count);
+    hash.update(chunk);
+    onChunk?.(chunk);
+  }
+}
+
 // Hash of the regular file at path, or null when it is absent. A symlink or other
-// non-regular file is PATH_ESCAPE.
-export function observeSha256(path: string): string | null {
-  return observeSha256Through(path, path);
+// non-regular file is PATH_ESCAPE; a file larger than maxBytes is POLICY_DENIED.
+export function observeSha256(path: string, maxBytes: number = Number.POSITIVE_INFINITY): string | null {
+  return observeSha256Through(path, path, maxBytes);
 }
 
 // Hash of the regular file reached through viaPath, whose real path must be realPath. The two
@@ -91,6 +124,7 @@ export function observeSha256(path: string): string | null {
 function observeSha256Through(
   viaPath: string,
   realPath: string,
+  maxBytes: number,
   procFdDir: string = PROC_FD_DIR,
 ): string | null {
   const stats = lstatIfPresent(viaPath);
@@ -100,6 +134,9 @@ function observeSha256Through(
   if (!stats.isFile()) {
     throw makeRealmError("PATH_ESCAPE");
   }
+  if (stats.size > maxBytes) {
+    throw makeRealmError("POLICY_DENIED");
+  }
   let fd: number;
   try {
     fd = openSync(viaPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
@@ -108,7 +145,11 @@ function observeSha256Through(
   }
   try {
     verifyDescriptorThrough(fd, viaPath, realPath, procFdDir);
-    return sha256Hex(readFileSync(fd));
+    const digest = hashDescriptor(fd, maxBytes);
+    if (digest === null) {
+      throw makeRealmError("POLICY_DENIED");
+    }
+    return digest.sha256;
   } finally {
     closeSync(fd);
   }
@@ -212,7 +253,8 @@ function replaceInPinnedDirectory(
     options.stageHook?.("after-fsync");
     options.stageHook?.("before-rename");
     assertDirectoryPinned(dirFd, dir, procFdDir);
-    if (observeSha256Through(targetVia, join(dir, name), procFdDir) !== options.expectedPriorSha256) {
+    const maxPriorBytes = options.maxPriorBytes ?? Number.POSITIVE_INFINITY;
+    if (observeSha256Through(targetVia, join(dir, name), maxPriorBytes, procFdDir) !== options.expectedPriorSha256) {
       throw makeRealmError("LOCK_CONFLICT");
     }
     options.stageHook?.("after-recheck");

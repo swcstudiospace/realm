@@ -23,7 +23,7 @@ import { LockTable } from "../fs/locks.js";
 import { createDataplaneClient } from "../knowledge/dataplane-client.js";
 import { createDataplaneRuntime, type DataplaneRuntime } from "../knowledge/dataplane-runtime.js";
 import { createReceiptSink } from "../knowledge/receipts.js";
-import { bindWorkspaceUnderPolicy } from "../fs/root.js";
+import { bindWorkspaceUnderPolicy, type PinnedRoot } from "../fs/root.js";
 import { LifecycleController } from "../lifecycle/controller.js";
 import { loadRuntimeConfig } from "../runtime/config.js";
 import { makeRealmError } from "../core/errors.js";
@@ -35,9 +35,10 @@ import { createBroker, type Broker, type BrokerResolver } from "../daemon/broker
 import { createTicketBroker } from "../daemon/broker-tickets.js";
 import { createFileTokenResolver } from "../daemon/file-token-source.js";
 import type { GitCredentialResolver } from "../daemon/git-broker.js";
+import type { DirectoryGrants } from "../daemon/directory-grants.js";
 import type { PhaseEgressContracts } from "../runtime/egress-contract.js";
 import { runHostGit, spawnGitBrokerRelay } from "../daemon/git-broker-host.js";
-import { createGitBrokerRelay, type RelaySpawner } from "../daemon/git-broker-relay.js";
+import { createGitBrokerRelay, type GitBrokerRelayStatus, type RelaySpawner } from "../daemon/git-broker-relay.js";
 import { createHostCredentialResolver } from "../daemon/git-credential-source.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import { LeaseStore } from "../session/lease.js";
@@ -71,6 +72,12 @@ export interface RealmHandle {
   // The session's per-phase egress contracts (Realm 20, E10), present only when the policy merged a confinement
   // overlay. The daemon's egress-phase control method switches phases through it.
   readonly egress?: PhaseEgressContracts;
+  // The state of the session's credential relay, present only when something is brokered.
+  readonly relayStatus?: () => GitBrokerRelayStatus;
+  // Ends what the handle itself runs (the relay, resolver commands, event subscriptions, the ledger's timer) without stopping
+  // the controller: for a session that is discarded after its destroy. The ledger derives what the audit log still holds, so
+  // the pending anchor jobs are on disk; publishing them is left to whoever drains the queue.
+  release(): void;
   close(): Promise<StateSnapshot>;
 }
 
@@ -116,6 +123,11 @@ export interface CreateRealmHandleOptions {
   // The substrate endpoint of lessons_search source "substrate" (Phase 97), resolved by an
   // entry edge. Absent, that source refuses POLICY_DENIED (substrate not configured).
   readonly substrate?: SubstrateConfig;
+  // The daemon's directory-grant service (Realm for AI Surfaces), built by startDaemon and
+  // passed through buildDaemonHandle. The dispatcher reads its live grants for this session
+  // on every call, so a revoked grant's routing prefix stops resolving at once. Absent: no
+  // directory is granted.
+  readonly directoryGrants?: Pick<DirectoryGrants, "activeFor">;
   // The host-side broker's adapters. Used only when the policy declares a capability (gitCredentials.enabled is true, or a
   // brokers entry); absent, the production git resolver (the host's own git or gh, over options.env) and the production
   // relay spawner (an `openshell sandbox exec` child) are used. File-token capabilities always read their host file.
@@ -135,6 +147,8 @@ export interface CreateRealmHandleOptions {
   // Told, for every brokered request that policy admitted, whether the credential source answered (the health monitor's broker
   // SLI). It must not throw.
   readonly onBrokerOutcome?: (ok: boolean) => void;
+  // Told when the credential relay becomes held. It must not throw.
+  readonly onRelayHeld?: (restarts: number) => void;
 }
 
 // Builds the controller and the dispatcher from the runtime input with one
@@ -206,6 +220,9 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
           measureDiskBytes: () => sessionFootprintBytes({ stateDir: config.stateDir, sessionId: options.sessionId, workspaceRoot: boundRoot.realPath }),
         });
   const detachEvents = options.events?.attachBus(controller.events);
+  // The session's directory grants (Realm for AI Surfaces), read live by the dispatcher
+  // on every routed call; captured once here so the closure narrows with the value.
+  const directoryGrantsService = options.directoryGrants;
   // The substrate data plane gates (opt-in). The crew of the session is read from the daemon's crew records at each write.
   const crews = new CrewStore(config.stateDir);
   const dataplane =
@@ -269,13 +286,17 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
         ...sessionHealSeams({ controller, stateDir: config.stateDir, workspace: config.workspaceRoot }),
       }),
     ...(options.skillDirs !== undefined ? { skillDirs: options.skillDirs } : {}),
-    // The paths the confinement phase in force admits (FF-C-5); the file handlers ask it before any audit line.
-    ...(options.egress === undefined ? {} : { admitPath: (relPath: string) => options.egress?.admitPath(boundRoot, relPath) }),
+    // The paths the confinement phase in force admits (FF-C-5); the file handlers ask it before any audit line. A call routed
+    // to a directory grant passes the grant's root, so its grant-relative path is judged there and not in the workspace.
+    ...(options.egress === undefined ? {} : { admitPath: (relPath: string, root?: PinnedRoot) => options.egress?.admitPath(root ?? boundRoot, relPath) }),
     // The daemon-side git tool's production runner (P-SPE-26, ruling B): host git in the bound
     // workspace with the credential broker's stripped child environment, from the one
     // spawn-allowlisted host module. The environment is the entry edge's, never process.env read here.
     runGit: (argv, cwd) => runHostGit(argv, cwd, options.env ?? {}, config.stateDir),
     ...(options.substrate !== undefined ? { substrate: options.substrate } : {}),
+    ...(directoryGrantsService === undefined
+      ? {}
+      : { grantsForSession: (sessionId: string) => directoryGrantsService.activeFor(sessionId, boundRoot.realPath) }),
     ...(dataplane === undefined ? {} : { dataplane }),
     ...(runtime === undefined ? {} : { runtime }),
     ...(receipts === undefined ? {} : { receipts }),
@@ -289,6 +310,7 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
   const registry = compileBrokerRegistry(policy);
   const leaseStore = new LeaseStore(config.stateDir, options.clock);
   let stopRelay: (() => void) | undefined;
+  let relayStatus: (() => GitBrokerRelayStatus) | undefined;
   let cancelResolvers: (() => void) | undefined;
   let broker: Broker | undefined;
   if (registry.length > 0) {
@@ -349,7 +371,9 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
       sessionId: options.sessionId,
       broker: tickets,
       startRelay: options.gitBroker?.startRelay ?? spawnGitBrokerRelay(options.env ?? {}),
+      ...(options.onRelayHeld === undefined ? {} : { onHeld: options.onRelayHeld }),
     });
+    relayStatus = () => relay.status();
     const unsubscribe = controller.events.subscribe((event) => {
       if (event.type !== "state.transition") {
         return;
@@ -367,6 +391,12 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
       tickets.revokeAll();
     };
   }
+  const release = (): void => {
+    stopRelay?.();
+    cancelResolvers?.();
+    detachEvents?.();
+    ledger.stop();
+  };
   return {
     controller,
     dispatcher,
@@ -382,11 +412,13 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
     // controller settles every in-flight call. Close never publishes: the
     // anchor publish pass stays on the ledger's worker/flush path so shutdown
     // cannot block on network RPC/backoff.
+    ...(relayStatus === undefined ? {} : { relayStatus }),
+    release: () => {
+      release();
+      ledger.syncNow();
+    },
     close: async () => {
-      stopRelay?.();
-      cancelResolvers?.();
-      detachEvents?.();
-      ledger.stop();
+      release();
       const snapshot = await controller.stop();
       detachRuntime?.();
       // Before the gate closes: its session.end releases what the session held.

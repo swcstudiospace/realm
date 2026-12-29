@@ -33,6 +33,12 @@ export function hermeticOnlyViolation(suites = HERMETIC_TIMING_SUITES) {
   return suites.filter((suite) => LIVE_SUITE_NAME.test(suite));
 }
 
+/** @typedef {(file: string, args: string[], options: { encoding: "utf8" }) => { status: number | null }} Spawn */
+
+/**
+ * @param {string} [repoDir]
+ * @param {Spawn} [spawn]
+ */
 export function checkTimingGate(repoDir = REPO, spawn = spawnSync) {
   const live = hermeticOnlyViolation();
   if (live.length > 0) {
@@ -55,6 +61,11 @@ export function checkTimingGate(repoDir = REPO, spawn = spawnSync) {
   return { ok: true, detail: `hermetic timing suites pass: ${HERMETIC_TIMING_SUITES.join(", ")}` };
 }
 
+/**
+ * @param {string[]} [argv]
+ * @param {string} [repoDir]
+ * @param {Spawn} [spawn]
+ */
 export function main(argv = process.argv.slice(2), repoDir = REPO, spawn = spawnSync) {
   if (argv.length > 0) {
     console.error("usage: node scripts/check/attach-timing-gate.mjs (hermetic-only: runs the pinned compiled hermetic timing suites and fails on regression; live wall-clock numbers are never asserted here)");

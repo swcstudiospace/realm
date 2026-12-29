@@ -1,7 +1,7 @@
 {
   "src/lifecycle/controller.ts": 1407,
-  "src/daemon/daemon.ts": 1565,
-  "src/daemon/channel.ts": 1145,
+  "src/daemon/daemon.ts": 1576,
+  "src/daemon/channel.ts": 1155,
   "src/audit/checkpoint-chain.ts": 1048,
   "src/runtime/driver/compute-driver.ts": 1081,
   "src/host/recipe.ts": 1380,
