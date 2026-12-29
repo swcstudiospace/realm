@@ -16,6 +16,7 @@ import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
   constants,
+  existsSync,
   fchmodSync,
   fsyncSync,
   linkSync,
@@ -405,6 +406,10 @@ function writeAuditLine(stateDir: string, sessionId: string, fields: Record<stri
   const dirStat = lstatSync(dir);
   if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
     throw new Error("audit directory is not a real directory");
+  }
+  // A fenced session (CF-REALM-08, src/audit/fence.ts) has a damaged segment: nothing is appended until it is resealed.
+  if (existsSync(join(dir, `${sessionId}.fence`))) {
+    throw new Error("the audit segment is fenced");
   }
   const file = join(dir, `${sessionId}.jsonl`);
   const created = withAppendLock(`${file}.lock`, () => appendChained(file, fields));

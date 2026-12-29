@@ -16,6 +16,7 @@
 
 import type { BudgetsPolicy } from "../contract/validate.js";
 import {
+  BUDGET_RANGES,
   BudgetExceededError,
   breachFor,
   breachOf,
@@ -25,7 +26,7 @@ import {
   type BudgetLevel,
   type SessionBudgets,
 } from "../core/budgets.js";
-import { RealmError } from "../core/errors.js";
+import { makeRealmError, RealmError } from "../core/errors.js";
 import { FORECAST_HORIZON_MS, FORECAST_WINDOW_MS, forecastExhaustion, type UsageSample } from "./forecast.js";
 import type { BudgetReporter } from "./report.js";
 import { admitSnapshotBytes } from "./snapshot-admission.js";
@@ -68,10 +69,30 @@ export interface BudgetGate {
   // SCHEMA_INVALID) and re-judges the last disk observation against them. Returns the budgets now in force. Only the dimensions
   // enforced at runtime (diskMb, execWallMs, writeBytesPerMin) take effect here: the container limits were fixed at create.
   tighten(session: SessionBudgets): BudgetsPolicy;
+  // Raises one limit an operator-approved extension granted. A limit at or below the one in force changes nothing, so
+  // applying the same grant again is a no-op; a value out of the dimension's range is SCHEMA_INVALID, and so is a
+  // dimension with no limit.
+  raise(dimension: RaisableDimension, limit: number): BudgetsPolicy;
+  // The newest hard breach of each dimension, until its limit is raised: what an extension request is made from.
+  readonly exhausted: ReadonlyMap<BudgetDimension, BudgetBreach>;
 }
 
+// The limits enforced at runtime that an extension can move. writeBytesPerMin recovers by itself within a minute.
+export type RaisableDimension = "diskMb" | "execWallMs";
+
 export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
-  const { reporter } = options;
+  const exhausted = new Map<BudgetDimension, BudgetBreach>();
+  const reporter: BudgetReporter = {
+    report(breach, correlationId) {
+      if (breach.level === "hard") {
+        exhausted.set(breach.dimension, breach);
+      }
+      options.reporter.report(breach, correlationId);
+    },
+    forecast(forecast, correlationId) {
+      options.reporter.forecast(forecast, correlationId);
+    },
+  };
   let budgets = options.budgets;
   const monotonicMs = options.monotonicMs ?? ((): number => performance.now());
   // The writes of the last WRITE_WINDOW_MS: when each landed and how many bytes it carried.
@@ -185,6 +206,28 @@ export function createBudgetGate(options: BudgetGateOptions): BudgetGate {
     },
     admitSnapshot(projectedBytes) {
       return admitSnapshotBytes({ budgets, reporter, measureDiskBytes: options.measureDiskBytes, projectedBytes });
+    },
+    exhausted,
+    raise(dimension, limit) {
+      const current = budgets[dimension];
+      const { min, max } = BUDGET_RANGES[dimension];
+      if (current === undefined || !Number.isInteger(limit) || limit < min || (max !== undefined && limit > max)) {
+        throw makeRealmError("SCHEMA_INVALID");
+      }
+      if (limit <= current) {
+        return budgets;
+      }
+      budgets = { ...budgets, [dimension]: limit };
+      exhausted.delete(dimension);
+      reported.delete(dimension);
+      if (dimension === "diskMb") {
+        samples = [];
+        forecasted = false;
+        if (lastDiskBytes !== undefined) {
+          observe(lastDiskBytes);
+        }
+      }
+      return budgets;
     },
     tighten(session) {
       budgets = resolveSessionBudgets(budgets, session) ?? budgets;

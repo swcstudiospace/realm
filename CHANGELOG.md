@@ -4,6 +4,52 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.71] - 2026-12-29
+
+### Added
+- feat(substrate): report a tool.receipt per finished call, opt-in (4d46531f)
+
+### Fixed
+- fix(substrate): bound the receipt sink's close; say which calls are reported (decae3db)
+- fix(substrate): give each receipt its own call id; cover the failure and close paths (9c5e585e)
+- fix(substrate): document the exported canonical form, drop needless optional chains in the receipt test (07945202)
+
+### Maintenance
+- test(substrate): the handle's receipt carries the correlation id as its call id prefix (6abaf157)
+
+## [0.18.70] - 2026-12-29
+
+### Changed
+- ship: address muse review findings (round 1) (ad667c8f)
+- ship: address muse review findings (round 1) (e0c97862)
+- ship: address muse review findings (round 1) (91a32172)
+
+### Fixed
+- fix(dataplane): match write and review paths by tree, not by spelling (0d05f611)
+- fix(dataplane): pin the export parent, judge checkouts by the branch, keep seqs monotonic, restart declared units (0801b5ef)
+- fix(dataplane): fail closed when substrate cannot admit, kill closed execs' groups, pull into an empty repository (3220ebd5)
+- fix(dataplane): default error sink, resync of closed execs, budget stop, held-destination test (89c16d70)
+- fix(dataplane): keep the sound half of the bot's review fixes (c1c03e17)
+- fix(dataplane): resolve the data plane review findings (bbd44284)
+
+## [0.18.69] - 2026-12-29
+
+### Added
+- feat(dataplane): realm side of the Continuum data plane v2 (b4091b1c)
+
+### Fixed
+- fix(dataplane): pass the strict lint rules (087e0be3)
+
+### Maintenance
+- test(dataplane): name the data plane test seams (7de36855)
+- test(dataplane): a directory export is refused as a path escape, as reads are (257cdfea)
+- test(dataplane): drop an assertion the dispatcher signature makes unnecessary (a6486c1a)
+- test(dataplane): keep the runtime state type through the first assertion (b7ff953a)
+- test(dataplane): cover the data plane gates, daemon methods and knowledge modules (c5054dc2)
+- test(dataplane): drop allowlist entries for seams that now have production importers (cfd7437d)
+- test(dataplane): name the four test-only export seams (7e952681)
+- test(dataplane): waive the coverage floor for the new src/effects directory (940eebd6)
+
 ## [0.18.68] - 2026-12-28
 
 ### Fixed

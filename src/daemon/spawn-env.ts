@@ -8,7 +8,9 @@
 // REALM_SUBSTRATE_TOKEN are kept for the substrate bridge the daemon entry resolves (Phase 97):
 // the token is the one credential exception — a loopback bearer the daemon-side client sends
 // only to that loopback URL and never logs or audits. REALM_ANCHOR_KEY_FILE (a path) and REALM_ANCHOR_RPC_URL are kept so an
-// auto-started daemon publishes anchors as the operator configured them; the URL is never logged.
+// auto-started daemon publishes anchors as the operator configured them; the URL is never logged. SWARM_REALM_KEY_<REALM>, with REALM_SWARM_REALM and
+// REALM_SWARM_ROOT, lets the daemon sign its calls to the swarm. REALM_SUBSTRATE_DATAPLANE turns on the gates of that bridge,
+// and REALM_SUBSTRATE_RECEIPTS its tool receipts.
 
 import type { EnvironmentLike } from "../session/paths.js";
 
@@ -31,9 +33,15 @@ const ALLOWED_EXACT: Readonly<Record<string, true>> = {
   REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER: true,
   REALM_ANCHOR_KEY_FILE: true,
   REALM_ANCHOR_RPC_URL: true,
+  REALM_SUBSTRATE_DATAPLANE: true,
+  REALM_SUBSTRATE_RECEIPTS: true,
+  REALM_SWARM_REALM: true,
+  REALM_SWARM_ROOT: true,
 };
 
 const HOST_PIN_PREFIX = "REALM_HOST_PIN_";
+// The per-realm HMAC key of the swarm receiver (src/daemon/swarm-receiver.ts).
+const SWARM_KEY_PREFIX = "SWARM_REALM_KEY_";
 
 export function daemonSpawnEnv(source: EnvironmentLike): Readonly<Record<string, string>> {
   const selected: Record<string, string> = {};
@@ -41,7 +49,7 @@ export function daemonSpawnEnv(source: EnvironmentLike): Readonly<Record<string,
     if (value === undefined) {
       continue;
     }
-    if (Object.hasOwn(ALLOWED_EXACT, name) || name.startsWith(HOST_PIN_PREFIX)) {
+    if (Object.hasOwn(ALLOWED_EXACT, name) || name.startsWith(HOST_PIN_PREFIX) || name.startsWith(SWARM_KEY_PREFIX)) {
       selected[name] = value;
     }
   }

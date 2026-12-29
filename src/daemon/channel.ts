@@ -38,6 +38,7 @@ export const CONTROL_METHODS = [
   "confinement-proof",
   "crew",
   "session-budgets",
+  "dataplane",
 ] as const;
 export type ControlMethod = (typeof CONTROL_METHODS)[number];
 
@@ -122,6 +123,9 @@ export const CONTROL_TIMEOUT_MS: Readonly<Record<ControlMethod, number>> = Objec
   crew: 6_300_000,
   // session-budgets (Realm 20, E15) reads or tightens an in-memory budget gate and appends at most one audit line: the 5 s of status.
   "session-budgets": 5_000,
+  // The substrate data plane: most ops run a few in-sandbox scripts of 10 s each, but a fork brings up to eight
+  // sandboxes up in turn, so the bound is that of the crew handoff.
+  dataplane: 6_300_000,
 });
 
 // The socket is chmod to this mode after listen (P6-D3).
@@ -563,6 +567,14 @@ export function parseControlSelection(
   // session-budgets (Realm 20, E15) carries the selection and optionally the budgets to tighten, which src/daemon/session-budgets.ts checks.
   if (method === "session-budgets") {
     if (!isRecord(params) || !hasKeysWithin(params, ["selection"], ["budgets"])) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    return { selection };
+  }
+  // dataplane carries the selection, an op, that op's members (checked by src/daemon/dataplane-control.ts) and the guard
+  // members of a mutating frame.
+  if (method === "dataplane") {
+    if (!isRecord(params) || typeof params["op"] !== "string" || !guardMembersOk(params)) {
       throw makeRealmError("SCHEMA_INVALID");
     }
     return { selection };

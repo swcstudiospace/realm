@@ -192,6 +192,12 @@ export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): Wr
   };
 }
 
+// The digest of the file a write would replace, or null when it would create it. The same credential and root checks as a read.
+export function currentSha256(deps: WorkspaceDeps, path: string): string | null {
+  const read = readFileCapped(deps.boundRoot, path, { maxBytes: 1, credentialAllow: deps.credentialAllow });
+  return read.status === "found" ? read.sha256 : null;
+}
+
 export function readWorkspaceFile(deps: WorkspaceDeps, params: ReadParams): ReadResult {
   deps.admitPath?.(params.path);
   return audited(
@@ -239,6 +245,11 @@ const EDIT_MAX_BYTES = 1_048_576;
 // overwritten by the stale splice. A target that is absent, binary, or does not hold find exactly once is
 // SCHEMA_INVALID; a target past the read cap is POLICY_DENIED.
 export function editWorkspaceFile(deps: WorkspaceDeps, params: EditParams): WriteOutcome {
+  return writeWorkspaceFile(deps, planEdit(deps, params));
+}
+
+// The write an edit resolves to, computed from the bytes on disk: its content and the digest they must still have.
+export function planEdit(deps: WorkspaceDeps, params: EditParams): WriteParams {
   const gate = deps.mutationGate();
   if (gate.outcome === "refused") {
     throw makeRealmError(gate.code);
@@ -267,11 +278,7 @@ export function editWorkspaceFile(deps: WorkspaceDeps, params: EditParams): Writ
     throw makeRealmError("SCHEMA_INVALID");
   }
   const edited = content.slice(0, first) + params.replace + content.slice(first + params.find.length);
-  return writeWorkspaceFile(deps, {
-    path: params.path,
-    content: edited,
-    ifMatchSha256: sha256,
-  });
+  return { path: params.path, content: edited, ifMatchSha256: sha256 };
 }
 
 // Runs one file call between its admission and result lines. The admission line is written

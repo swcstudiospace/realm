@@ -26,6 +26,8 @@ export const METHOD_RULES: Readonly<Record<ControlMethod, MethodRule>> = Object.
   doctor: unordered,
   broker: unordered,
   lease: unordered,
+  // It steers running execs, so it cannot wait behind them; its fork work takes the session locks itself.
+  dataplane: unordered,
   "capability-attach": unordered,
   tool: { ordered: false, session: "shared" },
   // up is serialized by the session's admission lock (sessions.ts); on a live session it changes nothing.

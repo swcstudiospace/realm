@@ -33,12 +33,12 @@ export interface RollbackFrame {
   readonly fence?: number;
 }
 
-export function rollbackPlanReply(
+export async function rollbackPlanReply(
   context: RollbackMethodContext,
   id: ControlId,
   resolved: ResolvedSelection,
   rollback: RollbackFrame | undefined,
-): ControlReply {
+): Promise<ControlReply> {
   if (resolved.entry === null) {
     throw makeRealmError("REALM_NOT_ACTIVE");
   }
@@ -55,7 +55,9 @@ export function rollbackPlanReply(
       headSeq: plan.headSeq,
       steps: plan.steps.length,
     });
-    return { id, result: plan };
+    // Effects outside the workspace are listed before anything runs.
+    const dataplane = resolved.entry.handle.dataplane;
+    return { id, result: dataplane === undefined ? plan : { ...plan, externalEffects: await dataplane.externalEffects(toSeq) } };
   } catch (error: unknown) {
     return refusalReply(id, error);
   }
@@ -119,7 +121,12 @@ export async function rollbackExecuteReply(
       done: receipt.done.length,
       blockedAt: receipt.blockedAt?.seq ?? null,
     });
-    return { id, result: receipt };
+    // compensated is null when substrate could not be asked: the effects stay journalled and uncompensated.
+    const dataplane = entry.handle.dataplane;
+    return {
+      id,
+      result: dataplane === undefined ? receipt : { ...receipt, compensated: await dataplane.compensateEffects(toSeq).catch(() => null) },
+    };
   } catch (error: unknown) {
     return refusalReply(id, error);
   }

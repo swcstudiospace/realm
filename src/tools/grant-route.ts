@@ -7,6 +7,7 @@ import { grantIdPrefix, intersectionScope } from "../core/directory-grants.js";
 import { makeRealmError } from "../core/errors.js";
 import { lstatIfPresent } from "../fs/canonicalize.js";
 import { bindRoot, type PinnedRoot } from "../fs/root.js";
+import type { DataplaneRuntime } from "../knowledge/dataplane-runtime.js";
 import type { Logger } from "../observe/logger.js";
 import type { WorkspaceDeps } from "./workspace.js";
 
@@ -131,5 +132,18 @@ export function routedWorkspaceOf(
     grantScopeAt: route.scopeAt,
     rootFact: route.grant.id,
     ...(admit === undefined ? {} : { admitPath: admit }),
+  };
+}
+
+// The data plane knows files by their workspace-relative path, so a granted file is named to it under its grants/<id8>/
+// prefix and never as the workspace file of the same relative path.
+export function dataplaneNameOf(grantId: string | undefined, relPath: string): string {
+  return grantId === undefined ? relPath : `grants/${grantIdPrefix(grantId)}/${relPath}`;
+}
+
+// The data plane runtime as a git call routed to a grant uses it: what it is about to change is listed under the grant's name.
+export function runtimeUnder(runtime: Pick<DataplaneRuntime, "mutate">, grantId: string): Pick<DataplaneRuntime, "mutate"> {
+  return {
+    mutate: (run) => runtime.mutate((rewrite) => run((changes) => rewrite(async () => (await changes()).map((path) => dataplaneNameOf(grantId, path))))),
   };
 }
