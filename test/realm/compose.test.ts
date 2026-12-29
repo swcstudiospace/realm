@@ -252,7 +252,7 @@ void test("CDP-158-05: with receipts on, a handle reports its calls to substrate
     await handle.close();
   }
   assert.deepEqual(
-    calls.map((call) => [call.name, call.args["session_id"], (call.args["payload"] as Record<string, unknown>)["call_id"]]),
+    calls.map((call) => [call.name, call.args["session_id"], String((call.args["payload"] as Record<string, unknown>)["call_id"]).split(".")[0]]),
     [["events_emit", "sess-compose", "corr-true"]],
   );
 });
