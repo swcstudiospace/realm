@@ -1551,6 +1551,26 @@
       "file": "src/daemon/lease-service.ts",
       "name": "FenceGuardInput",
       "reason": "D-1306 test-only seam: the guard input shape, referenced by the lease service tests"
+    },
+    {
+      "file": "src/daemon/swarm-receiver.ts",
+      "name": "signSwarmCall",
+      "reason": "D-1306 test-only seam: test/daemon/swarm-receiver.test.ts pins the signature to the swarm checkout's HMAC encoding"
+    },
+    {
+      "file": "src/daemon/swarm-receiver.ts",
+      "name": "createSwarmReceiver",
+      "reason": "D-1306 test-only seam: drives the receiver with an injected invoke; production builds it through swarmReceiverFor"
+    },
+    {
+      "file": "src/knowledge/dataplane-client.ts",
+      "name": "DataplaneReply",
+      "reason": "D-1306 test-only seam: the reply shape the fake data plane client returns"
+    },
+    {
+      "file": "src/tools/workspace.ts",
+      "name": "editWorkspaceFile",
+      "reason": "D-1306 test-only seam: the anchored edit (planEdit then writeWorkspaceFile) the workspace tests pin; the dispatcher runs the two steps around the data plane gate"
     }
   ]
 }
