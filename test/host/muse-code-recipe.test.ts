@@ -140,6 +140,9 @@ void test("HOSTID-01 muse-code: an entry Realm wrote that lost `type` and `requi
   await r.adapter.install(r.env, { dryRun: false });
   assert.deepEqual(parseDoc(readFileSync(r.file, "utf8"))["mcpServers"], { realm: MUSE_RECIPE_ENTRY });
   assert.equal((await r.adapter.status(r.env)).status, "installed");
+  // The repaired entry carries the prior receipt's ownership: uninstall still removes it.
+  assert.equal((await r.adapter.uninstall(r.env, { dryRun: false })).outcome, "removed");
+  assert.equal(parseDoc(readFileSync(r.file, "utf8"))["mcpServers"], undefined);
 });
 
 void test("HOSTID-01 muse-code: an entry whose command, arguments or members the owner changed is still refused", async (t) => {

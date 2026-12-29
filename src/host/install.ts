@@ -617,7 +617,7 @@ export function applyHostOperation(plan: HostPlan, ctx: HostEngineContext, optio
 
   let finalSha: string | undefined;
   try {
-    finalSha = writeChanges(plan, ctx, createdAt);
+    finalSha = await writeChanges(plan, ctx, createdAt);
   } catch (error: unknown) {
     const failure = classify(error);
     try {
@@ -644,7 +644,7 @@ export function applyHostOperation(plan: HostPlan, ctx: HostEngineContext, optio
 
 // Applies the changes and settles the receipt. Returns the hash of the receipt now on disk (install) or of
 // the one that was removed (uninstall).
-function writeChanges(plan: HostPlan, ctx: HostEngineContext, createdAt: string): string | undefined {
+async function writeChanges(plan: HostPlan, ctx: HostEngineContext, createdAt: string): Promise<string | undefined> {
   const home = plan.configHome;
   if (home === null) {
     throw makeRealmError("SCHEMA_INVALID");
@@ -682,10 +682,23 @@ function writeChanges(plan: HostPlan, ctx: HostEngineContext, createdAt: string)
       try {
         writeReceipt(ctx.stateDir, plan.prior.receipt, { expectedPriorSha256: receiptSha });
       } catch {
+        // Retry without the expected hash only when no newer valid receipt is on disk: if the
+        // current receipt parses and is neither the pending one nor the prior one, a concurrent
+        // install landed in between and its ownership record must not be clobbered.
+        let clobbersNewer = false;
         try {
-          writeReceipt(ctx.stateDir, plan.prior.receipt);
+          const current = await readReceipt(ctx.stateDir, plan.hostId, ctx.readTimeoutMs);
+          clobbersNewer =
+            current !== null && current.sha256 !== receiptSha && current.sha256 !== plan.prior.sha256;
         } catch {
-          // Fall through: the original pending receipt (with priorEntries) is the safe remainder.
+          clobbersNewer = false;
+        }
+        if (!clobbersNewer) {
+          try {
+            writeReceipt(ctx.stateDir, plan.prior.receipt);
+          } catch {
+            // Fall through: the original pending receipt (with priorEntries) is the safe remainder.
+          }
         }
         throw error;
       }

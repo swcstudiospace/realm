@@ -44,6 +44,7 @@ import {
   directoryGrantDigest,
   grantIdPrefix,
   grantStatusAt,
+  isDirectoryGrantId,
   parseDirectoryGrantScope,
   parseGrantReason,
   parseGrantTtlSeconds,
@@ -141,7 +142,10 @@ export class DirectoryGrants {
     // time is an internal entropy failure, reported as such.
     for (let attempt = 0; attempt < 32; attempt += 1) {
       const id = this.#newId();
-      if (!taken.has(grantIdPrefix(id))) {
+      // A malformed (short/empty) id is never accepted: its prefix would be the whole id and
+      // could route ambiguously. It counts as a failed draw, so an exhausted injector fails
+      // bounded as INTERNAL_ERROR instead of minting an unroutable grant.
+      if (isDirectoryGrantId(id) && !taken.has(grantIdPrefix(id))) {
         return id;
       }
     }

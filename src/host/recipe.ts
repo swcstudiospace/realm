@@ -502,6 +502,8 @@ function isTrimmedCopy(found: unknown, value: unknown): boolean {
   return (
     Object.hasOwn(found, "command") &&
     Object.hasOwn(found, "args") &&
+    same("command") &&
+    same("args") &&
     Object.keys(found).every(same) &&
     dropped.every((key) => TRIMMED_DROPPABLE_KEYS.includes(key))
   );

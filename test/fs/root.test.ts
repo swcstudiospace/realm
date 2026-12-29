@@ -193,7 +193,9 @@ function boundProbe(t: TestContext) {
   const alias = join(base, "alias");
   const through = (path: string): string => (path === alias || path.startsWith(`${alias}/`) ? `${base}${path.slice(alias.length)}` : path);
   const probe = {
-    realpath: (path: string): string => (realpathSync(through(path)), path),
+    // Return the resolved path, as production realpathSync does: the walk then runs on the
+    // canonical spelling a symlinked/bind alias resolves to, not the caller's alias.
+    realpath: (path: string): string => realpathSync(through(path)),
     stat: (path: string) => statSync(through(path)),
   };
   return { base, ws, outside, inner, alias, probe };
@@ -248,6 +250,40 @@ void test("spellThroughAnchor fails closed on a permission error after realpath 
     },
   };
   assert.equal(spellThroughAnchor("/", join(alias, "ws", "inner"), rootProbe), "/ws/inner");
+});
+
+void test("spellThroughAnchor falls back when the anchor cannot be probed, and walks past a device change to '/'", (t) => {
+  const { ws, alias, probe } = boundProbe(t);
+  const unreadableAnchor = {
+    realpath: (path: string): string => {
+      if (path === ws) {
+        const error = new Error("denied") as Error & { code?: string };
+        error.code = "EACCES";
+        throw error;
+      }
+      return probe.realpath(path);
+    },
+    stat: probe.stat,
+  };
+  // Unrelated callers keep their spelling for the daemon to judge instead of POLICY_DENIED here.
+  assert.equal(spellThroughAnchor(ws, join(alias, "ws", "inner"), unreadableAnchor), join(alias, "ws", "inner"));
+  // '/' anchor above a submount: every level below '/' is on a different device.
+  const devs = new Map<string, number>([["/", 9], ["/mnt", 2], ["/mnt/data", 3], ["/mnt/data/ws", 3], ["/mnt/data/ws/inner", 3], [alias, 9], [join(alias, "mnt"), 9], [join(alias, "mnt", "data"), 9], [join(alias, "mnt", "data", "ws"), 9], [join(alias, "mnt", "data", "ws", "inner"), 9]]);
+  const inos = new Map<string, number>([["/", 2], ["/mnt", 5], ["/mnt/data", 6], ["/mnt/data/ws", 7], ["/mnt/data/ws/inner", 8], [alias, 2], [join(alias, "mnt"), 5], [join(alias, "mnt", "data"), 6], [join(alias, "mnt", "data", "ws"), 7], [join(alias, "mnt", "data", "ws", "inner"), 8]]);
+  const submountProbe = {
+    realpath: (path: string): string => path,
+    stat: (path: string) => {
+      const ino = inos.get(path);
+      const dev = devs.get(path);
+      if (ino === undefined || dev === undefined) {
+        const error = new Error("missing") as Error & { code?: string };
+        error.code = "ENOENT";
+        throw error;
+      }
+      return { dev, ino };
+    },
+  };
+  assert.equal(spellThroughAnchor("/", join(alias, "mnt", "data", "ws", "inner"), submountProbe), "/mnt/data/ws/inner");
 });
 
 void test("spellThroughAnchor keeps the caller's spelling when a mount under the alias makes the two differ", (t) => {
