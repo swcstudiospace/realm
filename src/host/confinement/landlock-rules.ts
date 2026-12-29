@@ -603,7 +603,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
   const readWriteGrants = freezeDeduped([
     root,
     tmpDir,
-    "/dev/null",
+    ...WRITABLE_DEVICE_PATHS.filter((path) => path !== TERMINAL_DEVICE_PATH),
     ...(agentStateDir === undefined ? [] : [agentStateDir]),
     ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
     ...grantedReadWrite,

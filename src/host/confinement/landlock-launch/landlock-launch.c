@@ -441,18 +441,8 @@ static int probe_connect_unix(void) {
 #define REALM_AUDIT_ARCH AUDIT_ARCH_X86_64
 /* x32 syscalls share the arch value and carry this bit in the number. */
 #define REALM_FOREIGN_NR_BIT 0x40000000U
-/* The 32-bit entry points that reach ioctl too: i386, and x32 under either number. */
-#define REALM_COMPAT_AUDIT_ARCH AUDIT_ARCH_I386
-#define REALM_COMPAT_IOCTL_NR 54U
-#define REALM_ALIAS_IOCTL_NR (REALM_FOREIGN_NR_BIT | (uint32_t)SYS_ioctl)
-#define REALM_X32_IOCTL_NR (REALM_FOREIGN_NR_BIT | 514U)
 #elif defined(__aarch64__)
 #define REALM_AUDIT_ARCH AUDIT_ARCH_AARCH64
-#define REALM_COMPAT_AUDIT_ARCH AUDIT_ARCH_ARM
-#define REALM_COMPAT_IOCTL_NR 54U
-/* No alias entry points here: both repeat the native number. */
-#define REALM_ALIAS_IOCTL_NR ((uint32_t)SYS_ioctl)
-#define REALM_X32_IOCTL_NR ((uint32_t)SYS_ioctl)
 #endif
 
 /* Offset of the low 32 bits of a 64-bit syscall argument. */
@@ -465,29 +455,34 @@ static int probe_connect_unix(void) {
 /*
  * Refuses the two ioctls that push input into a terminal, on every descriptor:
  * TIOCSTI queues bytes as if typed, and TIOCLINUX pastes a selection on a Linux
- * virtual console. The kernel reads the request as 32 bits, so only the low word
- * is compared. A 32-bit program keeps running; an unknown architecture value is
- * refused outright.
+ * virtual console. The ioctl number depends on the calling ABI, not on how this
+ * launcher was built, so the filter keys on the caller's audit arch: x86_64 with
+ * its x32 numbers, aarch64, i386, 32-bit ARM, and the native number for anything
+ * else (the generic, powerpc and s390 tables share it with their 32-bit form).
+ * The kernel reads the request as 32 bits, so only the low word is compared.
+ * Everything but those two requests is allowed.
  */
 static void refuse_terminal_injection(void) {
 	struct sock_filter filter[] = {
-#ifdef REALM_AUDIT_ARCH
 		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
-		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, REALM_AUDIT_ARCH, 0, 5),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 0, 5),
 		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
-		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)SYS_ioctl, 8, 0),
-		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, REALM_ALIAS_IOCTL_NR, 7, 0),
-		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, REALM_X32_IOCTL_NR, 6, 0),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 16U, 15, 0),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x40000000U | 16U, 14, 0),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x40000000U | 514U, 13, 0),
 		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, REALM_COMPAT_AUDIT_ARCH, 0, 3),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_AARCH64, 0, 3),
 		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
-		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, REALM_COMPAT_IOCTL_NR, 2, 0),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 29U, 9, 0),
 		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
-		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
-#else
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_I386, 1, 0),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_ARM, 0, 3),
 		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
-		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)SYS_ioctl, 0, 3),
-#endif
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 54U, 4, 0),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)SYS_ioctl, 1, 0),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
 		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1]) + REALM_ARG_LOW),
 		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)TIOCSTI, 2, 0),
 		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)TIOCLINUX, 1, 0),
