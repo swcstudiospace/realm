@@ -85,6 +85,14 @@ void test("a rewrite is refused while substrate cannot answer, with or without w
   }
 });
 
+void test("a review path spelled with a trailing slash or as \".\" still holds its tree", async () => {
+  const { rollout, replies } = rig();
+  for (const spelled of ["src/", "./src", "."]) {
+    replies.admits = { ok: true, result: { writes: true, reviewPaths: [spelled] } };
+    await assert.rejects(rollout.admitRewrite(() => Promise.resolve(["src/a.ts"])), denied);
+  }
+});
+
 void test("a rewrite that touches a path held for review is refused", async () => {
   const { rollout, replies } = rig();
   replies.admits = { ok: true, result: { writes: true, reviewPaths: ["src"] } };

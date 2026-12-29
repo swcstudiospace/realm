@@ -11,6 +11,15 @@ import { validateEgressAllow } from "../runtime/egress.js";
 import { isRecord, type StoredRecord } from "./dataplane-client.js";
 import type { Confined, DataplanePorts, StateFile } from "./dataplane-ports.js";
 
+// Whether `path` is inside one of `prefixes`. A prefix spelled "src/" or "." names the same tree as "src" or the root,
+// so it must not slip past a hold or a write path by its spelling.
+export function pathWithin(path: string, prefixes: readonly string[]): boolean {
+  return prefixes.some((raw) => {
+    const prefix = posix.normalize(raw).replace(/\/+$/, "").replace(/^\.$/, "");
+    return prefix === "" || path === prefix || path.startsWith(`${prefix}/`);
+  });
+}
+
 const EPOCHS = "CF-REALM-03";
 const TICKETS = "CF-REALM-04";
 const CUT_TIMEOUT_MS = 15_000;
@@ -84,7 +93,7 @@ export class ConfinementRollout {
     }
     for (const path of await changes()) {
       this.admitPath(path);
-      if (review.some((prefix) => prefix === "" || path === prefix || path.startsWith(`${prefix}/`))) {
+      if (pathWithin(path, review)) {
         throw makeRealmError("POLICY_DENIED");
       }
     }
@@ -104,7 +113,7 @@ export class ConfinementRollout {
   admitPath(path: string): void {
     const relPath = posix.normalize(path);
     const paths = this.#file.state.applied?.writePaths ?? [];
-    if (paths.length > 0 && !paths.some((prefix) => prefix === "" || relPath === prefix || relPath.startsWith(`${prefix}/`))) {
+    if (paths.length > 0 && !pathWithin(relPath, paths)) {
       throw makeRealmError("POLICY_DENIED");
     }
   }
