@@ -7,6 +7,7 @@ import { runCrewCommand } from "../../src/cli/crew.js";
 import { handoffReceiptDigest, issueHandoffReceipt, type HandoffReceipt } from "../../src/core/crew-contract.js";
 import { makeRealmError } from "../../src/core/errors.js";
 import { CONTROL_TIMEOUT_MS, type ControlReply, type ControlRequest } from "../../src/daemon/channel.js";
+import { DaemonAbsentError } from "../../src/daemon/channel.js";
 
 type CrewDeps = Parameters<typeof runCrewCommand>[1];
 
@@ -129,7 +130,7 @@ void test("E13: a daemon refusal exits 1 with its catalogue code on stdout; a mi
   assert.equal(refused.exitCode, 1);
   assert.equal(refused.stdout, "CREW_HANDOFF_ROLLED_BACK\n");
   assert.match(refused.stderr, /^realm crew: /);
-  const down = await runCrewCommand(["status"], deps(Object.assign(new Error("connect ENOENT"), { code: "ENOENT" })).deps);
+  const down = await runCrewCommand(["status"], deps(new DaemonAbsentError()).deps);
   assert.equal(down.stdout, "REALM_NOT_ACTIVE\n");
   const typed = await runCrewCommand(["status"], deps(makeRealmError("TOOL_TIMEOUT")).deps);
   assert.equal(typed.stdout, "TOOL_TIMEOUT\n");

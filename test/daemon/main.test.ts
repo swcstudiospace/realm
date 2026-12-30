@@ -123,6 +123,11 @@ function harness(env: EnvironmentLike, overrides: Partial<Omit<DaemonDeps, "env"
   return { deps, lines, handlers, registered };
 }
 
+// An unexpected error adds its stack frames to the line; the frames are not part of the compared shape.
+function withoutFrames(entry: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(entry).filter(([key]) => key !== "frames"));
+}
+
 void test("a missing config returns 1 and reports SCHEMA_INVALID without starting", async (t) => {
   const dir = tempDir(t);
   let starts = 0;
@@ -351,6 +356,8 @@ void test("CRASH-04: the start's onStartup report is written as one stderr line 
         removalCodes: [],
         containersRemoved: 2,
         recordsDeleted: 1,
+        recordsQuarantined: 0,
+        quarantinePruned: 0,
         adopted: 0,
         adoptedContainerIds: [],
         tempFilesRemoved: 3,
@@ -385,6 +392,8 @@ void test("CRASH-04: the start's onStartup report is written as one stderr line 
     removedCauses: ["c0ffee pids-limit", "decaf1 no-record"],
     removalCodes: [],
     recordsDeleted: 1,
+    recordsQuarantined: 0,
+        quarantinePruned: 0,
     adopted: 0,
     adoptedContainerIds: [],
     tempFilesRemoved: 3,
@@ -416,6 +425,8 @@ void test("CRASH-04: the startup line names the adopted count", async (t) => {
         removalCodes: [],
         containersRemoved: 0,
         recordsDeleted: 0,
+        recordsQuarantined: 0,
+        quarantinePruned: 0,
         adopted: 2,
         adoptedContainerIds: ["aa11bb", "cc22dd"],
         tempFilesRemoved: 0,
@@ -460,6 +471,8 @@ void test("CRASH-04: the startup line has no id brackets when no container was r
         adoptedContainerIds: [],
         containersRemoved: 0,
         recordsDeleted: 0,
+        recordsQuarantined: 0,
+        quarantinePruned: 0,
         adopted: 0,
         tempFilesRemoved: 0,
         unattributedTempFiles: 0,
@@ -505,6 +518,8 @@ void test("STARTUP budget: the startup line says maintenanceComplete=false and n
         adoptedContainerIds: [],
         containersRemoved: 0,
         recordsDeleted: 0,
+        recordsQuarantined: 0,
+        quarantinePruned: 0,
         adopted: 0,
         tempFilesRemoved: 0,
         unattributedTempFiles: 0,
@@ -551,6 +566,8 @@ void test("CRASH-04: a failed reap's partial report is logged, then the start fa
         adoptedContainerIds: [],
         containersRemoved: 1,
         recordsDeleted: 0,
+        recordsQuarantined: 0,
+        quarantinePruned: 0,
         adopted: 0,
         tempFilesRemoved: 0,
         unattributedTempFiles: 0,
@@ -600,6 +617,8 @@ void test("STARTUP budget: a long unfinished list is sampled at ten names, the c
         adoptedContainerIds: [],
         containersRemoved: 0,
         recordsDeleted: 0,
+        recordsQuarantined: 0,
+        quarantinePruned: 0,
         adopted: 0,
         tempFilesRemoved: 0,
         unattributedTempFiles: 0,
@@ -689,14 +708,15 @@ void test("a start rejecting with a RealmError returns 1 and writes its code", a
   assert.deepEqual(h.lines.map(entryOf), [failed("LOCK_CONFLICT")]);
 });
 
-void test("a start rejecting with a non-RealmError is reported as SCHEMA_INVALID", async (t) => {
+void test("a start rejecting with a non-RealmError is reported as INTERNAL_ERROR without its message", async (t) => {
   const dir = tempDir(t);
   const h = harness(writeConfig(dir, validConfig(dir)), {
     start: () => Promise.reject(new Error("raw detail that must not print")),
   });
 
   assert.equal(await runDaemon(h.deps), 1);
-  assert.deepEqual(h.lines.map(entryOf), [failed("SCHEMA_INVALID")]);
+  assert.deepEqual(h.lines.map((line) => withoutFrames(entryOf(line))), [failed("INTERNAL_ERROR")]);
+  assert.ok(!h.lines.join("").includes("raw detail"));
 });
 
 void test("a signal stops the started daemon in process and resolves 0, with no socket line", async (t) => {
@@ -896,14 +916,14 @@ void test("uncaught: each failure event writes one daemon.failed line with its c
   for (const event of ["uncaughtException", "unhandledRejection"]) {
     for (const [error, code] of [
       [makeRealmError("LOCK_CONFLICT"), "LOCK_CONFLICT"],
-      [new Error("not a catalogue error"), "SCHEMA_INVALID"],
+      [new Error("not a catalogue error"), "INTERNAL_ERROR"],
     ] as const) {
       const run = installFailureRun();
       const listener = run.listeners.get(event);
       assert.ok(listener !== undefined, `${event} has a handler`);
       process.exitCode = 0;
       listener(error);
-      assert.deepEqual(run.lines.map(entryOf), [failed(code)]);
+      assert.deepEqual(run.lines.map((line) => withoutFrames(entryOf(line))), [failed(code)]);
       assert.equal(process.exitCode, 1);
       assert.deepEqual(run.exits, [1]);
     }
@@ -973,12 +993,18 @@ void test("MULTI-03: a startup removes a leftover registry entry and record, and
   const startup = h.lines.map(entryOf).find((value) => value["event"] === "daemon.startup");
   assert.ok(startup !== undefined, "the startup line is written");
   assert.equal(startup["registryEntriesRemoved"], 1);
-  assert.equal(startup["recordsDeleted"], 1);
+  assert.equal(startup["recordsDeleted"], 0);
+  assert.equal(startup["recordsQuarantined"], 1);
   assert.equal(startup["unattributedTempFiles"], 0);
   assert.equal(startup["unattributedRecords"], 0);
   assert.equal(startup["containersRemoved"], 0, "an existing field keeps its name and value");
   assert.deepEqual(listWorkspaceEntryIds(stateDir), [], "the entry's file is gone");
-  assert.equal(new SessionStore(stateDir).load(leftoverSession), null, "the record is deleted");
+  assert.equal(new SessionStore(stateDir).load(leftoverSession), null, "the record leaves the live store");
+  assert.equal(
+    existsSync(join(stateDir, "sessions", "quarantine", `${leftoverSession}.json`)),
+    true,
+    "the record is quarantined, not deleted (F2)",
+  );
 });
 
 // MULTI-03 (plan 09 T2): a registry cleanup that fails is a reap failure. The report names the code, nothing is served, and the

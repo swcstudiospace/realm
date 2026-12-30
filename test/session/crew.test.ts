@@ -510,11 +510,11 @@ class FenceFails extends LeaseStore {
 
 class WriteFailsWhenArmed extends CrewStore {
   armed = false;
-  override write(record: Parameters<CrewStore["write"]>[0]): void {
+  override write(record: Parameters<CrewStore["write"]>[0], expectedPriorSha256: string | null): void {
     if (this.armed) {
       throw makeRealmError("WRITE_NOT_ATOMIC");
     }
-    super.write(record);
+    super.write(record, expectedPriorSha256);
   }
 }
 
@@ -782,7 +782,7 @@ void test("E13: a crew whose history is full is refused a further handoff before
   const service = w.service();
   const { crewId, token } = created(w, service);
   const store = new CrewStore(w.state);
-  const record = store.read(crewId);
+  const { record, sha256 } = store.load(crewId);
   assert.ok(record !== null);
   const history = Array.from({ length: MAX_CREW_HANDOFFS }, (_, index) =>
     issueHandoffReceipt({
@@ -800,7 +800,7 @@ void test("E13: a crew whose history is full is refused a further handoff before
       issuedAt: "2026-12-01T00:00:00.000Z",
     }),
   );
-  store.write({ ...record, fence: token + MAX_CREW_HANDOFFS, handoffs: history });
+  store.write({ ...record, fence: token + MAX_CREW_HANDOFFS, handoffs: history }, sha256);
   populatePlan(w.roots[0] ?? "");
   assert.equal(codeOnly(await failureOf(() => service.handoff(crewId, token))), "CREW_REFUSED");
   assert.equal(existsSync(checkpointSessionDirOf(w.state, sessionOf(w, 0))), false);

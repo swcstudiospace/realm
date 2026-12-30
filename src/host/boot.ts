@@ -74,37 +74,6 @@ export function resolveBoot(manifest: HostPluginManifest): ResolvedBoot {
     retryableAttachCodes: BOOT_BOUNDS.retryableAttachCodes,
   });
 }
-// The persisted Omp plugin toggle operations (ADR-0001, US-112; API-RealmOmpPlugin 1.0.0,
-// `getPluginToggle`/`setPluginToggle`). The store is the `boot` block of the host plugin manifest
-// (`SC-PluginBoot`, M-2026-006): absence means on, `false` registers 0 Realm tools, 0 retry command
-// and 0 paints. Realm owns no manifest file, so `setPluginToggle` is pure: it returns the updated
-// manifest and the caller persists it through its own settings store; restarting the host then
-// re-resolves the same value (AC-38). The `correlationId` is paired verbatim into every response.
-export interface PluginToggleResponse {
-  readonly enabled: boolean;
-  readonly correlationId: string;
-}
-
-export interface PluginToggleRequest {
-  readonly enabled: boolean;
-  readonly correlationId: string;
-}
-
-// GET /plugin/toggle: the persisted toggle value from the passed manifest; on when no setting is stored.
-export function getPluginToggle(manifest: HostPluginManifest, correlationId: string): PluginToggleResponse {
-  return { enabled: resolveBoot(manifest).enabled, correlationId };
-}
-
-// PUT /plugin/toggle: the manifest with `boot.enabled` set and every other boot field (including
-// `reattach.enabled`, orthogonal by design) preserved untouched. Both inputs are already typed and
-// validated by the manifest parser at their own edges, so no re-validation happens here: this
-// module stays host-neutral and must not import the manifest parser (OMPR-05 closure budget,
-// test/omp/extension-load.test.ts pins the plugin closure at 9 modules).
-export function setPluginToggle(manifest: HostPluginManifest, request: PluginToggleRequest): HostPluginManifest {
-  return { ...manifest, boot: { ...manifest.boot, enabled: request.enabled } };
-}
-
-
 // Runs the attach path (attach plus its first status read) under the startup budget. Rejects with STARTUP_BUDGET_EXCEEDED
 // when the budget elapses first; the timer is cleared as soon as the work settles, so none outlives the call.
 export function withStartupBudget<T>(work: Promise<T>, budgetMs: number): Promise<T> {

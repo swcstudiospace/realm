@@ -1,0 +1,12 @@
+{
+  "src/daemon/daemon.ts": {
+    "ceiling": 1576,
+    "reason": "The directory-grant control methods (PR #465) and main's data plane and receipts wiring both sit in the daemon; splitting daemon.ts is a separate structural change.",
+    "expires": "2027-01-31"
+  },
+  "src/daemon/channel.ts": {
+    "ceiling": 1155,
+    "reason": "The two directory-grant control methods (PR #465) and main's dataplane method both add frame checks to the control protocol.",
+    "expires": "2027-01-31"
+  }
+}

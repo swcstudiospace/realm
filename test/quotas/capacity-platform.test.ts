@@ -25,6 +25,17 @@ async function fixture(t: TestContext): Promise<{ stateDir: string }> {
   return { stateDir };
 }
 
+const GIB = 1024 * 1024 * 1024;
+
+// A fixed host: four idle cores, so cpu binds at four machines.
+const IDLE_HOST: NonNullable<Parameters<typeof measureCapacity>[3]> = {
+  cpus: () => Array.from({ length: 4 }, () => ({ model: "fixed", speed: 1, times: { user: 0, nice: 0, sys: 0, idle: 1, irq: 0 } })),
+  totalmem: () => 64 * GIB,
+  freemem: () => 64 * GIB,
+  uptime: () => 1,
+  freeDiskBytes: () => Promise.resolve(1024 * GIB),
+};
+
 void test("R7: the capacity drill produces a record whose binding resource is the min headroom", async (t) => {
   const { stateDir } = await fixture(t);
   const record = await measureCapacity(stateDir, ["x"]);
@@ -71,7 +82,9 @@ void test("R7: a young orphan survives and an old one reaps, with the audit show
 
 void test("R7: exhaustion refuses with the capacity payload in the structured refusal", async (t) => {
   const { stateDir } = await fixture(t);
-  const record = await measureCapacity(stateDir, ["x"]);
+  const record = await measureCapacity(stateDir, ["x"], undefined, IDLE_HOST);
+  assert.equal(record.sustainableMachines, 4);
+  assert.equal(record.bindingResource, "cpu");
   const admitted = checkAdmission(record, Math.max(0, record.sustainableMachines - 1));
   assert.equal(admitted.admitted, true);
   const refused = checkAdmission(record, record.sustainableMachines + 1);

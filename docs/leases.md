@@ -54,13 +54,25 @@ the daemon has a capability gate, an optional capability `token` whose verified 
 is the owner's own CLI call and is held by the fence alone: a same-user process that can open the control socket is not
 stopped from a session that has no live lease (the socket's user-only directory is the boundary). `verify-clean` is the exception to the
 token-less owner call: the fence is checked first, and the clean room's own gate then requires an `exec.argv` token under capability tokens
-and limits a caller's rooms in flight (`docs/clean-room.md`). `up` and `down` are
-not fenced: `down` is the documented way out of a stuck session and ends the lease. Reads, listings, knowledge lookups,
-status and retry are not fenced. A tool frame
-carries the token as the optional `fence` member (`DaemonClient.call(tool, { fence })`); it is a positive integer. A
-`rollback-execute` frame carries it the same way (`DaemonClient.rollbackExecute(toSeq, digest, { fence })`, or
-`realm rollback --workspace <path> --to <seq> --yes <digest> --fence <token>`), so the holder can rewind a leased
-session and a stale driver cannot.
+and limits a caller's rooms in flight (`docs/clean-room.md`). Reads, listings, knowledge lookups, status and retry are
+not fenced. A tool frame carries the token as the optional `fence` member (`DaemonClient.call(tool, { fence })`); it is
+a positive integer. A `rollback-execute` frame carries it the same way (`DaemonClient.rollbackExecute(toSeq, digest,
+{ fence })`, or `realm rollback --workspace <path> --to <seq> --yes <digest> --fence <token>`), so the holder can rewind
+a leased session and a stale driver cannot.
+
+`up` and `down` are not fenced. `down` is the documented way out of a stuck session and ends the lease. `up` is the
+lifecycle the fence stands on, not a mutation it governs: a held or fenced session must still start, so its state can be
+inspected and the recovery paths (expiry, reap, break-glass, a crew handoff) can run. The fence governs what a started
+session may change, which is where a second driver's damage would land. Neither `up` nor `crew` is a guarded method of
+`src/daemon/control-fence.ts` (`GuardedControlMethod`).
+
+A crew is not fenced either: it spans sessions by construction, so no one session's lease can fence it. Its handoff is
+checked against the holder's own lease instead. `realm crew handoff --token` must present the holder's current fencing
+token; a stale, fenced, expired, foreign or never-issued one is refused `LEASE_STALE_TOKEN` before anything is copied,
+and the commit fences the previous holder's lease (`docs/crews.md`, "The handoff"; `src/session/crew.ts`). The handoff
+checks the token through `LeaseStore.check` (`src/session/lease.ts`), whose decision is `decideFence` in
+`src/core/lease-contract.ts`: a presented token on a fenced lease is `LEASE_STALE_TOKEN`, not `SESSION_FENCED` (that
+code is for a call that presents no token). `test/session/crew.test.ts` asserts each refusal.
 
 | Session state | No `fence` | A `fence` |
 | --- | --- | --- |
@@ -80,8 +92,10 @@ refused rather than treated as "no lease". The git credential broker answers no 
 An admitted call is also held to the lease while it runs: an `exec` that waited in the queue asks the fence again before
 it starts (a lease taken over or fenced in the meantime refuses it), and its runner deadline is bounded by what the lease
 has left (at least one second). Writes, edits and the other synchronous mutations run in the tick that admitted them, so
-there is nothing between the check and the commit; a git operation that reaches the network is not re-checked while it
-runs.
+there is nothing between the check and the commit; the `git` tool checks the lease again before every git subprocess, not
+while one runs. A checkpoint create or restore and a heal are likewise checked before they start and then run to completion, so a
+takeover never leaves one half applied. A rollback, whether the `rollback` tool or `rollback-execute`, asks again before
+each step: after a takeover it replays nothing further, and the receipt's `blockedAt` carries the refusal's reason.
 
 The lease operations are audited too (FF-L-7): each `acquire`, `renew`, `release` and `recover`, refused or done, is one
 result line (tool `lease.<op>`, outcome `ok` or the code, `path: holder:<label>`). The holder is the label the caller
@@ -103,6 +117,8 @@ policy with leases `off` (or a daemon that predates the key) never makes a host 
 
 - After a successful `up` the host reads the policy cadence (the `lease` status op), acquires under a holder label unique to
   the process and to the attach (`<host id>-<12 random characters>`), and heartbeats every `heartbeatMs`.
+- Omp runs the plugin again in each subagent of a process. Those registrations share the session's one lease (one
+  holder label, one token), and it is released when the last one ends.
 - It presents the fencing token on every call (the `fence` member of a tool frame and of `rollback-execute`), so mutating
   calls run under the lease and a stale duplicate host is refused.
 - A call refused `LEASE_STALE_TOKEN` (the lease expired, reached `maxLifeMs`, or the session was recreated) makes the host
@@ -112,8 +128,8 @@ policy with leases `off` (or a daemon that predates the key) never makes a host 
   It presents no token, so the daemon refuses its mutating calls (`LEASE_HELD`, retryable, or `SESSION_FENCED`) while reads,
   listings, knowledge lookups and status keep working. It says so once on stderr (never stdout), asks again about once per
   `ttlMs`, and takes the lease as soon as it frees. It never forces a lease.
-- At shutdown (stdin end, a signal, the end of an Omp session) it releases the lease within two seconds; one it cannot
-  release expires at `ttlMs`.
+- At shutdown (stdin end, a signal, the end of the last Omp registration on the session) it releases the lease within
+  two seconds; one it cannot release expires at `ttlMs`.
 
 ## Commands
 
@@ -130,14 +146,16 @@ realm lease verify <receipt file> [--audit-digest <sha256>] [--offline]
 `status`) and print the daemon's reply as one JSON line. `acquire` and `renew` reply with the grant (`token`, `ttlMs`,
 `heartbeatMs`, `acquiredAt`, `lastHeartbeatAt`, `expiresAt`); a driver renews every `heartbeatMs`. `recover` is for a
 lease record that cannot be read or verified (a truncated or hand-edited file, a file that is not a regular file at mode
-0600 owned by the daemon user): it moves the record aside (`<sessionId>.lease.quarantine-<ms>`, kept for the operator),
-writes a fresh record with no lease and a counter floor equal to the wall clock in milliseconds (above any counter a record
+0600 owned by the daemon user): it keeps the record aside (`<sessionId>.lease.quarantine-<ms>`, for the operator) and
+atomically replaces it (a directory at the record path is moved aside first) with a fresh record with no lease and a counter floor equal to the wall clock in milliseconds (above any counter a record
 could hold, so no earlier token is issued again), and replies `{ recovered, counterFloor, quarantinedAs }`; a readable
 record is left alone (`recovered: false`), and a lease directory that is not private stays `LEASE_STORE_FAILED`. The record
 carries a seal (FF-L-10): a tag over its canonical content, `counter` included, made with the daemon's own key (the Ed25519
 anchor keypair that signs binding receipts, `src/session/state-seal.ts`). A record edited without the key (a lowered
 counter, a changed holder, a seal copied from another session or removed) is `LEASE_STORE_FAILED`, and `recover` repairs it
-as it repairs a truncated file. The seal is tamper evidence, not a boundary against the daemon's own user: the key file is
+as it repairs a truncated file. Records written before the seal
+existed are sealed once, at the first daemon start with leases enforced; `<state-dir>/leases/.sealed` records that this
+has happened, and an unsealed record found later is refused. The seal is tamper evidence, not a boundary against the daemon's own user: the key file is
 mode 0600 and owned by that user like the records, so a process of that user that reads it can seal a record it writes. A
 store older than the seal left records with no seal; the daemon seals each readable one once when it starts (trust on
 first use), and a record that has no seal after that is refused. `verify` reads the audit chain

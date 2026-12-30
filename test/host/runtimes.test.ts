@@ -12,7 +12,7 @@ import { registeredArgvOf } from "../support/host-contract.js";
 // Pinned from 21-DISCOVERY.md (GSD Core `next`, commit 69d604e, 2026-11-16) and, for the four Realm-only ids, 40-CONTEXT D-40-01 (Phase 40) and Phase 88 (HITL 2026-12-10).
 const EXPECTED_IDS = [
   "omp", "claude", "opencode", "kilo", "codex", "copilot", "antigravity", "cursor", "windsurf", "augment",
-  "trae", "qwen", "hermes", "codebuddy", "cline", "kimi", "kimi-code", "zcode", "pi", "muse-code", "muse-ssh", "prime-agent", "grok-build",
+  "trae", "qwen", "hermes", "codebuddy", "cline", "kimi", "kimi-code", "zcode", "pi", "muse-code", "muse-ssh", "prime-agent", "grok-build", "duet",
 ];
 // The 18 GSD Core installer flags (the Omp reference and the four Realm-only hosts have no installer flag of GSD Core).
 const EXPECTED_FLAGS = [
@@ -20,14 +20,14 @@ const EXPECTED_FLAGS = [
   "--trae", "--qwen", "--hermes", "--codebuddy", "--cline", "--kimi", "--kimi-code", "--zcode", "--pi",
 ];
 // The Realm-only hosts of Phase 40 and Phase 88: their flags are shown by `realm host list` and are not GSD Core installer flags.
-const REALM_ONLY_IDS: readonly HostId[] = ["muse-code", "muse-ssh", "prime-agent", "grok-build"];
-const REALM_ONLY_FLAGS = ["--muse-code", "--muse-ssh", "--prime-agent", "--grok-build"];
+const REALM_ONLY_IDS: readonly HostId[] = ["muse-code", "muse-ssh", "prime-agent", "grok-build", "duet"];
+const REALM_ONLY_FLAGS = ["--muse-code", "--muse-ssh", "--prime-agent", "--grok-build", "--duet"];
 const EXPECTED_TIERS: Record<HostId, HostTier> = {
   omp: "reference", claude: "proven", opencode: "proven", codex: "proven", kimi: "proven",
   kilo: "config-only", copilot: "config-only", antigravity: "config-only", cursor: "config-only",
   windsurf: "config-only", augment: "config-only", trae: "config-only", qwen: "config-only",
   hermes: "config-only", codebuddy: "config-only", cline: "config-only", "kimi-code": "config-only",
-  zcode: "config-only", pi: "config-only", "muse-code": "proven", "muse-ssh": "config-only", "prime-agent": "config-only", "grok-build": "config-only",
+  zcode: "config-only", pi: "config-only", "muse-code": "proven", "muse-ssh": "config-only", "prime-agent": "config-only", "grok-build": "config-only", duet: "config-only",
 };
 const EXPECTED_HOMES: Record<HostId, readonly (readonly [string, "config" | "skills" | "mcp"])[]> = {
   antigravity: [[".gemini/config", "config"]],
@@ -53,16 +53,18 @@ const EXPECTED_HOMES: Record<HostId, readonly (readonly [string, "config" | "ski
   "muse-ssh": [[".config/muse", "config"], [".", "mcp"]],
   "prime-agent": [[".prime/agent", "config"]],
   "grok-build": [[".grok", "config"]],
+  duet: [[".duet-loop", "config"]],
 };
 
-// Phases 24, 25, 40 and 88: the hosts with a recipe (20 of the 23), and the per-host override variable, base variable and binaries.
+// Phases 24, 25, 40 and 88: the hosts with a recipe (20 of the 24), and the per-host override variable, base variable and binaries.
 const WITH_RECIPE: readonly HostId[] = [
   "omp", "claude", "opencode", "codex", "kimi", "kimi-code",
   "cursor", "copilot", "qwen", "augment", "pi", "cline", "antigravity", "kilo", "codebuddy", "hermes",
   "muse-code", "muse-ssh", "prime-agent", "grok-build",
 ];
-// The three hosts deferred by decision (25-CONTEXT D-25-02, OQ-25-01 to OQ-25-03): they keep `recipe: null` and refuse as recipe-pending.
-const WITHOUT_RECIPE: readonly HostId[] = ["windsurf", "trae", "zcode"];
+// The hosts deferred by decision (25-CONTEXT D-25-02, OQ-25-01 to OQ-25-03) and Claude Duet, which documents no MCP file: they
+// keep `recipe: null` and refuse as recipe-pending.
+const WITHOUT_RECIPE: readonly HostId[] = ["windsurf", "trae", "zcode", "duet"];
 const EXPECTED_OVERRIDES: Partial<Record<HostId, string>> = {
   claude: "CLAUDE_CONFIG_DIR",
   omp: "PI_CODING_AGENT_DIR",
@@ -101,17 +103,17 @@ const EXPECTED_BINARIES: Partial<Record<HostId, readonly string[]>> = {
 
 const env = (over: Record<string, string> = {}, home = "/home/u"): HostEnv => ({ home, env: over, pathDirs: [] });
 
-void test("HOST_IDS lists the 23 hosts in order", () => {
+void test("HOST_IDS lists the 24 hosts in order", () => {
   assert.deepEqual([...HOST_IDS], EXPECTED_IDS);
   assert.deepEqual(Object.keys(HOST_RUNTIMES).sort(), [...EXPECTED_IDS].sort());
 });
 
-void test("the 18 GSD Core flags match the installer flags and the four Realm-only flags are named; no gemini or vscode", () => {
+void test("the 18 GSD Core flags match the installer flags and the five Realm-only flags are named; no gemini or vscode", () => {
   const flags = HOST_IDS.filter((id) => id !== "omp" && !REALM_ONLY_IDS.includes(id)).map((id) => HOST_RUNTIMES[id].flag);
   assert.deepEqual(new Set(flags), new Set(EXPECTED_FLAGS));
   assert.equal(flags.length, 18);
   assert.deepEqual(REALM_ONLY_IDS.map((id) => HOST_RUNTIMES[id].flag), REALM_ONLY_FLAGS);
-  assert.equal(HOST_IDS.filter((id) => id !== "omp").length, 22);
+  assert.equal(HOST_IDS.filter((id) => id !== "omp").length, 23);
   assert.equal(resolveHostId("gemini"), undefined);
   assert.equal(resolveHostId("vscode"), undefined);
 });
@@ -147,7 +149,7 @@ void test("homes, verification, override and binaries are pinned", () => {
   for (const id of HOST_IDS) {
     const entry = HOST_RUNTIMES[id];
     assert.deepEqual(entry.homes.map((h) => [h.rel, h.role]), EXPECTED_HOMES[id], id);
-    assert.equal(entry.homeVerified, true, id);
+    assert.equal(entry.homeVerified, id !== "duet", id);
     assert.equal(entry.envOverride, EXPECTED_OVERRIDES[id] ?? null, id);
     const expectedBase = id === "opencode" || id === "kilo" || id === "muse-code" || id === "muse-ssh" ? { name: "XDG_CONFIG_HOME", sub: id === "muse-code" || id === "muse-ssh" ? "muse" : id } : undefined;
     assert.deepEqual(entry.envBase, expectedBase, id);
@@ -167,7 +169,7 @@ void test("every home rel is a relative POSIX path without traversal", () => {
   }
 });
 
-void test("Phases 25, 40 and 88: 20 hosts have a recipe; recipePending is true for exactly windsurf, trae and zcode (the deferred hosts), which have no conflicts, envBase, shadows or recipe", () => {
+void test("Phases 25, 40 and 88: 20 hosts have a recipe; recipePending is true for exactly windsurf, trae, zcode and duet, which have no conflicts, envBase, shadows or recipe", () => {
   const omp = HOST_RUNTIMES.omp;
   assert.deepEqual(omp.recipe, { kind: "bundle-copy", source: "omp", dest: "extensions/realm" });
   assert.deepEqual(omp.conflicts, [".omp/plugins/node_modules/agent-realm"]);
@@ -186,8 +188,8 @@ void test("Phases 25, 40 and 88: 20 hosts have a recipe; recipePending is true f
       assert.equal(HOST_RUNTIMES[id].envBase, undefined, id);
     }
   }
-  assert.equal(HOST_IDS.filter((id) => recipePending(id)).length, 3);
-  assert.deepEqual(HOST_IDS.filter((id) => recipePending(id)), ["windsurf", "trae", "zcode"]);
+  assert.equal(HOST_IDS.filter((id) => recipePending(id)).length, 4);
+  assert.deepEqual(HOST_IDS.filter((id) => recipePending(id)), ["windsurf", "trae", "zcode", "duet"]);
   assert.deepEqual(HOST_IDS.filter((id) => recipePending(id)), HOST_IDS.filter((id) => WITHOUT_RECIPE.includes(id)));
   assert.equal(HOST_IDS.filter((id) => !recipePending(id)).length, 20);
 });
@@ -672,7 +674,7 @@ void test("Phase 25: the codebuddy and hermes rows hold exactly the recipes of 2
   assert.equal(HOST_IDS.filter((id) => HOST_RUNTIMES[id].recipe !== null).length, 20);
 });
 
-void test("Phases 40 and 88: the four Realm-only rows are frozen, register exactly realm mcp --host ID (muse-ssh excepted: it registers the SSH forced command), and join their homes as decided (D-40-02)", () => {
+void test("Phases 40 and 88: the five Realm-only rows are frozen, register exactly realm mcp --host ID (muse-ssh excepted: it registers the SSH forced command; duet excepted: it has no recipe), and join their homes as decided (D-40-02)", () => {
   for (const id of REALM_ONLY_IDS) {
     const entry = HOST_RUNTIMES[id];
     assert.ok(Object.isFrozen(entry) && Object.isFrozen(entry.recipe), id);
@@ -687,7 +689,11 @@ void test("Phases 40 and 88: the four Realm-only rows are frozen, register exact
       assert.equal(recipe.homeRole, "mcp", id);
       assert.deepEqual([...recipe.agent], ["muse"], id);
     } else {
-      assert.deepEqual(registeredArgv(id), ["realm", "mcp", "--host", id], id);
+      if (id === "duet") {
+        assert.equal(entry.recipe, null, id);
+      } else {
+        assert.deepEqual(registeredArgv(id), ["realm", "mcp", "--host", id], id);
+      }
       assert.deepEqual(defaultManifestFor(id, "0.0.0").launch, { command: "realm", args: ["mcp", "--host", id] }, id);
     }
   }
@@ -700,6 +706,7 @@ void test("Phases 40 and 88: the four Realm-only rows are frozen, register exact
   assert.deepEqual(resolveHomes(HOST_RUNTIMES["prime-agent"], env({ PRIME_AGENT_CODING_AGENT_DIR: "/x/agent" }, home)), ["/x/agent"]);
   assert.deepEqual(resolveHomes(HOST_RUNTIMES["grok-build"], env({}, home)), ["/home/u/.grok"]);
   assert.deepEqual(resolveHomes(HOST_RUNTIMES["grok-build"], env({ HOME: "/x/h", XDG_CONFIG_HOME: "/x/cfg" }, home)), ["/home/u/.grok"], "Grok documents no relocation variable");
+  assert.deepEqual(resolveHomes(HOST_RUNTIMES.duet, env({}, home)), ["/home/u/.duet-loop"]);
 });
 
 void test("Phases 40 and 88: the muse-code row carries the seed and the rival key, and no other row carries either", () => {

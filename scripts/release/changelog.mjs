@@ -207,6 +207,7 @@ function notesFrom(bodyLines) {
   return trimmed.length === 0 ? '' : `${trimmed.join('\n')}\n`;
 }
 
+/** @param {{ root: string, version: string, date: string, since?: string, notesOut?: string }} options */
 export function generateChangelog({ root, version, date, since, notesOut }) {
   assertVersion(version);
   assertDate(date);

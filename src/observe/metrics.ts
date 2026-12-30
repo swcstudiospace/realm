@@ -108,13 +108,12 @@ export interface LeaseCounts {
 }
 
 // Warm sandbox pool counters (Realm 20, E7): a closed set of monotonic counters, so a caller cannot grow the snapshot.
-// fills and fillFailures count background replenishment writes and failed readiness probes; claims count slots a bound
-// session consumed; evictions count slots removed without a claim (a bound request at the cap, expiry, a smaller pool);
-// adopted and reaped count what the startup adoption kept and removed.
+// fills and fillFailures count background replenishment writes and failed readiness probes; evictions count slots removed
+// (a bound request at the cap, expiry, a smaller pool);
+// adopted and reaped count what the startup adoption kept and removed. No path claims a slot, so there is no claims counter.
 export interface WarmPoolCounts {
   readonly fills: number;
   readonly fillFailures: number;
-  readonly claims: number;
   readonly evictions: number;
   readonly adopted: number;
   readonly reaped: number;
@@ -391,7 +390,7 @@ export function createMetrics(options: MetricsOptions): Metrics {
   const revive: { attempts: number; success: number; failures: number } = { attempts: 0, success: 0, failures: 0 };
   const reconcile: { attempts: number; success: number; failures: number } = { attempts: 0, success: 0, failures: 0 };
   const leases = { acquired: 0, renewed: 0, released: 0, rejected: 0, fenced: 0, reaped: 0, reapFailures: 0 };
-  const warmPool = { fills: 0, fillFailures: 0, claims: 0, evictions: 0, adopted: 0, reaped: 0 };
+  const warmPool = { fills: 0, fillFailures: 0, evictions: 0, adopted: 0, reaped: 0 };
   let heartbeats = 0;
   const events = { emitted: 0, dropped: 0 };
 
@@ -841,10 +840,16 @@ function isReviveCounts(value: unknown): value is ReviveCounts {
   );
 }
 
-const WARM_POOL_KEYS: readonly string[] = ["fills", "fillFailures", "claims", "evictions", "adopted", "reaped"];
+const WARM_POOL_KEYS: readonly string[] = ["fills", "fillFailures", "evictions", "adopted", "reaped"];
+// A daemon released before the claim path was removed still emits an always-zero claims counter: accepted, never required.
+const WARM_POOL_ALLOWED_KEYS: readonly string[] = [...WARM_POOL_KEYS, "claims"];
 
 function isWarmPoolCounts(value: unknown): value is WarmPoolCounts {
-  return isRecord(value) && keysMatch(value, WARM_POOL_KEYS, WARM_POOL_KEYS) && WARM_POOL_KEYS.every((key) => isFiniteNumber(value[key]));
+  return (
+    isRecord(value) &&
+    keysMatch(value, WARM_POOL_ALLOWED_KEYS, WARM_POOL_KEYS) &&
+    WARM_POOL_ALLOWED_KEYS.every((key) => !(key in value) || isFiniteNumber(value[key]))
+  );
 }
 
 function isReconcileCounts(value: unknown): value is ReconcileCounts {

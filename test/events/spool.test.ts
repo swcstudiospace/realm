@@ -403,3 +403,45 @@ void test("spool health: writing under a path that is a file reports false inste
   writeFileSync(dir, "occupied");
   assert.equal(writeSpoolHealth(dir, { schema: 1, droppedTotal: 1 }), false);
 });
+
+void test("spool: a lock path that cannot be read as a lock fails the delivery instead of waiting for ever", (t) => {
+  const dir = spoolDir(t);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  symlinkSync(join(dir, "absent"), join(dir, ".seq.lock"));
+  const sink = createSpoolSink({ dir, lockWaitMs: 20 });
+  t.after(() => {
+    sink.close();
+  });
+  assert.deepEqual(sink.deliver(draft()), { ok: false, category: "lock" });
+});
+
+void test("spool: a sink appends to the live file after another sink rotated the spool", (t) => {
+  const dir = spoolDir(t);
+  // Two sinks over one directory stand for the daemon and a CLI process. The cap is raised to its floor.
+  const daemon = createSpoolSink({ dir, maxBytes: 1 });
+  const cli = createSpoolSink({ dir, maxBytes: 1 });
+  t.after(() => {
+    daemon.close();
+    cli.close();
+  });
+  delivered(daemon.deliver(draft("session-a")));
+  for (let index = 0; !existsSync(join(dir, SPOOL_ROTATED_FILE)); index += 1) {
+    assert.ok(index < 1000, "the second sink never rotated the spool");
+    delivered(cli.deliver(draft("session-b", { index, blob: "x".repeat(2000) })));
+  }
+  const after = delivered(daemon.deliver(draft("session-a")));
+  assert.ok(readFileSync(join(dir, SPOOL_FILE), "utf8").includes(after.eventId), "the event is in the live file");
+  assert.equal(readFileSync(join(dir, SPOOL_ROTATED_FILE), "utf8").includes(after.eventId), false);
+});
+
+void test("spool: an append after a recorded drop reads as a recovery, whoever appended", (t) => {
+  const dir = spoolDir(t);
+  writeSpoolHealth(dir, { schema: 1, droppedTotal: 1, lastDropAt: "2020-01-01T00:00:00.000Z" });
+  assert.equal(readSpoolHealth(dir)?.lastOkAt, undefined);
+  const sink = createSpoolSink({ dir });
+  t.after(() => {
+    sink.close();
+  });
+  delivered(sink.deliver(draft()));
+  assert.ok((readSpoolHealth(dir)?.lastOkAt ?? "") > "2020-01-01T00:00:00.000Z");
+});

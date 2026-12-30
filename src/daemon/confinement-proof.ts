@@ -45,6 +45,14 @@ interface PolicyEvidence {
   readonly comparison: ComparisonEvidence;
 }
 
+function readOverlayText(path: string): string {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+}
+
 // Reads the policy file as written (before any overlay is merged) and compares the overlay it names, if any. A file that
 // cannot be loaded now is unavailable; an overlay that cannot be read, or is malformed, is a fault carrying the catalogue code.
 function policyEvidenceOf(policyPath: string, readBase: (path: string) => Policy = loadBasePolicyFile): PolicyEvidence {
@@ -62,7 +70,7 @@ function policyEvidenceOf(policyPath: string, readBase: (path: string) => Policy
     if (!isAbsolute(overlayPath)) {
       throw makeRealmError("POLICY_DENIED");
     }
-    const overlay = parseConfinementOverlay(readFileSync(overlayPath, "utf8"));
+    const overlay = parseConfinementOverlay(readOverlayText(overlayPath));
     return { baseEgress: base.egressAllow, comparison: { kind: "report", report: compare(overlay, inventoryOf(base), readConfinementParity(base)) } };
   } catch (error: unknown) {
     return { baseEgress: base.egressAllow, comparison: { kind: "fault", code: codeOf(error) } };

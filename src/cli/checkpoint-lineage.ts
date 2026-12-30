@@ -28,7 +28,7 @@ import type { AuditEntryInput } from "../audit/log.js";
 import type { EventEmitter } from "../events/emitter.js";
 import type { CliResult } from "./main.js";
 import { receiptAuthorityOver, type ReceiptAuthoritySource } from "./receipt-authority.js";
-import { presentedDigestOf, recordSeamVerdict } from "./receipt-seam.js";
+import { presentedDigestOf, presentedHostOf, recordSeamVerdict } from "./receipt-seam.js";
 
 // The most bytes of a receipt file that is read: a receipt is a few hundred bytes of JSON.
 const MAX_RECEIPT_BYTES = 64 * 1024;
@@ -206,6 +206,7 @@ export function readReceiptDigest(file: string, selection: ControlSelection, dep
   const recorded = recordSeamVerdict(
     { stateDir: deps.stateDir, audit: deps.audit, events: deps.events, now: deps.now },
     { sessionId: selection.sessionId, seam: "boundary", accepted: verdict.accepted, reason: verdict.reason, digest },
+    presentedHostOf(parsed),
   );
   if (!recorded) {
     throw makeRealmError("AUDIT_WRITE_FAILED");

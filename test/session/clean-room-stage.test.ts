@@ -267,8 +267,8 @@ void test("E14: the host git archive of a real repository stages the committed t
   writeFileSync(join(l.workspace, "untracked.txt"), "never committed\n");
   const before = treeDigest(l.workspace);
   const staged = await stageCleanRoom(
-    l.deps((revision, workspaceDir) => runHostGitArchive(revision, workspaceDir, { PATH: process.env["PATH"] }), {
-      resolve: (ref, workspaceDir) => runHostGitResolve(ref, workspaceDir, { PATH: process.env["PATH"] }),
+    l.deps((revision, workspaceDir) => runHostGitArchive(revision, workspaceDir, { PATH: process.env["PATH"] }, l.stateDir), {
+      resolve: (ref, workspaceDir) => runHostGitResolve(ref, workspaceDir, { PATH: process.env["PATH"] }, l.stateDir),
     }),
     "c00000000009",
     { kind: "ref", ref: "HEAD" },
@@ -277,8 +277,8 @@ void test("E14: the host git archive of a real repository stages the committed t
   assert.equal(readFileSync(join(staged.dir, "tracked.txt"), "utf8"), "committed\n");
   assert.deepEqual(readdirSync(staged.dir), ["tracked.txt"]);
   assert.equal(treeDigest(l.workspace), before, "git archive wrote nothing into the repository or its worktree");
-  await assert.rejects(runHostGitArchive("no-such-ref", l.workspace, { PATH: process.env["PATH"] }), refusedWith("SCHEMA_INVALID"));
-  await assert.rejects(runHostGitResolve("no-such-ref", l.workspace, { PATH: process.env["PATH"] }), refusedWith("SCHEMA_INVALID"));
+  await assert.rejects(runHostGitArchive("no-such-ref", l.workspace, { PATH: process.env["PATH"] }, l.stateDir), refusedWith("SCHEMA_INVALID"));
+  await assert.rejects(runHostGitResolve("no-such-ref", l.workspace, { PATH: process.env["PATH"] }, l.stateDir), refusedWith("SCHEMA_INVALID"));
 });
 
 void test("FF-K-6: the sweep removes every staged copy except those a surviving session owns, and an absent staging area is nothing to sweep", async (t) => {

@@ -118,9 +118,11 @@ export class LifecycleController {
   // stop of a start (F1, F2). destroy waits for these before it reads the record. No entry
   // rejects; a failed step is kept in orphanFailure instead.
   private readonly orphans = new Set<Promise<void>>();
-  // The recovery destroy of a stale container that is still running, or null. It never rejects.
-  // The next create waits for it before issuing anything (see awaitRecoveryDestroy).
+  // The destroys of a stale container or failed survivor still running, or null. It never rejects.
+  // The next startup waits for them before issuing anything (see awaitRecoveryDestroy).
   private recoveryDestroy: Promise<void> | null = null;
+  // A container an abandoned create produced after a newer create began. destroy removes it when the record names none.
+  private supersededContainerId: string | null = null;
   // The code of the last background teardown step that failed. Its container stays recorded, so
   // the next destroy retries it. If that retry fails too, this code is the causeCode of the error
   // that destroy throws, and a retry that succeeds clears it (G-04).
@@ -164,7 +166,7 @@ export class LifecycleController {
   // before any state is read, so a checkpoint that holds the session refuses the start with REALM_NOT_ACTIVE. Starts in this
   // process share the lock. Both the daemon's up and the tool retry reach create, so this is the one place a start is taken.
   create(workspaceRoot: string, opts?: { readonly graphId?: string; readonly tenancy?: Tenancy }): Promise<StateSnapshot> {
-    return withStartLock(this.deps.store.stateDir, this.deps.sessionId, () => this.createBound(workspaceRoot, opts), () => this.unsettledStarts());
+    return withStartLock(this.deps.store.stateDir, this.deps.sessionId, () => this.createBound(workspaceRoot, opts), () => this.unsettledStarts(), this.deps.pinnedRoot);
   }
 
   // Acquires the cross-process workspace binding before anything is created, then runs the create. The binding
@@ -338,7 +340,7 @@ export class LifecycleController {
       // A start the budget gave up on is still in flight. adoptStart keeps its outcome, unless a
       // stop is in progress, which reclaims that start itself.
       if (
-        issued.start !== null &&
+        issued.start !== null && this.pendingStarts.has(issued.start) &&
         error instanceof RealmError &&
         error.code === "STARTUP_BUDGET_EXCEEDED" &&
         this.machine.snapshot().state !== "stopping"
@@ -452,21 +454,15 @@ export class LifecycleController {
       this.deps.store.stateDir,
       this.deps.sessionId,
       () => this.refreshHeld(correlationId),
-      () => this.unsettledStarts(),
+      () => this.unsettledStarts(), this.deps.pinnedRoot,
     );
     this.refreshInFlight = run;
-    void run.then(
-      () => {
-        if (this.refreshInFlight === run) {
-          this.refreshInFlight = null;
-        }
-      },
-      () => {
-        if (this.refreshInFlight === run) {
-          this.refreshInFlight = null;
-        }
-      },
-    );
+    const settled = (): void => {
+      if (this.refreshInFlight === run) {
+        this.refreshInFlight = null;
+      }
+    };
+    void run.then(settled, settled);
     return run;
   }
 
@@ -480,7 +476,7 @@ export class LifecycleController {
         const snapshot = await this.hydrateHeld(containerId, expiry);
         return expiry.removal === null ? snapshot : await expiry.removal;
       },
-      () => this.unsettledStarts(),
+      () => this.unsettledStarts(), this.deps.pinnedRoot,
     );
   }
 
@@ -526,6 +522,8 @@ export class LifecycleController {
     const backstop = setTimeout(() => {
       if (this.ownsStartup(epoch)) {
         expiry.removal = this.failHydrate(makeRealmError("STARTUP_BUDGET_EXCEEDED"), containerId, issued.start, epoch);
+        // Handled here because nothing may await it until the hydration settles; the later await still sees the failure.
+        void expiry.removal.catch(() => undefined);
       }
     }, this.deps.policy.startupBudgetMs);
     try {
@@ -616,15 +614,19 @@ export class LifecycleController {
     if (state === "stopping") {
       return this.machine.snapshot();
     }
-    this.enterStopping();
-    const containerId = this.deps.store.load(this.deps.sessionId)?.containerId ?? null;
-    await this.teardownContainer(containerId, this.takePendingCreate());
-    // A destroy that finished while this teardown was in flight already reached unbound (F3).
-    if (this.machine.snapshot().state === "stopping") {
-      this.machine.transition("unbound", INITIAL_REASON);
+    try {
+      this.enterStopping();
+    } finally {
+      // A failed record write never holds the container back: the teardown runs, then the write error surfaces.
+      const containerId = this.deps.store.load(this.deps.sessionId)?.containerId ?? null;
+      await this.teardownContainer(containerId, this.takePendingCreate());
+      // A destroy that finished while this teardown was in flight already reached unbound (F3).
+      if (this.machine.snapshot().state === "stopping") {
+        this.machine.transition("unbound", INITIAL_REASON);
+      }
+      this.writeState();
+      this.hostAttachments.clear();
     }
-    this.writeState();
-    this.hostAttachments.clear();
     return this.machine.snapshot();
   }
 
@@ -646,9 +648,10 @@ export class LifecycleController {
     // The record is read only after every adopted orphan has settled, because an orphan whose
     // destroy failed records its container there (F2).
     await this.settleOrphans();
-    const containerId = this.deps.store.load(this.deps.sessionId)?.containerId ?? null;
+    const containerId = this.deps.store.load(this.deps.sessionId)?.containerId ?? this.supersededContainerId;
     try {
       await this.destroyRecorded(containerId);
+      this.supersededContainerId = null;
     } finally {
       this.locks.releaseOwner(this.deps.sessionId);
       this.releaseBinding();
@@ -717,13 +720,11 @@ export class LifecycleController {
       if (portFailureCode(error) !== "STARTUP_BUDGET_EXCEEDED") this.orphanFailure = portFailureCode(error);
       return this.machine.snapshot();
     }
+    this.machine.transition("error", portFailureCode(error));
+    this.persist(realmId, root, containerId, this.machine.snapshot().state, graphId, tenancy);
     if (!(error instanceof RealmError)) {
-      this.machine.transition("error", PORT_FAILURE_CODE);
-      this.persist(realmId, root, containerId, this.machine.snapshot().state, graphId, tenancy);
       throw makeRealmError(PORT_FAILURE_CODE);
     }
-    this.machine.transition("error", error.code);
-    this.persist(realmId, root, containerId, this.machine.snapshot().state, graphId, tenancy);
     return this.machine.snapshot();
   }
 
@@ -747,7 +748,10 @@ export class LifecycleController {
     }
     this.machine.transition("error", portFailureCode(error));
     this.writeState();
-    const unproven = await this.removeSurvivor(containerId, start);
+    const removal = this.removeSurvivor(containerId, start);
+    // Registered before any await: a startup that begins during the removal waits for it, as for a recovery destroy.
+    this.trackRecoveryDestroy(removal);
+    const unproven = await removal;
     if (unproven === null) {
       if (this.lifeEpoch === epoch && this.machine.snapshot().state === "error") {
         this.forgetContainer(containerId);
@@ -855,6 +859,7 @@ export class LifecycleController {
       this.writeState("error");
     }
     this.auditRefreshBegin(correlationId);
+    let outcome: AuditOutcome = "REALM_STOPPING"; // Kept when a stop or destroy overtakes the refresh.
     const realmId = record.realmId;
     // The pinned root the session was bound under: reused as is, never
     // re-resolved from the workspace string (FS-02, refresh contract).
@@ -912,7 +917,7 @@ export class LifecycleController {
       // in-memory transition commits, so memory and record agree.
       this.persist(realmId, root, current.id, "active", undefined, undefined, priorGeneration + 1);
       this.machine.transition("active", "container running");
-      this.auditRefreshEnd(correlationId, "ok");
+      outcome = "ok";
     } catch (error: unknown) {
       // A start the budget gave up on is still in flight. adoptStart keeps its
       // outcome, unless a stop is in progress, which reclaims that start itself.
@@ -924,12 +929,10 @@ export class LifecycleController {
       ) {
         this.adoptStart(issued.start);
       }
-      const outcome = error instanceof RealmError ? error.code : PORT_FAILURE_CODE;
-      try {
-        return this.failRefresh(error, realmId, root, current.id, epoch);
-      } finally {
-        this.auditRefreshEnd(correlationId, outcome);
-      }
+      outcome = error instanceof RealmError ? error.code : PORT_FAILURE_CODE;
+      return this.failRefresh(error, realmId, root, current.id, epoch);
+    } finally {
+      this.auditRefreshEnd(correlationId, outcome);
     }
     return this.machine.snapshot();
   }
@@ -954,15 +957,12 @@ export class LifecycleController {
       if (portFailureCode(error) !== "STARTUP_BUDGET_EXCEEDED") this.orphanFailure = portFailureCode(error);
       return this.machine.snapshot();
     }
+    this.machine.holdRecoveredCode(IDENTITY_DENIED_CAUSE);
+    this.machine.transition("error", portFailureCode(error));
+    this.persist(realmId, root, containerId, this.machine.snapshot().state);
     if (!(error instanceof RealmError)) {
-      this.machine.holdRecoveredCode(IDENTITY_DENIED_CAUSE);
-      this.machine.transition("error", PORT_FAILURE_CODE);
-      this.persist(realmId, root, containerId, this.machine.snapshot().state);
       throw makeRealmError(PORT_FAILURE_CODE, IDENTITY_DENIED_CAUSE);
     }
-    this.machine.holdRecoveredCode(IDENTITY_DENIED_CAUSE);
-    this.machine.transition("error", error.code);
-    this.persist(realmId, root, containerId, this.machine.snapshot().state);
     return this.machine.snapshot();
   }
 
@@ -1078,7 +1078,7 @@ export class LifecycleController {
   // is created. Returns null when a stop took over. A destroy failure throws its own code and the
   // old id stays recorded. current.id becomes null the moment the destroy succeeds, and the new id
   // as soon as the create settles. The destroy is tracked until it settles, even when the budget
-  // gives up on it, and the next create waits for it (awaitRecoveryDestroy).
+  // gives up on it, and the next startup waits for it (awaitRecoveryDestroy).
   private async recoverStaleContainer(
     staleId: string,
     realmId: string,
@@ -1096,16 +1096,7 @@ export class LifecycleController {
       }
     }
     const call = this.deps.exec.destroy(staleId, this.sandboxName());
-    const tracked = call.then(
-      () => undefined,
-      () => undefined,
-    );
-    this.recoveryDestroy = tracked;
-    void tracked.then(() => {
-      if (this.recoveryDestroy === tracked) {
-        this.recoveryDestroy = null;
-      }
-    });
+    this.trackRecoveryDestroy(call);
     await withTimeout(call, Math.max(0, deadline - performance.now()), "STARTUP_BUDGET_EXCEEDED");
     current.id = null;
     if (!this.ownsStartup(epoch)) {
@@ -1115,6 +1106,14 @@ export class LifecycleController {
     this.persist(realmId, root, null, this.machine.snapshot().state, graphId, tenancy);
     this.checkDeadline(deadline);
     return this.createContainer(realmId, root, deadline, current, epoch, graphId, tenancy);
+  }
+
+  // Holds later startups back until this destroy, and any already pending, has settled.
+  private trackRecoveryDestroy(destroy: Promise<unknown>): void {
+    const tracked: Promise<void> = Promise.allSettled([this.recoveryDestroy, destroy]).then(() => {
+      if (this.recoveryDestroy === tracked) this.recoveryDestroy = null;
+    });
+    this.recoveryDestroy = tracked;
   }
 
   // Issues the port create for a startup that has no container yet. The attempt number lets an
@@ -1300,15 +1299,16 @@ export class LifecycleController {
   // Hands a container that an abandoned create produces to a background destroy (C2). It is
   // destroyed once, when the port call resolves. A call that rejects produced no container, so it
   // leaves nothing to destroy, and its failure is kept as a typed code. The raw error is never kept,
-  // because it may hold a secret. A create issued after this one owns the session's
-  // container through the shared idempotency key, so it is left alone. A failed background destroy is
-  // recorded by destroyUnrecorded and kept by adopt.
+  // because it may hold a secret. After a newer create, the id is only remembered for destroy: a destroy now could
+  // remove that create's sandbox by name. A failed background destroy is recorded by destroyUnrecorded and kept by adopt.
   private adoptOrphan(pending: PendingCreate): void {
     this.adopt(
       pending.created.then(
         async (created) => {
           if (pending.attempt === this.createAttempts) {
             await this.destroyUnrecorded(created.containerId);
+          } else {
+            this.supersededContainerId = created.containerId;
           }
         },
         (error: unknown) => {

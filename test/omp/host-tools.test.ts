@@ -19,9 +19,10 @@ import { LIFECYCLE_CONTRACT_VERSION } from "../../src/core/lifecycle-contract.js
 // setter that never settles; the second routes a status write that throws to the notice surface.
 
 const CLOCK_ISO = "2026-10-21T09:30:00.000Z";
-const REGISTERED: readonly string[] = ["bash", "edit", "exec", "glob", "list", "read", "status", "web_search", "write"];
+// No gated Realm tool is listed: these tests drive the setter, not the gating.
+const REGISTERED: readonly string[] = ["bash", "glob", "kb_search", "list", "read", "status", "web_search", "write"];
 // The fail-closed set: bash, the read-only built-ins that are registered, and the Realm tools.
-const FAIL_CLOSED_TOOLS: readonly string[] = ["bash", "edit", "exec", "glob", "list", "read", "status", "write"];
+const FAIL_CLOSED_TOOLS: readonly string[] = ["bash", "glob", "kb_search", "list", "read", "status", "write"];
 const ACTIVE_SNAPSHOT: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "active", reason: "container running", lastTransitionAt: CLOCK_ISO };
 const UNBOUND_SNAPSHOT: StateSnapshot = { contractVersion: LIFECYCLE_CONTRACT_VERSION, state: "unbound", reason: "no workspace", lastTransitionAt: CLOCK_ISO };
 const STATUS_WRITE_FAILED = "realm status update failed: unexpected error";
@@ -106,7 +107,7 @@ void test("a host tool setter that applies after its budget keeps the removal re
   assert.deepEqual([...tools.removed].sort(), ["web_search"]);
 
   await setHostMode(tools, "advisory", () => true);
-  assert.ok(active.includes("edit") && active.includes("web_search"), "the advisory change restores the tools the late setter removed");
+  assert.ok(active.includes("web_search"), "the advisory change restores the tool the late setter removed");
 });
 
 // A status UI whose writes can be made to throw. A refused write is still recorded as an attempt.
@@ -399,5 +400,29 @@ void test("settle absorbs a host that shows the set one read late, and a persist
   await assert.rejects(
     setHostMode(tools, "fail-closed", () => true),
     (error: unknown) => error instanceof RealmError && error.code === "POLICY_DENIED" && error.causeCode === undefined,
+  );
+});
+
+void test("a tool Omp adds or withholds on its own account is not a difference, while any other extra still fails closed", async () => {
+  let extra = "report_issue";
+  let active: string[] = [...REGISTERED];
+  const pi = {
+    getAllTools: (): { name: string }[] => [...REGISTERED, "report_issue", "eval"].map((name) => ({ name })),
+    getActiveTools: (): string[] => [...active],
+    setActiveTools: (names: string[]): Promise<void> => {
+      active = [...names, extra];
+      return Promise.resolve();
+    },
+  };
+  const tools = hostToolSetOf(pi);
+
+  await setHostMode(tools, "fail-closed", () => true);
+  assert.deepEqual([...active].sort(), [...FAIL_CLOSED_TOOLS, "report_issue"].sort());
+
+  extra = "eval";
+  active = [...REGISTERED];
+  await assert.rejects(
+    setHostMode(tools, "fail-closed", () => true),
+    (error: unknown) => error instanceof RealmError && error.code === "POLICY_DENIED",
   );
 });

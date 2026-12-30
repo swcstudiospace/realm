@@ -29,6 +29,7 @@
 //   single attach path.
 
 import { createHash } from "node:crypto";
+import { performance } from "node:perf_hooks";
 import { withTimeout } from "../core/timeout.js";
 import {
   attachProbeOk,
@@ -171,12 +172,12 @@ export interface DesktopProbeReading {
 export async function probeDesktopTransport(
   readActive: () => boolean | Promise<boolean>,
 ): Promise<DesktopProbeReading> {
-  const startedAt = Date.now();
+  const startedAt = performance.now();
   const attempts: boolean[] = [];
   for (let index = 0; index < DESKTOP_ATTACH_PROBE_ATTEMPTS; index += 1) {
     attempts.push(await withTimeout(Promise.resolve().then(readActive), DESKTOP_ATTACH_TIMEOUT_MS, "TOOL_TIMEOUT"));
   }
-  return { attempts, elapsedMs: Date.now() - startedAt };
+  return { attempts, elapsedMs: Math.round(performance.now() - startedAt) };
 }
 
 export interface DesktopAttachRouteInput {

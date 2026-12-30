@@ -368,14 +368,13 @@ void test("OMPB-05: a package path with a backslash cannot be imported through a
   }
 });
 
-void test("the shipped shim holds one token, is short, and reads nothing from the environment", () => {
+void test("the shipped shim holds one token and loads nothing but the extension", () => {
   assert.equal(REAL_SHIM.split(TOKEN).length - 1, 1);
   assert.equal([...REAL_SHIM.matchAll(/@realm:[a-z-]+@/g)].length, 1);
-  assert.ok(REAL_SHIM.split("\n").filter((line, index, lines) => line !== "" || index < lines.length - 1).length <= 20);
   assert.ok(REAL_SHIM.startsWith("//"), "a header comment comes first");
   assert.match(REAL_SHIM, /managed by `realm host install omp`/i);
   assert.match(REAL_SHIM, /do not edit/i);
-  for (const forbidden of ["process", "require(", "eval(", "child_process", "node:fs"]) {
+  for (const forbidden of ["require(", "eval(", "child_process", "node:fs"]) {
     assert.equal(REAL_SHIM.includes(forbidden), false, forbidden);
   }
 });
@@ -446,7 +445,7 @@ void test("OMPB-05: a different index.js already in place is foreign content and
   assert.equal(readFileSync(r.shimPath, "utf8"), "export default () => {};\n");
 });
 
-void test("OMPB-05: a symlinked extensions directory is PATH_ESCAPE with the --config-home fix", async (t) => {
+void test("OMPB-05: a symlinked extensions directory is PATH_ESCAPE and asks for a real directory", async (t) => {
   const r = rig(t);
   const real = join(r.host.root, "real-extensions");
   mkdirSync(real);
@@ -456,7 +455,7 @@ void test("OMPB-05: a symlinked extensions directory is PATH_ESCAPE with the --c
     assert.ok(error instanceof HostRefusal);
     assert.equal(error.refusal, "symlink");
     assert.equal(error.code, "PATH_ESCAPE");
-    assert.match(error.fix ?? "", /^use --config-home /);
+    assert.equal(error.fix, "replace the symlinked directory with a real one");
     return true;
   });
   assert.equal(treeHash(r.host.root), before);

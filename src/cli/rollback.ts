@@ -11,7 +11,8 @@
 
 import { CONTROL_TIMEOUT_MS } from "../daemon/channel.js";
 import { selectionOf } from "../daemon/client.js";
-import { RealmError, makeRealmError } from "../core/errors.js";
+import { makeRealmError } from "../core/errors.js";
+import { refusalResult } from "./outcome.js";
 import type { BlockedStep, RollbackPlan, RollbackReceipt, ReplayStep } from "../rollback/replay.js";
 import type { CliResult, SendControlRequest } from "./main.js";
 
@@ -125,19 +126,6 @@ function formatReceipt(receipt: RollbackReceipt): string {
   return `${lines.join("\n")}\n`;
 }
 
-function refusal(error: unknown): CliResult {
-  if (error instanceof RealmError) {
-    return { exitCode: 1, stdout: `${error.code}\n`, stderr: `realm rollback: ${error.reason}\n` };
-  }
-  const code =
-    typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
-  const message = error instanceof Error ? error.message : "unknown failure";
-  if (code === "ENOENT" || code === "ECONNREFUSED") {
-    return { exitCode: 1, stdout: "REALM_NOT_ACTIVE\n", stderr: `realm rollback: ${message}\n` };
-  }
-  return { exitCode: 1, stdout: "SCHEMA_INVALID\n", stderr: `realm rollback: ${message}\n` };
-}
-
 export async function runRollbackCommand(words: readonly string[], deps: RollbackDeps): Promise<CliResult> {
   const args = parseRollbackArgs(words);
   if (args === undefined) {
@@ -147,7 +135,7 @@ export async function runRollbackCommand(words: readonly string[], deps: Rollbac
   try {
     selection = selectionOf(args.workspace);
   } catch (error: unknown) {
-    return refusal(error);
+    return refusalResult("rollback", error);
   }
   const timeoutMs = deps.timeoutMs ?? CONTROL_TIMEOUT_MS["rollback-plan"];
   try {
@@ -173,6 +161,6 @@ export async function runRollbackCommand(words: readonly string[], deps: Rollbac
     }
     return { exitCode: 0, stdout: formatReceipt(reply.result as RollbackReceipt), stderr: "" };
   } catch (error: unknown) {
-    return refusal(error);
+    return refusalResult("rollback", error);
   }
 }

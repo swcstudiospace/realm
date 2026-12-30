@@ -11,7 +11,9 @@
 
 import { readFileSync } from "node:fs";
 import { handoffReceiptDigest, isCrewId, isCrewRole, isHandoffId, isHandoffReceipt, verifyHandoffReceipt } from "../core/crew-contract.js";
-import { RealmError, makeRealmError } from "../core/errors.js";
+import { makeRealmError } from "../core/errors.js";
+import { flagsOf } from "./flags.js";
+import { refusalResult } from "./outcome.js";
 import { isFencingToken } from "../core/lease-contract.js";
 import { CONTROL_TIMEOUT_MS } from "../daemon/channel.js";
 import type { CliResult, SendControlRequest } from "./main.js";
@@ -30,20 +32,6 @@ export interface CrewDeps {
 type CrewArgs =
   | { readonly kind: "control"; readonly params: Readonly<Record<string, unknown>> }
   | { readonly kind: "verify"; readonly file: string; readonly crewId: string | undefined; readonly handoffId: string | undefined };
-
-// The flags of one op: each at most once. Anything unknown, repeated or missing its value is a usage error (undefined).
-function flagsOf(words: readonly string[], allowed: readonly string[]): Map<string, string> | undefined {
-  const flags = new Map<string, string>();
-  for (let index = 0; index < words.length; index += 2) {
-    const flag = words[index];
-    const value = words[index + 1];
-    if (flag === undefined || value === undefined || !allowed.includes(flag) || flags.has(flag)) {
-      return undefined;
-    }
-    flags.set(flag, value);
-  }
-  return flags;
-}
 
 // One `--member <role>=<path>` pair: the role, then the absolute path of its workspace.
 function memberOf(text: string): { readonly role: string; readonly workspaceRoot: string } | undefined {
@@ -104,17 +92,6 @@ function parseCrewArgs(words: readonly string[]): CrewArgs | undefined {
   return undefined;
 }
 
-function refusal(error: unknown): CliResult {
-  if (error instanceof RealmError) {
-    return { exitCode: 1, stdout: `${error.code}\n`, stderr: `realm crew: ${error.reason}\n` };
-  }
-  const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined;
-  if (code === "ENOENT" || code === "ECONNREFUSED") {
-    return { exitCode: 1, stdout: "REALM_NOT_ACTIVE\n", stderr: "realm crew: the daemon did not answer on its control socket\n" };
-  }
-  return { exitCode: 1, stdout: "SCHEMA_INVALID\n", stderr: "realm crew: the request failed\n" };
-}
-
 function verifyReceipt(args: Extract<CrewArgs, { kind: "verify" }>, deps: CrewDeps): CliResult {
   let raw: string;
   try {
@@ -148,6 +125,6 @@ export async function runCrewCommand(words: readonly string[], deps: CrewDeps): 
     }
     return { exitCode: 0, stdout: `${JSON.stringify(reply.result)}\n`, stderr: "" };
   } catch (error: unknown) {
-    return refusal(error);
+    return refusalResult("crew", error);
   }
 }

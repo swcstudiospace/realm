@@ -1014,7 +1014,7 @@ void test("PRD-CTR-01: a failed cleanup after a hardening refusal still names th
       error.code === "OPENSHELL_START_FAILED" &&
       error.message.includes("in report order: privileged") &&
       error.message.includes(`container ${CREATED_ID} survived`) &&
-      error.message.includes("cleanup code SCHEMA_INVALID"),
+      error.message.includes("cleanup code PODMAN_REQUEST_FAILED"),
   );
   assert.equal(h.fake.store.has(CREATED_ID), true);
 });
@@ -1242,7 +1242,7 @@ void test("PRD-CTR-02: delete force-removes the sandbox's containers and removes
   writeFileSync(join(h.stateDir, "state.json"), "{}");
   await h.lifecycle.delete(SANDBOX);
   assert.equal(h.fake.store.size, 0);
-  assert.equal(h.fake.seen.some((request) => request.route === "stopContainer" && request.containerId === CREATED_ID), true);
+  assert.equal(h.fake.seen.some((request) => request.route === "stopContainer"), false, "the forced removal needs no stop first");
   assert.equal(forcedRemoval(h.fake.seen, CREATED_ID), true);
   assert.equal(existsSync(h.stateDir), false);
 });

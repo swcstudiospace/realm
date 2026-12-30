@@ -13,11 +13,11 @@ on:
 permissions:
   contents: read
 
-# Every job runs on GitHub-hosted runners (ubuntu-24.04), matching ci.yml.
+# Scheduled and manual runs use the runner labelled by the CI_RUNNER variable (one label), else ubuntu-24.04, as in ci.yml.
 jobs:
   reconcile-stress:
     name: Reconcile stress
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' || github.event_name == 'push' && github.ref == 'refs/heads/main') && !contains(vars.CI_RUNNER, '[') && !contains(vars.CI_RUNNER, ',') && !contains(vars.CI_RUNNER, ' ') && vars.CI_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 30
     permissions:
       contents: read

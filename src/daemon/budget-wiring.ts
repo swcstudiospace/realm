@@ -41,7 +41,19 @@ export function startDaemonBudgetMonitor(inputs: DaemonBudgetInputs): DiskMonito
           {
             sessionId: entry.sessionId,
             gate: budgets,
-            measureBytes: () => sessionFootprintBytes({ stateDir: inputs.stateDir, sessionId: entry.sessionId, workspaceRoot: entry.pinned.realPath }),
+            measureBytes: async () => {
+              let unreadable = 0;
+              const bytes = await sessionFootprintBytes(
+                { stateDir: inputs.stateDir, sessionId: entry.sessionId, workspaceRoot: entry.pinned.realPath },
+                () => {
+                  unreadable += 1;
+                },
+              );
+              if (unreadable > 0) {
+                inputs.logger.warn("budget.disk_unreadable", { sessionId: entry.sessionId, count: unreadable });
+              }
+              return bytes;
+            },
           },
         ];
       }),

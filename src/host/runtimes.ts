@@ -1,4 +1,4 @@
-// Declarative runtime table: the 18 GSD Core installer flags, the Omp reference entry, the three Realm-only hosts of Phase 40 and muse-ssh of Phase 88 (23 rows).
+// Declarative runtime table: the 18 GSD Core installer flags, the Omp reference entry, the three Realm-only hosts of Phase 40, muse-ssh of Phase 88 and Claude Duet (24 rows).
 // Source: 21-DISCOVERY.md (GSD Core `next`, commit 69d604e, 2026-11-16). No gemini (retired), no
 // vscode (registered upstream but not installable). Pure data and pure functions: no file system.
 
@@ -336,10 +336,9 @@ export const HOST_RUNTIMES: Readonly<Record<HostId, HostRuntimeEntry>> = Object.
     flag: "--muse-ssh",
     displayName: "Muse (SSH)",
     tier: "config-only",
-    // The install home (role "mcp") is the user home itself: one receipt owns both the
-    // authorized_keys line (.ssh/authorized_keys) and the settings entry
-    // (.config/muse/settings.json) as paths below it. The config home stays the
-    // detection home (role "config", XDG-relocatable as for muse-code).
+    // The install home (role "mcp") is the user home itself: the receipt owns the
+    // authorized_keys line (.ssh/authorized_keys) as a path below it. The config home stays
+    // the detection home (role "config", XDG-relocatable as for muse-code).
     homes: [{ rel: ".config/muse", role: "config" }, { rel: ".", role: "mcp" }],
     envBase: { name: "XDG_CONFIG_HOME", sub: "muse" },
     binaries: ["muse"],
@@ -347,18 +346,19 @@ export const HOST_RUNTIMES: Readonly<Record<HostId, HostRuntimeEntry>> = Object.
       kind: "ssh-forced-command",
       file: ".ssh/authorized_keys",
       homeRole: "mcp",
+      command: "",
       workspace: "",
       agent: ["muse"],
       keyLine: "",
-      // The settings companion (Phase 88 follow-up): the same entry muse-code writes,
-      // labelled --host muse-ssh so a session started through the forced command is
-      // attributed to muse-ssh, not muse-code. Same seed and rival-key refusal.
-      settings: {
+      // No settings entry is installed: `realm mcp --host muse-ssh` works only beside a
+      // session broker, so ssh-session gives its agent a private configuration home and the
+      // account's Muse settings stay as local runs need them. Earlier releases wrote one;
+      // `value` restores the muse-code entry where that write had replaced it.
+      retiredSettings: {
         file: ".config/muse/settings.json",
         keyPath: ["mcpServers", "realm"],
-        value: { type: "stdio", command: "realm", args: ["mcp", "--host", "muse-ssh"], required: true },
+        value: { type: "stdio", command: "realm", args: ["mcp", "--host", "muse-code"], required: true },
         seed: { schema_version: 1 },
-        refuseIfPresent: ["mcp_servers"],
       },
     },
   }),
@@ -387,6 +387,9 @@ export const HOST_RUNTIMES: Readonly<Record<HostId, HostRuntimeEntry>> = Object.
       text: '[mcp_servers.realm]\ncommand = "realm"\nargs = [\n    "mcp",\n    "--host",\n    "grok-build",\n]\nenabled = true',
     },
   }),
+  // Claude Duet drives a server through its own connector and names itself with `realm mcp --host duet`. No MCP configuration
+  // file is documented for it, so it has no recipe (realm host install refuses as recipe-pending) and its home is unverified.
+  duet: entry("duet", { flag: "--duet", displayName: "Claude Duet", tier: "config-only", homes: [".duet-loop"], homeVerified: false }),
 });
 
 // Alias -> id, derived from the table. Null prototype so a name like "__proto__" never matches.
@@ -412,7 +415,7 @@ export function resolveHostId(name: string): HostId | undefined {
   return undefined;
 }
 
-// A host has no install recipe until its phase sets one: Phase 22 sets omp, Phase 24 sets claude, opencode, codex, kimi and kimi-code, Phase 25 the rest except the three deferred hosts (windsurf, trae, zcode), Phase 40 muse-code, prime-agent and grok-build, Phase 88 muse-ssh.
+// A host has no install recipe until its phase sets one: Phase 22 sets omp, Phase 24 sets claude, opencode, codex, kimi and kimi-code, Phase 25 the rest except the three deferred hosts (windsurf, trae, zcode), Phase 40 muse-code, prime-agent and grok-build, Phase 88 muse-ssh. duet has none.
 export function recipePending(id: HostId): boolean {
   return HOST_RUNTIMES[id].recipe === null;
 }

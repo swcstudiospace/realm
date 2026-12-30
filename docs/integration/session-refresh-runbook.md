@@ -50,7 +50,10 @@ contract, n2-1, `src/daemon/sessions.ts`):
 ## 1B. The verified session (no knob)
 
 Under capability-token enforcement the gate keeps one live verified
-session per (session, host) pair (`src/capability/session.ts`, n2-2):
+session per client instance of a (session, host) pair, at most 16 per
+pair, the least recently established dropped first
+(`src/capability/session.ts`, n2-2). A client that names no instance
+shares one record with every other such client of the pair:
 
 - **Establish.** A successful attach records the session: the SHA-256
   fingerprint of the minted token (never the token itself), its kid,
@@ -65,11 +68,13 @@ session per (session, host) pair (`src/capability/session.ts`, n2-2):
   the daemon client's reconnect performs. Adoption was considered and
   rejected in review: it would resurrect a superseded or closed
   session whose record the restart voided.
-- **Rekey.** A re-attach for the same pair supersedes the previous
-  token at once (log `capability.session_rekeyed`, generation +1); the
-  old token then refuses `POLICY_DENIED` for every tool, mutations
-  included. The daemon client's renew-margin re-attach is the rekey
-  driver, so a long-lived host rotates roughly once per token TTL.
+- **Rekey.** A client's re-attach supersedes that client's previous
+  token at once (log `capability.session_rekeyed`, generation +1); other
+  clients keep theirs. The superseded token refuses `POLICY_DENIED` with
+  cause `CAPABILITY_SESSION_STALE` for every tool, mutations included,
+  and the daemon client re-attaches and resends once. The daemon
+  client's renew-margin re-attach is the rekey driver, so a long-lived
+  host rotates roughly once per token TTL.
 - **Close.** When the daemon destroys a session it closes the records:
   a `capability.session_end` audit line lands in the session's audit
   file and the pair refuses until a fresh attach establishes it again.

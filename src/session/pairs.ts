@@ -5,12 +5,14 @@
 // record is never duplicated (D81-1).
 //
 // Both insertion orders converge on `recordPair` (D81-2): substrate-first
-// from the snapshot seam, realm-first imperative. Ids are SAFE_ID on write;
-// malformed lines read as SCHEMA_INVALID (D81-3).
+// from the snapshot seam, realm-first imperative. Ids are SAFE_ID on write.
+// A malformed line (a torn append) is skipped and reported, so it never hides
+// the other pairs; an append starts on a new line and is synced.
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, fsyncSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { makeRealmError } from "../core/errors.js";
+import { syncDirectory } from "../fs/atomic-write.js";
 import { appendAudit } from "../audit/log.js";
 import type { AuditTenancy } from "../audit/log.js";
 import { checkpointsDirOf, checkpointSessionDirOf, isSessionId } from "./paths.js";
@@ -75,7 +77,7 @@ export function recordPair(stateDir: string, sessionId: string, pair: Checkpoint
   const dir = checkpointSessionDirOf(stateDir, sessionId);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const path = join(dir, PAIRS_FILE);
-  appendFileSync(path, `${JSON.stringify(record)}\n`, { flag: "a" });
+  appendLine(dir, path, JSON.stringify(record));
   appendAudit(stateDir, {
     sessionId,
     ...(record.graphId === undefined ? {} : { graphId: record.graphId }),
@@ -86,6 +88,32 @@ export function recordPair(stateDir: string, sessionId: string, pair: Checkpoint
   });
   return record;
 }
+
+// Appends one synced line. A file whose last append was torn gets a newline first, so the new record is a line of its own.
+function appendLine(dir: string, path: string, line: string): void {
+  const fd = openSync(path, "a+", 0o600);
+  let created: boolean;
+  try {
+    const { size } = fstatSync(fd);
+    created = size === 0;
+    const last = Buffer.alloc(1);
+    const torn = size > 0 && readSync(fd, last, 0, 1, size - 1) === 1 && last[0] !== 0x0a;
+    writeFileSync(fd, `${torn ? "\n" : ""}${line}\n`);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  if (created) {
+    syncDirectory(dir);
+  }
+}
+
+// Told how many lines of one session's file could not be read as pairs.
+export type DamagedPairs = (sessionId: string, lines: number) => void;
+
+const reportDamaged: DamagedPairs = (sessionId, lines) => {
+  process.stderr.write(`realm: ${String(lines)} unreadable checkpoint pair line(s) skipped for session ${sessionId}\n`);
+};
 
 function parseLine(line: string): PairRecord {
   const raw: unknown = JSON.parse(line);
@@ -108,8 +136,8 @@ function parseLine(line: string): PairRecord {
   return { ...pair, sessionId, createdAtMs };
 }
 
-// Every pair recorded for one session, oldest first.
-export function readPairs(stateDir: string, sessionId: string): readonly PairRecord[] {
+// Every readable pair recorded for one session, oldest first.
+export function readPairs(stateDir: string, sessionId: string, onDamaged: DamagedPairs = reportDamaged): readonly PairRecord[] {
   if (!safeId(sessionId)) {
     throw makeRealmError("SCHEMA_INVALID");
   }
@@ -118,15 +146,27 @@ export function readPairs(stateDir: string, sessionId: string): readonly PairRec
     return [];
   }
   const text = readFileSync(path, "utf8");
-  return text
-    .split("\n")
-    .filter((line) => line.trim().length > 0)
-    .map(parseLine);
+  const pairs: PairRecord[] = [];
+  let damaged = 0;
+  for (const line of text.split("\n")) {
+    if (line.trim().length === 0) {
+      continue;
+    }
+    try {
+      pairs.push(parseLine(line));
+    } catch {
+      damaged += 1;
+    }
+  }
+  if (damaged > 0) {
+    onDamaged(sessionId, damaged);
+  }
+  return pairs;
 }
 
 // The complete pair set answering one query, with ages. Sessions are
 // enumerated from the checkpoints directory in name order.
-export function lookupPairs(stateDir: string, query: PairQuery): readonly PairLookup[] {
+export function lookupPairs(stateDir: string, query: PairQuery, onDamaged: DamagedPairs = reportDamaged): readonly PairLookup[] {
   if (query.graphId === undefined && query.substrateCheckpointId === undefined && query.realmSnapshotId === undefined) {
     throw makeRealmError("SCHEMA_INVALID");
   }
@@ -146,7 +186,7 @@ export function lookupPairs(stateDir: string, query: PairQuery): readonly PairLo
     if (!isSessionId(name)) {
       continue;
     }
-    for (const record of readPairs(stateDir, name)) {
+    for (const record of readPairs(stateDir, name, onDamaged)) {
       const matches =
         (query.graphId !== undefined && record.graphId === query.graphId) ||
         (query.substrateCheckpointId !== undefined && record.substrateCheckpointId === query.substrateCheckpointId) ||

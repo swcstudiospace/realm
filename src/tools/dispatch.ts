@@ -25,11 +25,12 @@
 // wait settles (D-105).
 
 import { join } from "node:path";
-import { appendAudit, summarizeExec, summarizeRunCode, type AuditEntryInput, type AuditTenancy, type AuditTenancyWork, type ExecSummary } from "../audit/log.js";
+import { appendAudit, summarizeExec, summarizeRunCode, type AuditEntryInput, type AuditTenancy, type ExecSummary } from "../audit/log.js";
 import { isCorrelationId, newCorrelationId } from "../observe/ids.js";
 import {
   validate,
   type CheckpointIdParams,
+  type DirectoryGrant,
   type EditParams,
   type ExecParams,
   type GitParams,
@@ -79,16 +80,24 @@ import {
   type SkillsListValue,
 } from "../knowledge/local.js";
 import { searchSubstrateLessons, type SubstrateConfig } from "../knowledge/substrate.js";
+import type { EffectOutcome } from "../knowledge/compensation.js";
+import type { DataplaneGate, ExternalEffect } from "../knowledge/dataplane.js";
+import type { DataplaneRuntime } from "../knowledge/dataplane-runtime.js";
+import { observeCall, type ReceiptSink } from "../knowledge/receipts.js";
 import {
-  editWorkspaceFile,
+  currentSha256,
   listWorkspaceDir,
+  planEdit,
   readWorkspaceFile,
   writeWorkspaceFile,
   type WorkspaceDeps,
   type WriteOutcome,
 } from "./workspace.js";
-import { executeGitCall, type GitRunner, type GitValue } from "./git.js";
+import { executeGitCall, type GitRunner, type GitToolDeps, type GitValue } from "./git.js";
+import { admitUnder, dataplaneNameOf, grantRouteOf, routedWorkspaceOf, routeGitCall, runtimeUnder, type GrantRoute } from "./grant-route.js";
 import { execRefusalCode, waitLeavingConnecting } from "./state-wait.js";
+import { isPrincipal, isTenancy, SAFE_GRAPH_ID, type CallPrincipal } from "./call-context.js";
+import { admitGitCall, admitsPath } from "./phase-admit.js";
 
 // The controller members the dispatcher reads. Pick keeps the dispatcher off the controller's private
 // state, so it can be composed with any object that offers these members.
@@ -150,11 +159,24 @@ export interface ToolDispatcherDeps {
   // POLICY_DENIED (substrate not configured); the local source is unaffected. The config's
   // token never reaches an audit line: the knowledge calls audit no parameter summary.
   readonly substrate?: SubstrateConfig;
+  // The substrate data plane gates of writes, pushes and rollbacks. Absent unless the operator opted in.
+  readonly dataplane?: DataplaneGate;
+  // The live data plane of the session (epoch confinement and exec steering). Absent unless the operator opted in.
+  readonly runtime?: DataplaneRuntime;
+  // Told of every validated call, under a call_id that starts with its correlation id (CDP-158-05). Absent unless the operator opted in.
+  readonly receipts?: ReceiptSink;
   // The daemon-side git runner (P-SPE-26, ruling B): one constructed git argv in the bound
   // workspace, run host-side. Absent, the git tool refuses POLICY_DENIED (not configured).
   readonly runGit?: GitRunner;
-  // The confinement phase's path scope (FF-C-5): asked with a file tool's workspace-relative path; throws POLICY_DENIED outside it.
-  readonly admitPath?: (relPath: string) => void;
+  // The confinement phase's path scope (FF-C-5): asked with the root-relative path of a file tool call, of a git path
+  // operand or of a kb_search hit; throws POLICY_DENIED outside it. A call routed to a directory grant passes the grant's
+  // root; absent, the path is judged in the workspace.
+  readonly admitPath?: (relPath: string, root?: PinnedRoot) => void;
+  // The session's live directory grants (Realm for AI Surfaces), read on every call so a
+  // revoked or expired grant stops resolving at once: the router checks grant state per
+  // call, never a bind-time snapshot. Absent: no directory is granted, and a grants/...
+  // path is an ordinary workspace-relative path that dies in canonicalize as today.
+  readonly grantsForSession?: (sessionId: string) => readonly DirectoryGrant[];
 }
 
 export interface StatusValue {
@@ -190,8 +212,9 @@ export interface CheckpointListValue {
 // What a rollback call reports: the plan alone for a dry run, the receipt for an executed replay. A blocked
 // replay is a receipt (done, blockedAt, pending), never a refusal, exactly as executeRollback reports it.
 export type RollbackToolValue =
-  | { readonly dryRun: true; readonly plan: RollbackPlan }
-  | { readonly dryRun: false; readonly receipt: RollbackReceipt };
+  | { readonly dryRun: true; readonly plan: RollbackPlan; readonly externalEffects?: readonly ExternalEffect[] }
+  // compensated is null when substrate could not be asked: the effects stay journalled and uncompensated.
+  | { readonly dryRun: false; readonly receipt: RollbackReceipt; readonly externalEffects?: readonly ExternalEffect[]; readonly compensated?: readonly EffectOutcome[] | null };
 export type ToolOutcome =
   | { readonly outcome: "done"; readonly tool: "exec"; readonly value: OpenShellRunOutcome }
   | { readonly outcome: "done"; readonly tool: "run_code"; readonly value: OpenShellRunOutcome }
@@ -284,88 +307,11 @@ interface CallScope {
   readonly kid?: string;
   // The final rcap2 token's audience did, when the gate verified one.
   readonly did?: string;
-}
-
-// The graph id shape (src/audit/log.ts holds the same pattern for the persisted line): a refused context id is
-// rejected here before any audit line, never written and relied on to fail at the log.
-const SAFE_GRAPH_ID = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
-
-// The verified principal the daemon passes when a capability token authorised the call: exactly host and kid, plus
-// the final rcap2 token's audience did when the gate verified one.
-interface CallPrincipal {
-  readonly host: string;
-  readonly kid: string;
-  readonly did?: string;
-}
-
-const PRINCIPAL_HOST = /^[a-z][a-z0-9-]{0,31}$/;
-const PRINCIPAL_KID = /^[a-z0-9]{1,16}$/;
-const PRINCIPAL_DID = /^did:key:z[1-9A-HJ-NP-Za-km-z]{32,64}$/;
-
-// Exactly the keys host and kid (and optionally did), each a string of its shape. Anything else is malformed.
-function isPrincipal(value: unknown): value is CallPrincipal {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const names = Object.keys(value);
-  const host: unknown = Reflect.getOwnPropertyDescriptor(value, "host")?.value;
-  const kid: unknown = Reflect.getOwnPropertyDescriptor(value, "kid")?.value;
-  const did: unknown = Reflect.getOwnPropertyDescriptor(value, "did")?.value;
-  return (
-    (names.length === 2 || (names.length === 3 && names.includes("did"))) &&
-    names.includes("host") &&
-    names.includes("kid") &&
-    typeof host === "string" &&
-    typeof kid === "string" &&
-    PRINCIPAL_HOST.test(host) &&
-    PRINCIPAL_KID.test(kid) &&
-    (did === undefined || (typeof did === "string" && PRINCIPAL_DID.test(did)))
-  );
-}
-// The tenancy shape (src/audit/log.ts holds the same pattern for the persisted line): exactly
-// { kind, work }, where work is exactly one of a claim, a plan phase, or a machine, every id SAFE_ID.
-// A malformed tenancy is rejected here before any audit line, never written and relied on to fail at the log.
-const TENANCY_KINDS: readonly string[] = ["swarm-lane", "gsd-phase", "autonogrammer-machine", "human", "other"];
-
-function isSafeId(value: unknown): value is string {
-  return typeof value === "string" && SAFE_GRAPH_ID.test(value);
-}
-
-function isTenancyWork(value: unknown): value is AuditTenancyWork {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const own = Object.keys(value);
-  const exact = (keys: readonly string[]): boolean =>
-    own.length === keys.length && keys.every((key) => own.includes(key));
-  if (exact(["claimId"]) || exact(["claimId", "correlation"])) {
-    const claimId: unknown = Reflect.getOwnPropertyDescriptor(value, "claimId")?.value;
-    const correlation: unknown = Reflect.getOwnPropertyDescriptor(value, "correlation")?.value;
-    return isSafeId(claimId) && (correlation === undefined || isSafeId(correlation));
-  }
-  if (exact(["planPhase"]) || exact(["planPhase", "planStep"])) {
-    const planPhase: unknown = Reflect.getOwnPropertyDescriptor(value, "planPhase")?.value;
-    const planStep: unknown = Reflect.getOwnPropertyDescriptor(value, "planStep")?.value;
-    return isSafeId(planPhase) && (planStep === undefined || isSafeId(planStep));
-  }
-  if (exact(["machineId"])) {
-    return isSafeId(Reflect.getOwnPropertyDescriptor(value, "machineId")?.value);
-  }
-  return false;
-}
-
-// Exactly { kind, work } with a known kind and a valid work shape. Anything else is malformed.
-function isTenancy(value: unknown): value is AuditTenancy {
-  if (typeof value !== "object" || value === null || Array.isArray(value)) {
-    return false;
-  }
-  const own = Object.keys(value);
-  if (own.length !== 2 || !own.includes("kind") || !own.includes("work")) {
-    return false;
-  }
-  const kind: unknown = Reflect.getOwnPropertyDescriptor(value, "kind")?.value;
-  const work: unknown = Reflect.getOwnPropertyDescriptor(value, "work")?.value;
-  return typeof kind === "string" && TENANCY_KINDS.includes(kind) && isTenancyWork(work);
+  // The directory grant a call was routed to (Realm for AI Surfaces): its id, on both audit
+  // lines of the call. Present only for a grant-routed call (the git tool's pair; the file
+  // tools carry the same fact through WorkspaceDeps.rootFact), so an ordinary call's lines
+  // keep their pre-grant shape.
+  readonly root?: string;
 }
 
 export class ToolDispatcher {
@@ -436,8 +382,9 @@ export class ToolDispatcher {
     const markAudited = (): void => {
       seen.audited = true;
     };
+    const receipt = observeCall(this.deps.receipts, this.deps.sessionId, tool, parsed.value, scope.correlationId);
     try {
-      return await this.#run(parsed.value, scope, markAudited, context?.lease);
+      return receipt.done(await this.#run(parsed.value, scope, markAudited, context?.lease));
     } catch (error: unknown) {
       if (error instanceof RealmError) {
         if (!seen.audited) {
@@ -459,8 +406,9 @@ export class ToolDispatcher {
             retryable: error.retryable,
           });
         }
-        return refused(tool, error.code, error.causeCode);
+        return receipt.done(refused(tool, error.code, error.causeCode));
       }
+      receipt.failed();
       throw error;
     }
   }
@@ -500,9 +448,27 @@ export class ToolDispatcher {
     };
   }
 
+  // The grant a path names, over the session's grants as they stand at this call (./grant-route.ts).
+  #grantRoute(rawPath: string): GrantRoute | undefined {
+    const grantsForSession = this.deps.grantsForSession;
+    if (grantsForSession === undefined || !rawPath.startsWith("grants/")) {
+      return undefined;
+    }
+    return grantRouteOf(rawPath, grantsForSession(this.deps.sessionId), this.deps.sessionId, this.deps.logger);
+  }
+
+  // The workspace deps and path one file call runs with: the bound root's, or — when the path carries a live grant's
+  // grants/<id8>/ prefix — the grant's, with the grant-relative path.
+  #routedWorkspace(scope: CallScope, markAudited: () => void, rawPath: string): { readonly workspace: WorkspaceDeps; readonly path: string } {
+    const workspace = this.#workspace(scope, markAudited);
+    const route = this.#grantRoute(rawPath);
+    return route === undefined
+      ? { workspace, path: rawPath }
+      : { workspace: routedWorkspaceOf(workspace, route, this.deps.admitPath), path: route.remainder };
+  }
+
   // Dispatches by tool key. Every ToolCall member has a branch; a value that matches none is refused (TOOL-03).
   async #run(call: ToolCall, scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
-    const workspace = this.#workspace(scope, markAudited);
     if ("exec" in call) {
       return { outcome: "done", tool: "exec", value: await this.#exec("exec", call.exec, summarizeExec(call.exec), scope, markAudited, lease) };
     }
@@ -512,37 +478,41 @@ export class ToolDispatcher {
       return { outcome: "done", tool: "run_code", value };
     }
     if ("read" in call) {
-      return { outcome: "done", tool: "read", value: readWorkspaceFile(workspace, call.read) };
+      const routed = this.#routedWorkspace(scope, markAudited, call.read.path);
+      return { outcome: "done", tool: "read", value: readWorkspaceFile(routed.workspace, { ...call.read, path: routed.path }) };
     }
     if ("write" in call) {
-      return this.#write(call.write, workspace);
+      const routed = this.#routedWorkspace(scope, markAudited, call.write.path);
+      return this.#write({ ...call.write, path: routed.path }, routed.workspace, lease);
     }
     if ("edit" in call) {
-      return this.#edit(call.edit, workspace, scope, markAudited);
+      const routed = this.#routedWorkspace(scope, markAudited, call.edit.path);
+      return this.#edit({ ...call.edit, path: routed.path }, routed.workspace, scope, markAudited, lease);
     }
     if ("list" in call) {
-      return { outcome: "done", tool: "list", value: listWorkspaceDir(workspace, call.list) };
+      const routed = this.#routedWorkspace(scope, markAudited, call.list.path);
+      return { outcome: "done", tool: "list", value: listWorkspaceDir(routed.workspace, { ...call.list, path: routed.path }) };
     }
     if ("status" in call) {
       return this.#status(scope, markAudited);
     }
     if ("retry" in call) {
-      return this.#retry(scope, markAudited);
+      return this.#retry(scope, markAudited, lease);
     }
     if ("checkpoint_create" in call) {
-      return this.#checkpointCreate(call.checkpoint_create, scope, markAudited);
+      return this.#checkpointCreate(call.checkpoint_create, scope, markAudited, lease);
     }
     if ("checkpoint_restore" in call) {
-      return this.#checkpointRestore(call.checkpoint_restore, scope, markAudited);
+      return this.#checkpointRestore(call.checkpoint_restore, scope, markAudited, lease);
     }
     if ("checkpoint_list" in call) {
       return this.#checkpointList(scope, markAudited);
     }
     if ("rollback" in call) {
-      return this.#rollback(call.rollback, scope, markAudited);
+      return this.#rollback(call.rollback, scope, markAudited, lease);
     }
     if ("heal" in call) {
-      return this.#heal(call.heal, scope, markAudited);
+      return this.#heal(call.heal, scope, markAudited, lease);
     }
     if ("skills_list" in call) {
       return this.#skillsList(call.skills_list, scope, markAudited);
@@ -560,34 +530,67 @@ export class ToolDispatcher {
       return this.#kbSearch(call.kb_search, scope, markAudited);
     }
     if ("git" in call) {
-      return this.#git(call.git, scope, markAudited);
+      return this.#git(call.git, scope, markAudited, lease);
     }
     return refused(null, "SCHEMA_INVALID");
   }
 
   // A write in connecting waits for the state to leave it (D-91). The workspace handler then runs the
   // mutation gate, so an advisory write in a non-active state proceeds with its warning and a
-  // required-mode write is refused with the deny code.
-  async #write(params: WriteParams, workspace: WorkspaceDeps): Promise<ToolOutcome> {
+  // required-mode write is refused with the deny code. Every mutating handler asks the call's lease
+  // again after its waits, immediately before it changes anything.
+  async #write(params: WriteParams, workspace: WorkspaceDeps, lease?: CallLease): Promise<ToolOutcome> {
     if (this.deps.controller.snapshot().state === "connecting") {
       await waitLeavingConnecting(this.deps.controller.events, this.deps.policy.toolQueueMs);
     }
-    return { outcome: "done", tool: "write", value: writeWorkspaceFile(workspace, params) };
+    const runtime = this.deps.runtime;
+    const write = (): Promise<WriteOutcome> => this.#gatedWrite(params, workspace, lease);
+    const value = runtime === undefined ? await write() : await runtime.write(dataplaneNameOf(workspace.rootFact, params.path), write);
+    return { outcome: "done", tool: "write", value };
+  }
+
+  // A write through the data plane gate, when there is one. The state and phase refusals come first, as without it, so
+  // a refused call never reaches substrate. The call's lease is asked again immediately before the file changes.
+  async #gatedWrite(params: WriteParams, workspace: WorkspaceDeps, lease?: CallLease): Promise<WriteOutcome> {
+    const dataplane = this.deps.dataplane;
+    if (dataplane === undefined) {
+      lease?.recheck();
+      return writeWorkspaceFile(workspace, params);
+    }
+    const state = workspace.mutationGate();
+    if (state.outcome === "refused") {
+      throw makeRealmError(state.code);
+    }
+    workspace.admitPath?.(params.path);
+    lease?.recheck(); // A fenced-out caller is not admitted to substrate either.
+    const admitted = await dataplane.admitWrite(dataplaneNameOf(workspace.rootFact, params.path), currentSha256(workspace, params.path), params.content);
+    lease?.recheck();
+    const written = writeWorkspaceFile(
+      workspace,
+      admitted.ifMatchSha256 === undefined || params.ifMatchSha256 !== undefined ? params : { ...params, ifMatchSha256: admitted.ifMatchSha256 },
+    );
+    const late = await admitted.committed();
+    const warnings = [written.warning, admitted.warning, late].filter((warning) => warning !== null);
+    return warnings.length === 0 ? written : { ...written, warning: warnings.join("; ") };
   }
 
   // An edit in connecting waits like a write (D-91). The outer pair names the edit call; the workspace
   // handler's write pair inside it carries the pre-image capture, path lock and content digest, so a failed
   // precondition (absent target, find not exactly once) is recorded on the edit result line while a landed
   // edit is recorded by both pairs under the one correlation id.
-  async #edit(params: EditParams, workspace: WorkspaceDeps, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+  async #edit(params: EditParams, workspace: WorkspaceDeps, scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
     if (this.deps.controller.snapshot().state === "connecting") {
       await waitLeavingConnecting(this.deps.controller.events, this.deps.policy.toolQueueMs);
     }
     const value = await this.#audited(
       "edit",
       null,
-      scope,
-      () => Promise.resolve(editWorkspaceFile(workspace, params)),
+      workspace.rootFact === undefined ? scope : { ...scope, root: workspace.rootFact },
+      () => {
+        const runtime = this.deps.runtime;
+        const edit = (): Promise<WriteOutcome> => this.#gatedWrite(planEdit(workspace, params), workspace, lease);
+        return runtime === undefined ? edit() : runtime.write(dataplaneNameOf(workspace.rootFact, params.path), edit);
+      },
       markAudited,
       params.path,
     );
@@ -614,12 +617,13 @@ export class ToolDispatcher {
   // Neither is wrapped in TOOL_CALL_TIMEOUT_MS: the library bounds every copy and move step itself, and
   // abandoning the await here would leave its lock and work directory to recovery while the caller was
   // already told the call timed out.
-  async #checkpointCreate(params: CheckpointIdParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+  async #checkpointCreate(params: CheckpointIdParams, scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
     const value = await this.#audited(
       "checkpoint_create",
       null,
       scope,
       async () => {
+        lease?.recheck();
         const { entry, sandboxRunning } = this.#checkpointScope();
         // The disk budget admits the snapshot inside the library, after its scan and before its copy, with the bytes it would add.
         const budgets = this.deps.budgets;
@@ -637,12 +641,13 @@ export class ToolDispatcher {
     return { outcome: "done", tool: "checkpoint_create", value };
   }
 
-  async #checkpointRestore(params: CheckpointIdParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+  async #checkpointRestore(params: CheckpointIdParams, scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
     const value = await this.#audited(
       "checkpoint_restore",
       null,
       scope,
       async () => {
+        lease?.recheck();
         const { entry, sandboxRunning } = this.#checkpointScope();
         const result = await restoreRecorded({
           entry,
@@ -729,7 +734,11 @@ export class ToolDispatcher {
       "kb_search",
       null,
       scope,
-      () => Promise.resolve(searchKb(this.deps.boundRoot.realPath, params.query)),
+      () => {
+        const admitPath = this.deps.admitPath;
+        const admits = admitPath === undefined ? undefined : (relPath: string): boolean => admitsPath(admitPath, relPath);
+        return Promise.resolve(searchKb(this.deps.boundRoot.realPath, params.query, admits));
+      },
       markAudited,
     );
     return { outcome: "done", tool: "kb_search", value };
@@ -765,7 +774,7 @@ export class ToolDispatcher {
 
   // The replay dependencies executeRollback runs against. Restores go back through this dispatcher as fresh
   // write calls under the step's own correlation id (undo of undo), carrying this call's attribution.
-  #replayDeps(scope: CallScope, markAudited: () => void): ReplayDeps {
+  #replayDeps(scope: CallScope, markAudited: () => void, lease?: CallLease): ReplayDeps {
     const principal =
       scope.host !== undefined && scope.kid !== undefined
         ? { host: scope.host, kid: scope.kid, ...(scope.did === undefined ? {} : { did: scope.did }) }
@@ -780,7 +789,11 @@ export class ToolDispatcher {
         this.#append(entry);
         markAudited();
       },
-      mutationGate: () => this.deps.controller.mutationGate(),
+      // Replay asks the gate before each delete step, so the lease is asked there too; restore steps carry it.
+      mutationGate: () => {
+        lease?.recheck();
+        return this.deps.controller.mutationGate();
+      },
       dispatcherCall: (tool, correlationId) =>
         this.call(tool, {
           correlationId,
@@ -788,6 +801,7 @@ export class ToolDispatcher {
           ...(scope.graphId === undefined ? {} : { graphId: scope.graphId }),
           ...(scope.tenancy === undefined ? {} : { tenancy: scope.tenancy }),
           ...(principal === undefined ? {} : { principal }),
+          ...(lease === undefined ? {} : { lease }),
         }),
     };
   }
@@ -795,7 +809,7 @@ export class ToolDispatcher {
   // A dry run returns the plan and mutates nothing. An executed rollback re-derives the plan inside
   // executeRollback and refuses on a digest mismatch (ROLLBACK_REFUSED), so the plan derived here is the
   // confirmation the execution replays. A blocked replay is the returned receipt, not a refusal.
-  async #rollback(params: RollbackParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+  async #rollback(params: RollbackParams, scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
     const value = await this.#audited(
       "rollback",
       null,
@@ -803,17 +817,21 @@ export class ToolDispatcher {
       async (): Promise<RollbackToolValue> => {
         const toSeq = this.#resolveRollbackToSeq(params);
         const plan = planRollback({ stateDir: this.deps.stateDir, sessionId: this.deps.sessionId, toSeq });
+        // Effects outside the workspace are listed before anything runs; the replay never undoes them.
+        const external = this.deps.dataplane === undefined ? {} : { externalEffects: await this.deps.dataplane.externalEffects(toSeq) };
         if (params.dryRun === true) {
-          return { dryRun: true, plan };
+          return { dryRun: true, plan, ...external };
         }
+        lease?.recheck();
         const receipt = await executeRollback({
           stateDir: this.deps.stateDir,
           sessionId: this.deps.sessionId,
           toSeq,
           planDigest: plan.digest,
-          deps: this.#replayDeps(scope, markAudited),
+          deps: this.#replayDeps(scope, markAudited, lease),
         });
-        return { dryRun: false, receipt };
+        const compensated = this.deps.dataplane === undefined ? {} : { compensated: await this.deps.dataplane.compensateEffects(toSeq).catch(() => null) };
+        return { dryRun: false, receipt, ...external, ...compensated };
       },
       markAudited,
     );
@@ -824,13 +842,16 @@ export class ToolDispatcher {
   // checkpoint tools: the loop bounds its own rounds, so it is not wrapped in TOOL_CALL_TIMEOUT_MS
   // (abandoning the await would leave a repair half-applied while the caller was told it timed out).
   // An unhealthy report is a done outcome, never a refusal: the remaining ids are the result.
-  async #heal(params: HealParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+  async #heal(params: HealParams, scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
     const value = await this.#audited(
       "heal",
       null,
       scope,
       async (): Promise<HealReport> => {
         const dryRun = params.dryRun === true;
+        if (!dryRun) {
+          lease?.recheck();
+        }
         if (this.deps.heal !== undefined) {
           return this.deps.heal(dryRun);
         }
@@ -847,19 +868,54 @@ export class ToolDispatcher {
   }
 
   // The git tool (P-SPE-26, ruling B): its state and gate stages run inside its handler
-  // (src/tools/git.ts) with the dispatcher's audit pair supplied here.
-  async #git(params: GitParams, scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+  // (src/tools/git.ts) with the dispatcher's audit pair supplied here. A call on a directory grant is routed first
+  // (./grant-route.ts). The phase path scope is applied next, against the routed root, and the call's lease is asked before
+  // every git subprocess.
+  async #git(params: GitParams, scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
+    const routed = routeGitCall(params, (pathspec) => this.#grantRoute(pathspec));
+    const route = routed.route;
+    const admitPath = admitUnder(this.deps.admitPath, route);
+    if (admitPath !== undefined) {
+      admitGitCall(admitPath, routed.params);
+    }
+    const runGit = this.deps.runGit;
+    const runtime = this.deps.runtime;
     const value = await executeGitCall(
       {
-        boundRoot: this.deps.boundRoot,
+        boundRoot: route?.root ?? this.deps.boundRoot,
         policy: this.deps.policy,
         controller: this.deps.controller,
-        ...(this.deps.runGit === undefined ? {} : { runGit: this.deps.runGit }),
-        audited: (path, execute) => this.#audited("git", null, scope, execute, markAudited, path),
+        ...(runGit === undefined
+          ? {}
+          : {
+              runGit: (argv: readonly string[], cwd: string) => {
+                lease?.recheck();
+                return runGit(argv, cwd);
+              },
+            }),
+        ...(admitPath === undefined ? {} : { admitPath }),
+        ...(runtime === undefined ? {} : { runtime: route === undefined ? runtime : runtimeUnder(runtime, route.grant.id) }),
+        ...this.#pushJournal(),
+        audited: (path, execute) =>
+          this.#audited("git", null, route === undefined ? scope : { ...scope, root: route.grant.id }, execute, markAudited, path),
       },
-      params,
+      routed.params,
     );
     return { outcome: "done", tool: "git", value };
+  }
+
+  // The data plane's journal of a push, numbered after the newest checkpoint so a rollback past it meets it.
+  #pushJournal(): Pick<GitToolDeps, "journalPush"> {
+    const dataplane = this.deps.dataplane;
+    if (dataplane === undefined) {
+      return {};
+    }
+    return {
+      journalPush: (push) => {
+        const last = readCheckpointRecords(this.deps.stateDir, this.deps.sessionId).at(-1);
+        return dataplane.journalPush((last?.seq ?? 0) + 1, push);
+      },
+    };
   }
 
   // exec runs only while active, in both modes (D-89, D-109). The argv form and the shell form both
@@ -890,9 +946,10 @@ export class ToolDispatcher {
     }
     // The queue wait above may have outlived the lease the call was admitted under: ask again before anything runs.
     lease?.recheck();
-    return this.#audited(tool, summary, scope, () =>
-      withTimeout(this.#runBudgeted(workload, lease), TOOL_CALL_TIMEOUT_MS, "TOOL_TIMEOUT")
-    , markAudited);
+    const runtime = this.deps.runtime;
+    const run = (): Promise<OpenShellRunOutcome> =>
+      runtime === undefined ? this.#runBudgeted(workload, lease) : runtime.exec(workload, (marked) => this.#runBudgeted(marked, lease));
+    return this.#audited(tool, summary, scope, () => withTimeout(run(), TOOL_CALL_TIMEOUT_MS, "TOOL_TIMEOUT"), markAudited);
   }
 
   // One exec under the session's exec wall-clock budget, when the policy sets one (E15): the runner deadline, and so the
@@ -917,7 +974,7 @@ export class ToolDispatcher {
   // unbound and stopping are refused before admission, so the call is not run and not audited. The
   // admission append is I/O, so the state is read again inside the admitted window and the decision
   // uses that read (M-01).
-  async #retry(scope: CallScope, markAudited: () => void): Promise<ToolOutcome> {
+  async #retry(scope: CallScope, markAudited: () => void, lease?: CallLease): Promise<ToolOutcome> {
     refuseRetryIn(this.deps.controller.snapshot().state);
     const value = await this.#audited("retry", null, scope, async () => {
       const current = this.deps.controller.snapshot();
@@ -925,6 +982,7 @@ export class ToolDispatcher {
       if (current.state !== "error") {
         return current;
       }
+      lease?.recheck();
       return withTimeout(
         this.deps.controller.create(this.deps.boundRoot.realPath),
         TOOL_CALL_TIMEOUT_MS,

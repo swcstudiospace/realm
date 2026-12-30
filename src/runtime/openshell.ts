@@ -13,7 +13,7 @@
 // failure before create propagates the client's own code, because it says why the start could
 // not be checked.
 
-import { mkdirSync } from "node:fs";
+import { mkdirSync, readFileSync } from "node:fs";
 import { isAbsolute, join } from "node:path";
 import { performance } from "node:perf_hooks";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
@@ -25,6 +25,7 @@ import { isSessionId, recordFileName } from "../session/paths.js";
 import type { LibpodClient, LibpodContainerSummary } from "./libpod-client.js";
 import { renderNetworkPolicies, type NetworkPolicies } from "./egress.js";
 import { HARDENING_PROFILE } from "./hardening.js";
+import type { SandboxGrantMount } from "./driver/sandbox-binding.js";
 
 export const OPENSHELL_BINARY = "openshell";
 // OpenShell labels every sandbox container it creates with the sandbox name and its own managed marker.
@@ -46,7 +47,7 @@ export const OPENSHELL_SANDBOX_ROLE_VALUE = "sandbox";
 // The session's workload containers out of the sandbox-role listing: the ones under the session's sandbox
 // name. The supervisor container of the same sandbox carries that name too, but its role is supervisor, so
 // the role listing never includes it.
-function sessionWorkloads(listed: readonly LibpodContainerSummary[], sessionId: string): LibpodContainerSummary[] {
+export function sessionWorkloads(listed: readonly LibpodContainerSummary[], sessionId: string): LibpodContainerSummary[] {
   const name = realmSandboxName(sessionId);
   return listed.filter((container) => container.labels?.[OPENSHELL_SANDBOX_NAME_LABEL_KEY] === name);
 }
@@ -287,6 +288,16 @@ export function buildExecArgv(sessionId: string, argv: readonly string[]): reado
   ]);
 }
 
+// The argv that replaces a running sandbox's policy and waits for the sandbox to load it. Only network_policies takes
+// effect live; the filesystem and process sections are fixed at create.
+export function buildPolicySetArgv(sessionId: string, policyPath: string): readonly string[] {
+  recordFileName(sessionId);
+  if (!isAbsolute(policyPath)) {
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+  return Object.freeze([OPENSHELL_BINARY, "policy", "set", `${REALM_SANDBOX_NAME_PREFIX}${sessionId}`, "--policy", policyPath, "--wait", "--timeout", "30"]);
+}
+
 // Creates the sandbox for one session and returns its container id (D-56, CORE-06).
 //
 // Flow: look up the labelled container first and return it without running anything if it
@@ -295,8 +306,9 @@ export function buildExecArgv(sessionId: string, argv: readonly string[]): reado
 // container) is refused at once and never retried. A transient libpod failure (socket refused or
 // timed out) is polled through until the deadline; any other libpod failure ends the poll at once.
 // Deadline expiry, a non-transient libpod failure and every create failure give
-// OPENSHELL_START_FAILED. An ambiguous match gives OPENSHELL_LABEL_AMBIGUOUS. A libpod code, when
-// one was involved, appears only as causeCode. No refusal carries container ids or libpod message text.
+// OPENSHELL_START_FAILED. An ambiguous match gives OPENSHELL_LABEL_AMBIGUOUS. The catalogue code of a
+// failed create or libpod call, when there was one, appears only as causeCode. No refusal carries
+// container ids or libpod message text.
 export async function runOpenShellCreate(
   deps: OpenShellCreateDeps,
   request: SandboxCreateRequest,
@@ -325,8 +337,12 @@ export async function runOpenShellCreate(
       throw makeRealmError("OPENSHELL_START_FAILED");
     }
     await withTimeout(deps.createSandbox(request, budget), budget, "OPENSHELL_START_FAILED");
-  } catch {
-    throw makeRealmError("OPENSHELL_START_FAILED");
+  } catch (error: unknown) {
+    let cause: ErrorCode | undefined;
+    if (error instanceof RealmError) {
+      cause = error.causeCode ?? (error.code === "OPENSHELL_START_FAILED" ? undefined : error.code);
+    }
+    throw makeRealmError("OPENSHELL_START_FAILED", cause);
   }
 
   let lastLibpodCode: ErrorCode | undefined;
@@ -371,20 +387,33 @@ export interface PolicyDocument {
   readonly network_policies: NetworkPolicies;
 }
 
-// Takes the session's egress allowlist and its absolute workload binary, and no other input, so no
-// configuration field can reach the file. renderNetworkPolicies validates both.
+// Takes the session's egress allowlist, its absolute workload binary, and the session's
+// directory grants, and no other input. The grants are owner-granted records from the
+// daemon's grant store (src/daemon/directory-grants.ts), never configuration: no
+// configuration field can reach the file, and a grant reaches it only as the destination
+// grantDestinationOf derives from its record, in the list of its scope. renderNetworkPolicies
+// validates the egress and the binary.
 // Baked dev-tool binaries that may use an allowed egress endpoint (Phase 99 image):
 // git (fetch over https/ssh), curl and ssh carry their own connections, unlike pnpm
 // which execs through the node workload binary. Paths absent from an older image
 // simply never match a process.
 const EGRESS_TOOL_BINARIES: readonly string[] = ["/usr/bin/git", "/usr/bin/curl", "/usr/bin/ssh"];
 
-export function buildPolicyDocument(egress: readonly EgressRule[], workloadBinary: string): PolicyDocument {
+export function buildPolicyDocument(
+  egress: readonly EgressRule[],
+  workloadBinary: string,
+  grants: readonly SandboxGrantMount[] = [],
+): PolicyDocument {
   return {
     version: 1,
     filesystem_policy: {
-      read_only: [...SANDBOX_SYSTEM_READ_ONLY_PATHS],
-      read_write: [SANDBOX_WORKSPACE_PATH, ...SANDBOX_SCRATCH_PATHS, ...SANDBOX_WRITABLE_DEVICE_PATHS],
+      read_only: [...SANDBOX_SYSTEM_READ_ONLY_PATHS, ...grants.filter((grant) => grant.scope === "read-only").map((grant) => grant.destination)],
+      read_write: [
+        SANDBOX_WORKSPACE_PATH,
+        ...SANDBOX_SCRATCH_PATHS,
+        ...SANDBOX_WRITABLE_DEVICE_PATHS,
+        ...grants.filter((grant) => grant.scope === "read-write").map((grant) => grant.destination),
+      ],
     },
     landlock: { compatibility: "hard_requirement" },
     process: { run_as_user: "sandbox", run_as_group: "sandbox" },
@@ -401,18 +430,67 @@ export function writePolicyDocument(
   sessionId: string,
   egress: readonly EgressRule[],
   workloadBinary: string,
+  grants: readonly SandboxGrantMount[] = [],
 ): string {
   recordFileName(sessionId);
   if (!isAbsolute(stateDir)) {
     throw makeRealmError("SCHEMA_INVALID");
   }
-  const text = `${JSON.stringify(buildPolicyDocument(egress, workloadBinary), null, 2)}\n`;
+  const text = policyDocumentText(egress, workloadBinary, grants);
   const dir = join(stateDir, RUNTIME_DIR_NAME);
   mkdirSync(dir, { recursive: true, mode: RUNTIME_DIR_MODE });
   const root = bindRoot(dir);
   const target = join(root.realPath, `${sessionId}.policy.json`);
   atomicWriteFile(target, text, { expectedPriorSha256: observeSha256(target) });
   return target;
+}
+
+function policyDocumentText(egress: readonly EgressRule[], workloadBinary: string, grants: readonly SandboxGrantMount[]): string {
+  return `${JSON.stringify(buildPolicyDocument(egress, workloadBinary, grants), null, 2)}\n`;
+}
+
+// The document the session's sandbox was last created with, or undefined when none was written. A document that is there
+// and cannot be read is SCHEMA_INVALID.
+function readPolicyDocumentText(stateDir: string, sessionId: string): string | undefined {
+  recordFileName(sessionId);
+  try {
+    return readFileSync(join(stateDir, RUNTIME_DIR_NAME, `${sessionId}.policy.json`), "utf8");
+  } catch (error: unknown) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") {
+      return undefined;
+    }
+    throw makeRealmError("SCHEMA_INVALID");
+  }
+}
+
+// Whether the session's document differs from the one these rules and grants render, so a sandbox created from it does not
+// carry the policy now in force. True when there is none: a sandbox left without its document cannot show its policy.
+export function policyDocumentChanged(
+  stateDir: string,
+  sessionId: string,
+  egress: readonly EgressRule[],
+  workloadBinary: string,
+  grants: readonly SandboxGrantMount[] = [],
+): boolean {
+  return readPolicyDocumentText(stateDir, sessionId) !== policyDocumentText(egress, workloadBinary, grants);
+}
+
+// Whether the session's sandbox was created with an egress endpoint that `allowed` no longer names. Every create
+// writes the document first, so one that is missing, cannot be read or does not parse cannot show what the sandbox
+// reaches and counts as holding more: the sandbox is refused and stopped.
+export function holdsEgressBeyond(stateDir: string, sessionId: string, allowed: readonly EgressRule[]): boolean {
+  const keyOf = (rule: EgressRule): string => `${rule.host.toLowerCase()}:${String(rule.port)}`;
+  const permitted = new Set(allowed.map(keyOf));
+  try {
+    const written = readPolicyDocumentText(stateDir, sessionId);
+    if (written === undefined) {
+      return true;
+    }
+    const document = JSON.parse(written) as PolicyDocument;
+    return Object.values(document.network_policies).some((entry) => entry.endpoints.some((end) => !permitted.has(keyOf(end))));
+  } catch {
+    return true;
+  }
 }
 
 // The one container id in a non-empty lookup result. More than one match for one session is refused

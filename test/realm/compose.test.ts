@@ -9,6 +9,7 @@ import { displayStatus } from "../../src/core/status.js";
 import { LockTable } from "../../src/fs/locks.js";
 import { createRealmHandle, type CreateRealmHandleOptions } from "../../src/realm/compose.js";
 import { FakeExecutionService } from "../support/fake-execution.js";
+import { substrateServer } from "../knowledge/substrate-server.js";
 
 // OMP-01/OMP-05 composition-root proof (P5-D7, P5-D15). Every test builds the
 // real LifecycleController and the real ToolDispatcher through
@@ -240,4 +241,18 @@ void test("GITCRED: a policy without the opt-in, or with it off, never starts a 
     transition(handle, "connecting", "active");
     assert.deepEqual(recorder.spawned, [], name);
   }
+});
+
+void test("CDP-158-05: with receipts on, a handle reports its calls to substrate under their correlation ids, and none when off", async (t) => {
+  const { config, calls } = await substrateServer(t, () => ({ stored: true }));
+  for (const receipts of [false, true]) {
+    const options = advisoryOptions(makeDirs(t));
+    const handle = createRealmHandle({ ...options, substrate: { url: config.url, token: "test-token", ...(receipts ? { receipts } : {}) } });
+    await handle.dispatcher.call({ status: {} }, { correlationId: `corr-${String(receipts)}` });
+    await handle.close();
+  }
+  assert.deepEqual(
+    calls.map((call) => [call.name, call.args["session_id"], String((call.args["payload"] as Record<string, unknown>)["call_id"]).split(".")[0]]),
+    [["events_emit", "sess-compose", "corr-true"]],
+  );
 });

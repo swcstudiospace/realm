@@ -1,0 +1,191 @@
+// Session behaviour of the MCP stdio server over in-memory streams: text reads, lines handled beside a running call,
+// cancellation, the client roots exchange and a closed output.
+
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { PassThrough, Writable } from "node:stream";
+import { pathToFileURL } from "node:url";
+import { presentOutcome } from "../../src/mcp/present.js";
+import { workspaceFromRoots } from "../../src/mcp/roots.js";
+import { createMcpServer, type McpDispatcher } from "../../src/mcp/server.js";
+import type { ToolOutcome } from "../../src/tools/dispatch.js";
+import { boundedWait } from "../support/timing.js";
+
+const DONE: ToolOutcome = { outcome: "refused", tool: "status", code: "POLICY_DENIED", retryable: false };
+
+const frame = (message: Record<string, unknown>): string => `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`;
+const call = (id: number): string => frame({ id, method: "tools/call", params: { name: "status", arguments: {} } });
+const initialize = (capabilities: object): string =>
+  frame({ id: 0, method: "initialize", params: { protocolVersion: "2025-11-25", capabilities } });
+
+interface Session {
+  readonly input: PassThrough;
+  readonly output: PassThrough;
+  readonly closed: Promise<void>;
+  readonly roots: (readonly string[])[];
+  // The next message the server writes.
+  next(): Promise<Record<string, unknown>>;
+}
+
+function start(dispatcher: McpDispatcher): Session {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const roots: (readonly string[])[] = [];
+  const messages: Record<string, unknown>[] = [];
+  const waiting: ((message: Record<string, unknown>) => void)[] = [];
+  output.on("data", (chunk) => {
+    for (const line of String(chunk).split("\n").filter((text) => text !== "")) {
+      const message = JSON.parse(line) as Record<string, unknown>;
+      const take = waiting.shift();
+      if (take === undefined) {
+        messages.push(message);
+      } else {
+        take(message);
+      }
+    }
+  });
+  const diagnostics = new Writable({
+    write(_chunk, _encoding, callback) {
+      callback();
+    },
+  });
+  const server = createMcpServer(dispatcher, input, output, diagnostics, {
+    onWorkspaceRoots: (uris) => {
+      roots.push(uris);
+    },
+  });
+  return {
+    input,
+    output,
+    closed: server.closed,
+    roots,
+    next: () => {
+      const held = messages.shift();
+      if (held !== undefined) {
+        return Promise.resolve(held);
+      }
+      return boundedWait(
+        new Promise<Record<string, unknown>>((resolve) => {
+          waiting.push(resolve);
+        }),
+        "a server message",
+      );
+    },
+  };
+}
+
+// A dispatcher whose calls stay open until released.
+function held(): { readonly dispatcher: McpDispatcher; readonly release: () => void } {
+  let release: () => void = () => undefined;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return {
+    dispatcher: {
+      call: async () => {
+        await gate;
+        return DONE;
+      },
+    },
+    release: () => {
+      release();
+    },
+  };
+}
+
+function readOutcome(content: Uint8Array, truncated: boolean): ToolOutcome {
+  return { outcome: "done", tool: "read", value: { status: "found", content, sha256: "0".repeat(64), truncated } };
+}
+
+function shownContent(outcome: ToolOutcome): { content: unknown; encoding: unknown } {
+  const shown = presentOutcome(outcome) as { value: { content: unknown; encoding: unknown } };
+  return { content: shown.value.content, encoding: shown.value.encoding };
+}
+
+void test("a read is shown as UTF-8 text, or as base64 when it is not UTF-8, in process and across the channel", () => {
+  const text = Buffer.from("\uFEFFh\u00e9llo");
+  assert.deepEqual(shownContent(readOutcome(text, false)), { content: "\uFEFFh\u00e9llo", encoding: "utf8" });
+  const wire = JSON.parse(JSON.stringify(readOutcome(text, false))) as ToolOutcome;
+  assert.deepEqual(shownContent(wire), { content: "\uFEFFh\u00e9llo", encoding: "utf8" });
+  assert.deepEqual(shownContent(readOutcome(Buffer.from([0xff, 0x00]), false)), { content: "/wA=", encoding: "base64" });
+  // A cap that splits a character keeps the whole characters before it.
+  assert.deepEqual(shownContent(readOutcome(Buffer.from("h\u00e9").subarray(0, 2), true)), { content: "h", encoding: "utf8" });
+});
+
+void test("ping and tools/list are answered while a call is running", async () => {
+  const gate = held();
+  const session = start(gate.dispatcher);
+  session.input.write(initialize({}));
+  await session.next();
+  session.input.write(call(1));
+  session.input.write(frame({ id: 2, method: "ping" }));
+  session.input.write(frame({ id: 3, method: "tools/list" }));
+  assert.equal((await session.next())["id"], 2);
+  assert.equal((await session.next())["id"], 3);
+  gate.release();
+  assert.equal((await session.next())["id"], 1);
+  session.input.end();
+  await boundedWait(session.closed, "server close");
+});
+
+void test("a cancelled call gets no reply", async () => {
+  const gate = held();
+  const session = start(gate.dispatcher);
+  session.input.write(call(1));
+  session.input.write(frame({ method: "notifications/cancelled", params: { requestId: 1 } }));
+  session.input.write(call(2));
+  session.input.write(frame({ id: 3, method: "server/discover" }));
+  assert.equal((await session.next())["id"], 3);
+  gate.release();
+  assert.equal((await session.next())["id"], 2);
+  session.input.end();
+  await boundedWait(session.closed, "server close");
+});
+
+void test("a client that declares roots is asked for them once and its URIs are reported", async () => {
+  const session = start({ call: () => Promise.resolve(DONE) });
+  session.input.write(initialize({ roots: {} }));
+  await session.next();
+  session.input.write(frame({ method: "notifications/initialized" }));
+  const request = await session.next();
+  assert.equal(request["method"], "roots/list");
+  assert.deepEqual(session.roots, []);
+  session.input.write(frame({ id: request["id"], result: { roots: [{ uri: "file:///w/a" }, { name: "no uri" }] } }));
+  session.input.end();
+  await boundedWait(session.closed, "server close");
+  assert.deepEqual(session.roots, [["file:///w/a"]]);
+});
+
+void test("a client without the roots capability is reported as offering none", async () => {
+  const session = start({ call: () => Promise.resolve(DONE) });
+  session.input.write(initialize({}));
+  await session.next();
+  session.input.end();
+  await boundedWait(session.closed, "server close");
+  assert.deepEqual(session.roots, [[]]);
+});
+
+void test("an output error closes the server", async () => {
+  const session = start({ call: () => Promise.resolve(DONE) });
+  session.output.emit("error", Object.assign(new Error("write EPIPE"), { code: "EPIPE" }));
+  await boundedWait(session.closed, "server close");
+});
+
+void test("the workspace follows the client roots only when the current directory is outside them", (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-roots-")));
+  t.after(() => {
+    rmSync(base, { recursive: true, force: true });
+  });
+  const project = join(base, "project");
+  const nested = join(project, "nested");
+  const elsewhere = join(base, "elsewhere");
+  mkdirSync(nested, { recursive: true });
+  mkdirSync(elsewhere);
+  const roots = ["https://example.test/x", pathToFileURL(join(base, "missing")).href, pathToFileURL(project).href];
+  assert.equal(workspaceFromRoots(elsewhere, roots), project);
+  assert.equal(workspaceFromRoots(nested, roots), nested);
+  assert.equal(workspaceFromRoots(elsewhere, []), elsewhere);
+});

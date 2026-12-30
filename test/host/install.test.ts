@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, 
 import { join } from "node:path";
 import { appendAudit, type AuditEntryInput } from "../../src/audit/log.js";
 import { checkAuditFile } from "../../src/audit/chain.js";
-import { RealmError } from "../../src/core/errors.js";
+import { makeRealmError, RealmError } from "../../src/core/errors.js";
 import type { HostAuditFn } from "../../src/host/host-audit.js";
 import {
   applyHostOperation,
@@ -251,10 +251,12 @@ void test("a refusal during planning logs host.<op>.refused and appends no audit
   }
 });
 
-void test("a host file over 1 MiB, and one that is not UTF-8, are refused as unparseable", async (t) => {
+void test("a JSON host file over 16 MiB is refused as too-large, one past 1 MiB is merged, and one that is not UTF-8 is unparseable", async (t) => {
   const r = rig(t);
-  writeAt(join(r.host.configHome, "settings.json"), " ".repeat(1024 * 1024 + 1));
-  await assert.rejects(run(r, "install", fixtureRecipe("json-merge")), refusedWith("unparseable", "SCHEMA_INVALID"));
+  writeAt(join(r.host.configHome, "settings.json"), " ".repeat(16 * 1024 * 1024 + 1));
+  await assert.rejects(run(r, "install", fixtureRecipe("json-merge")), refusedWith("too-large", "SCHEMA_INVALID"));
+  writeFileSync(join(r.host.configHome, "settings.json"), JSON.stringify({ pad: "x".repeat(2 * 1024 * 1024) }));
+  await run(r, "install", fixtureRecipe("json-merge"));
   writeFileSync(join(r.host.configHome, "settings.json"), Buffer.from([0x7b, 0xff, 0xfe, 0x7d]));
   await assert.rejects(run(r, "install", fixtureRecipe("json-merge")), refusedWith("unparseable", "SCHEMA_INVALID"));
 });
@@ -268,7 +270,7 @@ void test("a missing config home is refused and never created", async (t) => {
   assert.equal(auditLines(r.host.stateDir).length, 0);
 });
 
-void test("a symlinked final file is refused with PATH_ESCAPE and no --config-home hint, a symlinked directory keeps its hint, and the target is untouched", async (t) => {
+void test("a symlinked final file is refused with PATH_ESCAPE and no hint, a symlinked directory asks to be replaced (never --config-home), and the target is untouched", async (t) => {
   const r = rig(t);
   const outside = join(r.host.root, "outside.json");
   writeFileSync(outside, "{}\n");
@@ -285,12 +287,144 @@ void test("a symlinked final file is refused with PATH_ESCAPE and no --config-ho
   const outsideDir = join(second.host.root, "outside-dir");
   mkdirSync(outsideDir);
   symlinkSync(outsideDir, join(second.host.configHome, "plugins"));
-  await assert.rejects(
-    run(second, "install", fixtureRecipe("bundle-copy")),
-    (error: unknown) => refusedWith("symlink", "PATH_ESCAPE")(error) && error instanceof HostRefusal && error.fix === `use --config-home ${outsideDir}`,
-  );
+  const replaceDir = (error: unknown): boolean =>
+    refusedWith("symlink", "PATH_ESCAPE")(error) &&
+    error instanceof HostRefusal &&
+    error.fix === "replace the symlinked directory with a real one" &&
+    !error.message.includes("--config-home");
+  await assert.rejects(run(second, "install", fixtureRecipe("bundle-copy")), replaceDir);
   assert.deepEqual(readdirSync(outsideDir), []);
   assert.equal(existsSync(join(outsideDir, "realm")), false);
+
+  // The same remedy when the symlink appears between the plan and the write.
+  const third = rig(t);
+  const plan = await planHostOperation(request(third, "install", fixtureRecipe("bundle-copy")), third.ctx);
+  symlinkSync(outsideDir, join(third.host.configHome, "plugins"));
+  assert.throws(() => applyHostOperation(plan, third.ctx, { dryRun: false }), replaceDir);
+  assert.deepEqual(readdirSync(outsideDir), []);
+});
+
+const UPGRADED_VALUE: InstallRecipe = {
+  kind: "json-merge",
+  file: "settings.json",
+  keyPath: ["mcpServers", "realm"],
+  value: { type: "stdio", command: "realm", args: ["mcp", "--upgraded"] },
+};
+
+void test("an upgrade that changes nothing puts the earlier receipt back", async (t) => {
+  const r = rig(t);
+  await run(r, "install", fixtureRecipe("json-merge"));
+  const installed = readFileSync(receiptPath(r.host.stateDir, "claude"), "utf8");
+  const failing = makeCtx(r.host, r.log, {
+    stageHook: (stage) => {
+      if (stage === "after-pending-receipt") {
+        throw new Error("disk full");
+      }
+    },
+  });
+  await assert.rejects(run(r, "install", UPGRADED_VALUE, false, failing), (error: unknown) => code(error) === "WRITE_NOT_ATOMIC");
+  assert.equal(readFileSync(receiptPath(r.host.stateDir, "claude"), "utf8"), installed);
+});
+
+void test("a receipt that cannot be put back keeps the upgrade's own failure", async (t) => {
+  const r = rig(t);
+  await run(r, "install", fixtureRecipe("json-merge"));
+  const failing = makeCtx(r.host, r.log, {
+    stageHook: (stage) => {
+      if (stage === "after-pending-receipt") {
+        writeFileSync(receiptPath(r.host.stateDir, "claude"), "{}");
+        throw makeRealmError("PATH_ESCAPE");
+      }
+    },
+  });
+  await assert.rejects(run(r, "install", UPGRADED_VALUE, false, failing), (error: unknown) => code(error) === "PATH_ESCAPE");
+});
+
+void test("a trimmed copy of a value Realm never wrote is refused, although a receipt names another", async (t) => {
+  const r = rig(t);
+  await run(r, "install", fixtureRecipe("json-merge"));
+  const trimmed = `${JSON.stringify({ mcpServers: { realm: { command: "realm", args: ["mcp", "--upgraded"] } } })}\n`;
+  writeFileSync(join(r.host.configHome, "settings.json"), trimmed);
+  await assert.rejects(run(r, "install", UPGRADED_VALUE), refusedWith("foreign-content", "POLICY_DENIED"));
+  assert.equal(readFileSync(join(r.host.configHome, "settings.json"), "utf8"), trimmed);
+});
+
+void test("a target that can no longer be observed keeps the upgrade's own failure", async (t) => {
+  const r = rig(t);
+  await run(r, "install", fixtureRecipe("json-merge"));
+  const file = join(r.host.configHome, "settings.json");
+  const failing = makeCtx(r.host, r.log, {
+    stageHook: (stage) => {
+      if (stage === "after-pending-receipt") {
+        rmSync(file);
+        symlinkSync(join(r.host.configHome, "elsewhere.json"), file);
+        throw new Error("disk full");
+      }
+    },
+  });
+  await assert.rejects(run(r, "install", UPGRADED_VALUE, false, failing), (error: unknown) => code(error) === "WRITE_NOT_ATOMIC");
+});
+
+void test("an upgrade refused for a concurrent write still knows the installed entry: a retry and an uninstall work", async (t) => {
+  for (const next of ["install", "uninstall"] as const) {
+    const r = rig(t);
+    const file = join(r.host.configHome, "settings.json");
+    await run(r, "install", fixtureRecipe("json-merge"));
+    const racing = makeCtx(r.host, r.log, {
+      stageHook: (stage) => {
+        if (stage === "after-pending-receipt") {
+          const doc = JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>;
+          writeFileSync(file, `${JSON.stringify({ ...doc, other: true }, null, 2)}\n`);
+        }
+      },
+    });
+    await assert.rejects(run(r, "install", UPGRADED_VALUE, false, racing), refusedWith("concurrent-change", "WRITE_NOT_ATOMIC"));
+    const outcome = await run(r, next, UPGRADED_VALUE);
+    assert.equal(outcome.status, next === "install" ? "installed" : "removed");
+    if (next === "install") {
+      assert.equal((await run(r, "uninstall", UPGRADED_VALUE)).status, "removed");
+    }
+    assert.deepEqual(JSON.parse(readFileSync(file, "utf8")), { other: true });
+  }
+});
+
+void test("an upgrade that crashed between files can be resumed or uninstalled", async (t) => {
+  const recipe = fixtureRecipe("bundle-copy");
+  const upgraded = [
+    { rel: "a.txt", content: "alpha 2\n" },
+    { rel: "b.txt", content: "beta 2\n" },
+  ];
+  for (const next of ["install", "uninstall"] as const) {
+    const r = rig(t);
+    const pre = treeHash(r.host.configHome);
+    await run(r, "install", recipe);
+    const crashing = makeCtx(r.host, r.log, {
+      stageHook: (stage, path) => {
+        if (stage === "after-change" && path.endsWith("a.txt")) {
+          throw new Error("simulated crash");
+        }
+      },
+    });
+    await assert.rejects(runHostOperation({ ...request(r, "install", recipe), bundle: upgraded }, crashing, { dryRun: false }));
+    const outcome = await runHostOperation({ ...request(r, next, recipe), bundle: upgraded }, r.ctx, { dryRun: false });
+    if (next === "install") {
+      assert.equal(outcome.status, "installed");
+      assert.equal(readFileSync(join(r.host.configHome, "plugins/realm/b.txt"), "utf8"), "beta 2\n");
+      await run(r, "uninstall", recipe);
+    }
+    assert.equal(treeHash(r.host.configHome), pre, next);
+    assert.equal(await readReceipt(r.host.stateDir, "claude"), null);
+  }
+});
+
+void test("a text-block uninstall keeps the separator when text was appended after the block", async (t) => {
+  const r = rig(t);
+  const file = join(r.host.configHome, "config.toml");
+  writeAt(file, "a = 1");
+  await run(r, "install", fixtureRecipe("text-block"));
+  writeFileSync(file, `${readFileSync(file, "utf8")}b = 2\n`);
+  await run(r, "uninstall", fixtureRecipe("text-block"));
+  assert.equal(readFileSync(file, "utf8"), "a = 1\nb = 2\n");
 });
 
 void test("a symlinked config home is followed once and the receipt records the real path", async (t) => {

@@ -10,6 +10,7 @@ import { appendAudit } from "../../src/audit/log.js";
 import { runVerifyCleanCommand } from "../../src/cli/verify-clean.js";
 import { CLEAN_ROOM_ISOLATION, issueCleanRoomReceipt, type CleanRoomReceipt } from "../../src/core/clean-room-receipt.js";
 import { CONTROL_TIMEOUT_MS, type ControlReply, type ControlRequest } from "../../src/daemon/channel.js";
+import { DaemonAbsentError } from "../../src/daemon/channel.js";
 
 type VerifyCleanDeps = Parameters<typeof runVerifyCleanCommand>[1];
 
@@ -110,7 +111,7 @@ void test("E14: a daemon refusal prints its catalogue code and exits 1, and an u
   const refused = await runVerifyCleanCommand(["--workspace", ws, "--ref", "main", "--", "x"], deps({ id: 1, error: { code: "POLICY_DENIED" } }).deps);
   assert.equal(refused.exitCode, 1);
   assert.equal(refused.stdout, "POLICY_DENIED\n");
-  const down = await runVerifyCleanCommand(["--workspace", ws, "--ref", "main", "--", "x"], deps(Object.assign(new Error("connect ENOENT"), { code: "ENOENT" })).deps);
+  const down = await runVerifyCleanCommand(["--workspace", ws, "--ref", "main", "--", "x"], deps(new DaemonAbsentError()).deps);
   assert.equal(down.exitCode, 1);
   assert.equal(down.stdout, "REALM_NOT_ACTIVE\n");
 });
@@ -153,6 +154,14 @@ void test("E14: a malformed command line is a usage error with exit 2 and sends 
     assert.match(result.stderr, /^Usage: realm verify-clean --workspace <absolute path> \(--checkpoint <id> \| --ref <git ref>\)/);
     assert.equal(sent.length, 0);
   }
+});
+
+void test("--verify of a file that cannot be read says so and exits 2, never that the realm is not active", async () => {
+  const unreadable = (): string => {
+    throw Object.assign(new Error("open ENOENT"), { code: "ENOENT" });
+  };
+  const result = await runVerifyCleanCommand(["--verify", "gone.json"], deps({ id: 1 }, { readReceiptFile: unreadable }).deps);
+  assert.deepEqual(result, { exitCode: 2, stdout: "", stderr: "realm verify-clean: the receipt file could not be read: gone.json\n" });
 });
 
 void test("E14: --verify recomputes a receipt's digest: valid exits 0, a tampered or malformed one exits 1", async () => {

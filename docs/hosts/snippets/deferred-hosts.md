@@ -110,6 +110,13 @@ recipe could not be observed or checked here.
 {command: "realm", args: ["mcp", "--host", "zcode"]}`, as a documented-only recipe like Antigravity's. It would write
 into a file the GUI owns and rewrites, with no way here to check that the application reads it.
 
+## duet (Claude Duet)
+
+Table row: id `duet`, flag `--duet`, detection home `~/.duet-loop` (unverified). Decision: **no recipe** (open question
+OQ-DUET-01). No MCP configuration file is documented for Claude Duet, so `realm host install duet` refuses
+`recipe-pending` and changes nothing. A Duet session names itself with `realm mcp --host duet`, which attributes its audit
+lines and lets `realm preflight --host duet` issue a binding receipt for it.
+
 ## Decisions the owner must take
 
 Each line is one open question with the default that is in force. The three deferrals and the Pi version floor are

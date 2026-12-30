@@ -47,7 +47,7 @@ import {
 import { makeRealmError, RealmError } from "../core/errors.js";
 import { loadBasePolicyFile, loadPolicyFile, readConfinementParity } from "../core/policy.js";
 import type { Policy } from "../contract/validate.js";
-import { CONTROL_TIMEOUT_MS } from "../daemon/channel.js";
+import { CONTROL_TIMEOUT_MS, DaemonAbsentError } from "../daemon/channel.js";
 import { buildConfinementProof } from "../daemon/confinement-proof.js";
 import { selectionOf } from "../daemon/client.js";
 import { parsePhaseVerifyArgs, runPhaseVerify } from "./confinement-verify.js";
@@ -104,7 +104,7 @@ function parseWords(words: readonly string[]): Parsed | undefined {
     for (let index = 0; index < rest.length; index += 1) {
       const word = rest[index];
       const value = rest[index + 1];
-      if (word === "--workspace" && workspace === undefined && value !== undefined) {
+      if (word === "--workspace" && workspace === undefined && value?.startsWith("/") === true) {
         workspace = value;
       } else if (word === "--receipt" && receipt === undefined && value !== undefined) {
         receipt = value;
@@ -129,7 +129,7 @@ function parseWords(words: readonly string[]): Parsed | undefined {
       const value = rest[index + 1];
       if (word === "--json" && !json) {
         json = true;
-      } else if (word === "--workspace" && workspace === undefined && value !== undefined) {
+      } else if (word === "--workspace" && workspace === undefined && value?.startsWith("/") === true) {
         workspace = value;
         index += 1;
       } else if (word === "--verify" && verify === undefined && value !== undefined) {
@@ -145,16 +145,8 @@ function parseWords(words: readonly string[]): Parsed | undefined {
 }
 
 function refusal(error: unknown): CliResult {
-  if (error instanceof RealmError) {
-    return { exitCode: 1, stdout: "", stderr: `realm confinement: ${error.code}\n` };
-  }
-  const code =
-    typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
-  return {
-    exitCode: 1,
-    stdout: "",
-    stderr: `realm confinement: ${code === "ENOENT" || code === "ECONNREFUSED" ? "REALM_NOT_ACTIVE" : "SCHEMA_INVALID"}\n`,
-  };
+  const code = error instanceof RealmError ? error.code : "SCHEMA_INVALID";
+  return { exitCode: 1, stdout: `${code}\n`, stderr: `realm confinement: ${code}\n` };
 }
 
 // A document file's text (a graph or a saved proof). A file that is too large, missing or unreadable is not a valid document:
@@ -242,12 +234,6 @@ async function runPhase(parsed: Extract<Parsed, { command: "phase" }>, deps: Con
   }
 }
 
-function isDaemonAbsent(error: unknown): boolean {
-  const code =
-    typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
-  return code === "ENOENT" || code === "ECONNREFUSED";
-}
-
 function proofSummary(proof: ConfinementProof): string {
   return `${[
     `realm confinement prove: ${proof.verdict}`,
@@ -279,7 +265,7 @@ async function runProve(parsed: Extract<Parsed, { command: "prove" }>, deps: Con
       }
       proof = reply.result;
     } catch (error: unknown) {
-      if (!isDaemonAbsent(error)) {
+      if (!(error instanceof DaemonAbsentError)) {
         throw error;
       }
       proof = await buildConfinementProof(

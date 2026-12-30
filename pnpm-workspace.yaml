@@ -1,0 +1,7 @@
+# Consumed only by the Bazel npm translation (rules_js): this repository
+# installs with npm, not pnpm — this file exists so the translation can
+# declare lifecycle hooks explicitly, as pnpm requires. protobufjs is the
+# only package in package-lock.json with an install script. See
+# docs/bazel.md.
+allowBuilds:
+  protobufjs: true

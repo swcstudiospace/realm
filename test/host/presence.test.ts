@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { RealmError } from "../../src/core/errors.js";
+import { readMuseSshPresence } from "../../src/doctor/checks-host.js";
 import { readAllPresence, readPresence, removePresence, writePresence } from "../../src/host/presence.js";
 
 const STARTED = "2026-11-17T10:00:00.000Z";
@@ -223,6 +224,16 @@ void test(
 );
 
 void test(
+  "the muse-ssh doctor reading does not count a live process whose attach failed",
+  withState(async (stateDir) => {
+    writePresence(stateDir, "muse-ssh", record(process.pid, { attach: "failed", code: "REALM_NOT_ACTIVE" }));
+    assert.deepEqual(await readMuseSshPresence(stateDir, 1000), { live: 0, unreadable: 0 });
+    writePresence(stateDir, "muse-ssh", record(process.pid));
+    assert.deepEqual(await readMuseSshPresence(stateDir, 1000), { live: 1, unreadable: 0 });
+  }),
+);
+
+void test(
   "a scan that outlasts the bound is TOOL_TIMEOUT",
   withState(async (stateDir) => {
     markerWith(stateDir, 77, VALID);
@@ -309,7 +320,7 @@ void test(
     mkdirSync(join(stateDir, "real-hosts"));
     symlinkSync(join(stateDir, "real-hosts"), join(stateDir, "hosts"));
     const reports = await readAllPresence(stateDir);
-    assert.equal(reports.length, 23);
+    assert.equal(reports.length, 24);
     assert.ok(reports.every((report) => "error" in report && report.error === "PATH_ESCAPE"));
   }),
 );

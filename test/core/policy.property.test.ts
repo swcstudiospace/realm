@@ -41,6 +41,7 @@ const POLICY_KEYS = [
   "credentialAllow",
   "egressAllow",
   "shellEnabled",
+  "allowUnrestrictedUnixSockets",
   "sessionRefresh",
   "startupBudgetMs",
   "toolQueueMs",
@@ -53,6 +54,7 @@ const POLICY_KEYS = [
   "health",
   "warmPool",
   "breakGlass",
+  "directoryGrantCeiling",
   "crews",
 ] as const satisfies readonly (keyof Policy)[];
 const MODES = schema.properties["mode"]?.enum as readonly PolicyMode[];
@@ -161,6 +163,7 @@ const policyArb: fc.Arbitrary<Policy> = fc.record(
     credentialAllow: fc.array(textArb(8), { maxLength: 4 }),
     egressAllow: fc.array(egressRuleArb, { maxLength: 3 }),
     shellEnabled: fc.boolean(),
+    allowUnrestrictedUnixSockets: fc.boolean(),
     sessionRefresh: fc.constantFrom(...REFRESH_MODES),
     startupBudgetMs: fc.integer({
       min: schema.properties["startupBudgetMs"]?.minimum ?? 1,
@@ -251,6 +254,14 @@ const policyArb: fc.Arbitrary<Policy> = fc.record(
         enabled: fc.boolean(),
         maxTtlSeconds: fc.integer({ min: 1, max: 86_400 }),
         ceiling: fc.uniqueArray(fc.constantFrom("registry.npmjs.org:443", "github.com:443", "/srv/shared", "/srv/data"), { maxLength: 3 }),
+      },
+      PLAIN,
+    ),
+    directoryGrantCeiling: fc.record(
+      {
+        maxGrantsPerSession: fc.integer({ min: 1, max: 16 }),
+        standingAllowed: fc.boolean(),
+        maxTtlSeconds: fc.integer({ min: 1, max: 2_592_000 }),
       },
       PLAIN,
     ),

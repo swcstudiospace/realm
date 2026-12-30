@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import {
+  stackFramesOf,
   ERROR_CATALOGUE,
   ERROR_CODES,
   makeRealmError,
@@ -55,10 +56,14 @@ const EXPECTED_CODES: readonly ErrorCode[] = [
   "CREW_REFUSED",
   "CREW_HANDOFF_ROLLED_BACK",
   "CREW_ROLLBACK_FAILED",
+  "INTERNAL_ERROR",
+  "PODMAN_REQUEST_FAILED",
+  "CAPABILITY_SESSION_STALE",
 ];
 
 // D-10: retryable true for these codes. AUDIT_WRITE_FAILED is retryable because the tool call did not run.
 const RETRYABLE_TRUE: readonly ErrorCode[] = [
+  "PODMAN_REQUEST_FAILED",
   "REALM_NOT_ACTIVE",
   "STARTUP_BUDGET_EXCEEDED",
   "DAEMON_START_TIMEOUT",
@@ -72,6 +77,7 @@ const RETRYABLE_TRUE: readonly ErrorCode[] = [
   "AUDIT_WRITE_FAILED",
   "OPENSHELL_GATEWAY_LOST",
   "LEASE_HELD",
+  "CAPABILITY_SESSION_STALE",
 ];
 
 // D-10, amended by plan 01-06, the 2026-10-22 closure and phase 14 (AUDIT_OUTCOME_UNKNOWN: it only labels a
@@ -109,14 +115,15 @@ const RETRYABLE_FALSE: readonly ErrorCode[] = [
   "CREW_REFUSED",
   "CREW_HANDOFF_ROLLED_BACK",
   "CREW_ROLLBACK_FAILED",
+  "INTERNAL_ERROR",
 ];
 
 const sorted = (xs: readonly string[]): string[] => [...xs].sort();
 
 // The size of the catalogue. Adding a code is a one-line edit here plus one entry in EXPECTED_CODES.
-const CATALOGUE_SIZE = 45;
+const CATALOGUE_SIZE = 48;
 
-void test("the catalogue holds exactly the expected codes: the 20 D-10 codes, PODMAN_UNSUPPORTED_VERSION, AUDIT_WRITE_FAILED, the three 2026-10-22 closure codes, MCP_INPUT_FAILED, CLEANUP_FAILED, DAEMON_START_TIMEOUT, SANDBOX_NAME_IN_USE, AUDIT_OUTCOME_UNKNOWN, OPENSHELL_GATEWAY_LOST, ROLLBACK_REFUSED, ROLLBACK_STORE_FAILED, DAEMON_CONFINED, REALM_SANDBOX_OFF, BUDGET_EXCEEDED, the four lease codes, the four Great-Reset codes, and the three loop-crew codes", () => {
+void test("the catalogue holds exactly the expected codes: the 20 D-10 codes, PODMAN_UNSUPPORTED_VERSION, AUDIT_WRITE_FAILED, the three 2026-10-22 closure codes, MCP_INPUT_FAILED, CLEANUP_FAILED, DAEMON_START_TIMEOUT, SANDBOX_NAME_IN_USE, AUDIT_OUTCOME_UNKNOWN, OPENSHELL_GATEWAY_LOST, ROLLBACK_REFUSED, ROLLBACK_STORE_FAILED, DAEMON_CONFINED, REALM_SANDBOX_OFF, BUDGET_EXCEEDED, the four lease codes, the four Great-Reset codes, the three loop-crew codes, INTERNAL_ERROR, PODMAN_REQUEST_FAILED and CAPABILITY_SESSION_STALE", () => {
   assert.equal(EXPECTED_CODES.length, CATALOGUE_SIZE);
   assert.equal(ERROR_CODES.length, CATALOGUE_SIZE);
   assert.deepEqual(sorted(ERROR_CODES), sorted(EXPECTED_CODES));
@@ -273,4 +280,15 @@ void test("causeCode round-trips for every primary and cause code pair, and no r
       assert.equal(err.reason.includes(cause), false, `${code} reason must not contain cause ${cause}`);
     }
   }
+});
+
+void test("stack frames keep names and positions and leave out every directory, spaces and parentheses included", () => {
+  const error = new Error("secret /home/owner");
+  error.stack = [
+    "Error: secret /home/owner",
+    "    at run (/home/a b/My (old) Projects/realm/src/x.ts:1:2)",
+    "    at async /home/a b/src/y.ts:3:4",
+    "    at file:///opt/realm/z.js:5:6",
+  ].join("\n");
+  assert.deepEqual(stackFramesOf(error), ["at run (x.ts:1:2)", "at async y.ts:3:4", "at z.js:5:6"]);
 });

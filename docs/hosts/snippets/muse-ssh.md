@@ -21,8 +21,9 @@ workspace (its cwd): a session belongs to one project folder, and the folder
 the app opens is the folder the realm serves. Activation is therefore a
 per-project binding, not a single global session.
 
-`realm host install muse-ssh` registers this host by merging the entry below
-into the local agent's user settings. It does not provision Tailscale, the SSH
+`realm host install muse-ssh` registers this host by writing the forced command
+line below; it writes nothing into the local agent's user settings, so local
+Muse runs are unaffected. It does not provision Tailscale, the SSH
 transport, or the app side; those are the operator's host setup. The
 app-side steps are an open question below, because no page describing them was
 read for this snippet.
@@ -38,11 +39,13 @@ superseded and must not appear in the same file (Muse reports
 `ambiguous_user_key`). The entry takes `type`, `command` and `args`, and
 `required: true` makes a run abort when the server fails to start.
 
-`realm host install muse-ssh` writes this entry for you (it adds
-`schema_version` only to a file it creates, and refuses while an old
-`mcp_servers` entry is present). To merge it by hand, add this inside the
-top-level object of `~/.config/muse/settings.json`. It is a snippet to merge
-by hand, not a file to copy over an existing one:
+`realm ssh-session` gives its agent a private configuration home (an
+`XDG_CONFIG_HOME` override that links the account's files) whose
+`muse/settings.json` carries the entry below, using the absolute Node and Realm
+CLI paths. Do not merge it into `~/.config/muse/settings.json`: `realm mcp
+--host muse-ssh` works only beside a session broker, so a local Muse run would
+abort on it. Reinstalling removes the entry earlier releases wrote there. The
+shape is:
 
 ```json
 {
@@ -60,9 +63,8 @@ by hand, not a file to copy over an existing one:
 
 The launcher carries the host label `--host muse-ssh`, so the default
 (capability tokens enforced) admits the session attributed to `muse-ssh` and
-the audit names that host. If an older `mcp_servers` realm entry exists,
-remove it first; the installer refuses with `foreign-content` while it is
-present.
+the audit names that host. A user settings file that holds the older
+`mcp_servers` spelling refuses the session with `SCHEMA_INVALID`.
 
 ## Forced-command setup (session-wide)
 
@@ -71,7 +73,7 @@ An SSH session for this host is designated, not merely configured: a per-key for
 The owner edits `authorized_keys` for the Muse key themselves. Realm's install recipe writes only the snippet/key line for that key (with the absolute `realm` path resolved at install time) into the user's `authorized_keys`; it never writes `/etc/ssh`, `sshd_config`, or a global `ForceCommand`, and it does not break the owner's other shells. The line shape is:
 
 ```
-command="/absolute/path/to/realm ssh-session --project /absolute/project/dir",no-port-forwarding,no-pty,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA... muse-ssh
+command="/absolute/path/to/realm ssh-session --workspace /absolute/project/dir -- /absolute/path/to/muse",no-port-forwarding,no-agent-forwarding,no-X11-forwarding ssh-ed25519 AAAA... muse-ssh
 ```
 
 The forced command refuses anything else presented on that key (scp, SFTP, port forwarding, an arbitrary remote command). `[UNKNOWN]` whether the Muse app needs any of those, which key type it presents, and whether sessions are per-key or multiplexed.
@@ -88,7 +90,7 @@ Probe status: P5, the decisive raw-bypass probe (confined writes outside the roo
 
 Status honesty: doctor surfacing reports this host designated-not-active until a live presence marker exists. An install receipt alone never reads as active.
 
-Open questions (`[UNKNOWN]`): whether a dedicated Unix user for Muse SSH is acceptable in place of the per-key forced command (cleaner; changes home/state-dir ownership); the host kernel Landlock ABI and whether unix-socket CONNECT (ABI 5 or later) is available for the daemon socket grant; the real `muse` binary's native tool set on this host, which determines the live probe surface; policy `roots` coverage for arbitrary per-project folders.
+Open questions (`[UNKNOWN]`): whether a dedicated Unix user for Muse SSH is acceptable in place of the per-key forced command (cleaner; changes home/state-dir ownership); the host kernel Landlock ABI and whether unix-socket CONNECT (ABI 9 or later) is available for the broker socket grant; the real `muse` binary's native tool set on this host, which determines the live probe surface; policy `roots` coverage for arbitrary per-project folders.
 
 ## Sandbox egress to the tailnet
 
@@ -115,11 +117,9 @@ app-driven session cannot checkpoint the whole workspace by a tool call.
 
 ## Evidence reached
 
-Tier: `config-only`, unproven live. The recipe (json-merge into
-`settings.json`, key `mcpServers.realm`, seed `schema_version: 1`, refusing a
-file that holds `mcp_servers`) is the same recipe shape as `muse-code`; the
-fixture suites that run it for this host are the ones the support matrix
-names for `muse-ssh` (`docs/integration/host-support-matrix.md`). No dated
+Tier: `config-only`, unproven live. The recipe writes the one forced command
+line; the fixture suites that run it for this host are the ones the support
+matrix names for `muse-ssh` (`docs/integration/host-support-matrix.md`). No dated
 validator (T2) result and no live (T3) result is recorded for this host: on
 the matrix its T2 reads `not run` and its T3 is `none-defined` (a config-only
 host has no production tier defined, OQ-25-09). Nothing here claims that the

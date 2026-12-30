@@ -12,7 +12,8 @@
 // in the caller's PATH directories (absolute ones only, executable regular files
 // only, no shell), and the result follows ONE wrapper hop — when the resolved file
 // is a text script whose effective exec line invokes an absolute path that is
-// itself executable, that target is the resolved agent. Anything unresolvable
+// itself executable and passes it nothing but the caller's arguments, that target
+// is the resolved agent. Anything unresolvable
 // refuses (SchemaInvalidError): the caller must not guess a path or fall back to
 // the bare name.
 
@@ -30,6 +31,10 @@ const MAX_SCRIPT_BYTES = 64 * 1024;
 // word after the flags, quoted or bare.
 const EXEC_LINE = /^\s*exec\s+(?:-a\s+(?:"[^"\s]+"|'[^'\s]+'|\S+)\s+|-\S+\s+)*("[^"\s]+"|'[^'\s]+'|\S+)/;
 
+// What may follow the target on a hop: nothing, or all of the caller's arguments. Anything else (`env X=1 muse`,
+// `python3 -m muse`, `sh real.sh`) is part of the command the forced line would drop.
+const PASSES_ARGUMENTS = /^\s*(?:"\$@"|\$@|"\$\{@\}")?\s*$/;
+
 function isExecutableFile(path: string): boolean {
   try {
     const stat = statSync(path);
@@ -40,11 +45,12 @@ function isExecutableFile(path: string): boolean {
 }
 
 // The absolute target of the first exec line in a text script that names a literal
-// absolute executable file; otherwise undefined (the resolved path stands). The
-// read is capped at MAX_SCRIPT_BYTES, so a large PATH-resolved executable is never
-// pulled fully into memory just to find an exec line. A line whose target is not a
-// literal absolute executable (relative, bare, variable-expanded, or not executable)
-// is skipped and the scan continues to later lines.
+// absolute executable file, when that line passes it only the caller's arguments;
+// otherwise undefined (the resolved path stands). The read is capped at
+// MAX_SCRIPT_BYTES, so a large PATH-resolved executable is never pulled fully into
+// memory just to find an exec line. A line whose target is not a literal absolute
+// executable (relative, bare, variable-expanded, or not executable) is skipped and
+// the scan continues to later lines.
 function execHopTarget(path: string): string | undefined {
   let text: string;
   let fd: number | undefined;
@@ -77,7 +83,7 @@ function execHopTarget(path: string): string | undefined {
       continue;
     }
     if (isAbsolute(target) && isExecutableFile(target)) {
-      return target;
+      return PASSES_ARGUMENTS.test(rawLine.slice(match[0].length)) ? target : undefined;
     }
   }
   return undefined;
@@ -90,6 +96,13 @@ function execHopTarget(path: string): string | undefined {
 // the one wrapper hop described above. Throws SchemaInvalidError when nothing
 // executable resolves — fail closed, never the bare name.
 export function resolveAgentPath(agent: string, pathDirs: readonly string[]): string {
+  const resolved = resolveExecutablePath(agent, pathDirs);
+  return execHopTarget(resolved) ?? resolved;
+}
+
+// The same lookup without the wrapper hop, for a command that must run through its own
+// wrapper (the realm CLI in the forced command).
+export function resolveExecutablePath(agent: string, pathDirs: readonly string[]): string {
   if (agent === "" || agent.includes("\0") || agent.includes("\n") || agent.includes("\r")) {
     throw new SchemaInvalidError("agent must be a bare command name or an absolute path");
   }
@@ -113,5 +126,5 @@ export function resolveAgentPath(agent: string, pathDirs: readonly string[]): st
   if (resolved === undefined) {
     throw new SchemaInvalidError("agent executable could not be resolved");
   }
-  return execHopTarget(resolved) ?? resolved;
+  return resolved;
 }

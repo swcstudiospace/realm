@@ -14,7 +14,8 @@
 import { StringDecoder } from "node:string_decoder";
 import { RealmError } from "../core/errors.js";
 import { packageVersion } from "../core/package-version.js";
-import type { ToolDispatcher, ToolOutcome } from "../tools/dispatch.js";
+import { presentOutcome, type PresentedOutcome } from "../mcp/present.js";
+import type { ToolDispatcher } from "../tools/dispatch.js";
 
 // The ACP generation Realm speaks (docs/integration/acp.md Q5, P5-D10).
 export const ACP_PROTOCOL_VERSION = 1 as const;
@@ -188,9 +189,9 @@ async function handleLine(
       send(failure(id, INVALID_PARAMS, "_realm/tool params must carry a tool map"));
       return;
     }
-    let outcome: ToolOutcome;
+    let outcome: PresentedOutcome;
     try {
-      outcome = await dispatcher.call(params["tool"]);
+      outcome = presentOutcome(await dispatcher.call(params["tool"]));
     } catch (error: unknown) {
       if (error instanceof RealmError) {
         // The catalogue code travels in the reply data and in the message (G-08).
@@ -231,18 +232,37 @@ export async function runAcpAgent(options: AcpAgentOptions): Promise<void> {
   // The adapter decodes locally, so the caller's stream keeps its encoding and mode.
   const decoder = new StringDecoder("utf8");
   let buffer = "";
+  // A client that closed its end of the output takes no more replies: reading stops, so the caller can tear down.
+  const outputState = { failed: false };
+  output.on("error", () => {
+    if (outputState.failed) {
+      return;
+    }
+    outputState.failed = true;
+    diagnose("realm acp agent output stream failed");
+    const stream: NodeJS.ReadableStream & { destroy?: () => void } = input;
+    stream.destroy?.();
+  });
   try {
     for await (const chunk of input) {
       buffer += decodeChunk(chunk, decoder);
       const parts = buffer.split("\n");
       buffer = parts.pop() ?? "";
       for (const part of parts) {
+        if (outputState.failed) {
+          return;
+        }
         await handleLine(part, dispatcher, send, diagnose);
       }
     }
     buffer += decoder.end();
     if (buffer.replace(/\r$/, "").trim() !== "") {
       await handleLine(buffer, dispatcher, send, diagnose);
+    }
+  } catch (error: unknown) {
+    // Destroying the input ends the read with an error of its own; only that one is expected here.
+    if (!outputState.failed) {
+      throw error;
     }
   } finally {
     diagnose("realm acp agent stdin closed");

@@ -58,8 +58,8 @@ request is refused; at the cap with nothing to evict the request fails closed wi
 
 The room is destroyed and its copy removed on success, on a failing or timed-out command and on a failed start. A
 teardown that cannot be proven fails the call with `CLEANUP_FAILED` and issues no receipt; the cap slot stays held as
-unproven until the daemon's next start reaps it. A daemon that crashes mid-room leaves the room adopted as an ordinary
-session whose workspace is under `.realm-clean-rooms`; `realm down --workspace <that path>` ends it. A stage that
+unproven until the daemon's next start reaps it. A daemon that crashes mid-room leaves a room that the next start never adopts: the reap removes it.
+A stage that
 outlives its 120 s bound fails the call with `TOOL_TIMEOUT`; the copy it finishes later is removed when the stage settles,
 and the daemon start removes any `.realm-clean-rooms/*` copy that no adopted or kept session owns, before it serves.
 
@@ -98,6 +98,7 @@ own exec calls land in the room's session audit file under its sandbox session i
 - `git archive` honours the repository's `export-ignore` attributes and rewrites `export-subst` ones (from the committed
   `.gitattributes` and from `.git/info/attributes`, which a builder with write access to the repository can set), so a ref
   verifies the files the archive includes, as rewritten; the receipt's archive digest names that content.
+- The archive is taken under the daemon's own git configuration: the workspace's `.git/config`, and any filter driver it defines, is not in force; a filter it configures counts as required, so a file under it that no host driver can produce fails the archive. A repository with object alternates, with a local `include.path`, `includeIf.*`, `extensions.worktreeConfig` or enabled `commit.gpgsign`, or whose `.git` leads outside the bound root (other than a registered linked worktree), is refused.
 - A checkpoint-sourced receipt is not a pristine-tree claim; use `--gate` for that.
 - A git archive is held in memory up to 128 MiB and a checkpoint copy runs under the checkpoint library's own bounds.
 - The command is bounded by the exec path's 30 s, so long test suites do not fit; split them or run them in a bound session.

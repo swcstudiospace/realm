@@ -118,11 +118,16 @@ export async function syncDirectory(dir: string): Promise<void> {
 
 // Publishes the manifest of a snapshot whose tree is already durable: temporary file, sync, rename, then the checkpoint
 // directory and its parent are synced. The caller bounds the call.
-export async function writeManifestDurably(checkpointDir: string, manifest: CheckpointManifest): Promise<void> {
+export function writeManifestDurably(checkpointDir: string, manifest: CheckpointManifest): Promise<void> {
+  return writeManifestBytesDurably(checkpointDir, `${JSON.stringify(manifest, null, 2)}\n`);
+}
+
+// writeManifestDurably for a manifest copied byte for byte from another checkpoint, so its content digest is unchanged.
+export async function writeManifestBytesDurably(checkpointDir: string, bytes: string | Uint8Array): Promise<void> {
   const temp = join(checkpointDir, `${MANIFEST_FILE}.tmp-${randomBytes(8).toString("hex")}`);
   const handle = await open(temp, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, PRIVATE_FILE_MODE);
   try {
-    await handle.writeFile(`${JSON.stringify(manifest, null, 2)}\n`, "utf8");
+    await handle.writeFile(bytes);
     await handle.sync();
   } finally {
     await handle.close();

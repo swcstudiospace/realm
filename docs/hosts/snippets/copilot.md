@@ -34,7 +34,7 @@ Each command prints one JSON line. `install` and `uninstall` print `{ id, status
 of `planned`, `installed`, `noop` or `removed` and each action `{ path, action, bytes }` (`path` relative to the config
 home, no content). `status` prints `{ id, status, entries, launch }`: each entry is a path and one of `ok`, `drifted`
 (the file parses and the owned entry differs or is absent), `missing` (the recorded file is gone) or `unreadable` (a
-symlink, a file over 1 MiB, invalid UTF-8, or JSON that does not parse, which includes JSON with comments); `launch` is
+symlink, a JSON file over 16 MiB, invalid UTF-8, or JSON that does not parse, which includes JSON with comments); `launch` is
 `on-path` or `not-on-path` and says whether `realm` resolves on the `PATH` that `realm host status` sees, which is not
 necessarily Copilot's own.
 
@@ -91,7 +91,7 @@ list` and `copilot mcp get realm` are the host's own checks; they parse the file
   says `unreadable`). Realm's JSON engine is strict, although Copilot itself reads a file with `//` comments. Either run
   `copilot mcp add realm -- realm mcp --host copilot` (which rewrites the file and drops the comments) or move the
   comments out and run the install again.
-- A file over 1 MiB, invalid UTF-8, or a symlink on the path is refused. A change while the command runs is
+- A JSON file over 16 MiB, invalid UTF-8, or a symlink on the path is refused. A change while the command runs is
   `concurrent-change`: run it again.
 - A drifted entry (edited by hand or normalised differently by a newer Copilot, open question OQ-25-10) makes `realm host
   uninstall copilot` refuse rather than guess: edit `mcpServers.realm` back to the fence above or delete it, then

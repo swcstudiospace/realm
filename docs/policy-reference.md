@@ -117,6 +117,13 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   parent of the approved workspace is refused, because the sandbox would reach
   sibling directories the policy never approved: pin the project directory,
   not its parent. A path that cannot be resolved is refused the same way.
+- **Bind-mounted aliases:** when a path the `realm` CLI is given (`--workspace`
+  or its working directory) lies under a second mount of `config.json`'s
+  `workspaceRoot`, the CLI spells it through `workspaceRoot` before it does
+  anything else (`spellThroughAnchor`, `src/fs/root.ts`): the same directory by
+  device and inode is one workspace with one session. This renames a path and
+  widens nothing; `realm ssh-session`, `checkpoint` and `reset`, and the Omp
+  extension, still take the path as given.
 - **Breadth (residual R7):** the loader accepts any absolute directory, including the filesystem root `/`. A root of `/` places every host path inside a policy root, so the bind check no longer narrows the workspace. Keep each root as narrow as the project needs. No breadth refusal is implemented; the Phase 7 security review records R7 as an open residual (`.planning/milestones/v1.0-phases/07-policy-reference-and-security-review/07-SECURITY-REVIEW.md`, section 6).
 - **Enforced by:**
   - Startup bind: `createRealmHandle` (`src/realm/compose.ts`) calls
@@ -160,6 +167,17 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
     `ListOptions.credentialAllow`), and `write`
     (`writeWorkspaceFile`, `src/tools/workspace.ts` → `lockedWrite`, `src/fs/write.ts`, plus the
     pre-lock `writeTargetOf` check in `src/tools/workspace.ts`).
+
+## File tool limits
+
+These are constants, not policy keys.
+
+- `write` and `edit` refuse a target that is, or is below, a `.git` entry (`POLICY_DENIED`, after symlink resolution), so
+  file tools cannot change the repository metadata that the host-side `git` tool reads.
+- `read`, `edit` and `write` refuse a file over 64 MiB (`POLICY_DENIED`).
+- `list` descends to the requested `depth` (0 and 1 both list the directory itself). Nested entries are named by their
+  path below the listed directory. Symlinks are not followed and credential directories are not descended. At most 1000
+  entries are returned, shallower levels first; `truncated` is `true` when the listing is incomplete.
 
 ## `egressAllow`
 
@@ -226,6 +244,17 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   of `exec` is accepted. The `SHELL_NOT_ALLOWED` reason says to set
   `shellEnabled` to `true` or to pass that argv form. Containment comes from
   the sandbox, not from this gate.
+
+## `allowUnrestrictedUnixSockets`
+
+- **Type:** `boolean`; no default (`src/core/policy.schema.json`, `Policy.allowUnrestrictedUnixSockets`).
+- **Effect:** `realm ssh-session` (muse-ssh) refuses with `POLICY_DENIED` on a kernel whose Landlock cannot
+  restrict unix-socket connect (ABI below 9, every kernel before Linux 7.1), because the confined agent could
+  then dial any unix socket the user can, the daemon control socket and container engine sockets included.
+  `true` accepts that reduced profile. **Such a session is not a host boundary:** the agent can run code
+  outside the confinement through those sockets (`systemd-run --user`, for example). The admission audit line
+  records `landlockConnect: false` and `hostBoundary: false`. While it is `true`, `realm grant-dir add` is refused
+  (see [`directoryGrantCeiling`](#directorygrantceiling)).
 
 ## `startupBudgetMs`
 
@@ -316,7 +345,7 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
     (`src/capability/host-identity.ts`), created on first use.
   - `ttlSeconds`: `integer`, minimum 60, maximum 86400.
   - `profiles`: an object whose keys are host ids and whose values are arrays of
-    unique capability names. The host ids are exactly the 23 entries of
+    unique capability names. The host ids are exactly the 24 entries of
     `HOST_IDS` (`src/host/types.ts`). The capability names are exactly the six of
     the `mcp-config` ceiling (`integrationCeiling`, `src/host/capabilities.ts`):
     `daemon.attach`, `fs.read`, `fs.write`, `fs.list`, `exec.argv` and
@@ -379,15 +408,41 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
     runs. A missing, expired, malformed, forged or mismatched token, or one
     that lacks the capability the call needs, is refused `POLICY_DENIED` and
     never reaches the dispatcher.
+- **Sessions of several clients:** every client instance (each daemon client
+  in a host process names a random id at attach) holds its own verified
+  session record, so two agents of one host do not supersede each other. A
+  re-attach by the same client supersedes its previous token. A session keeps
+  at most 16 records per host, and the least recently attached one is dropped
+  beyond that. Attaches that name no client id share one record. A token that
+  verifies but has no current record (superseded, dropped, closed, or issued
+  before a daemon restart) is refused `POLICY_DENIED` with the cause code
+  `CAPABILITY_SESSION_STALE`; the daemon client then attaches again and sends
+  the call once more (nothing had run). Under `auth: "siws"` a session holds
+  one record per host instead: a signed attach supersedes every client's
+  earlier token, so re-attaching revokes a token that leaked.
+- **A leaked token under label auth:** a re-attach by another client leaves it valid until it expires (`ttlSeconds`,
+  an hour by default). `realm host token rotate --revoke-previous` revokes every token at once; restart running hosts
+  afterwards.
+- **Renewal:** the client renews 120 seconds before expiry and keeps using the
+  held token, for as long as it is valid, if the renewal fails.
+- **Audit bound:** attach lines and refusal lines are bounded separately per
+  session and host (a burst of 60, one more per second). An attach over its
+  bound is refused; a refusal over its bound is still refused and only its
+  line is dropped and counted.
 - **What it does not do:** it gives no defence against a process of the same
   user that can read the token or the key file: any such process can reach the
   control socket, attach as any host, or mint a token from the key. It is not
   an authentication of the host: the daemon cannot tell the real host from a
   process that says it is that host, so the token is a signed label that is
   verified on every call. It does not identify a model or a prompt, and it
-  does not protect the sandbox, which never receives a token. It adds no
-  error code: every token refusal is `POLICY_DENIED`. See Q10 of
-  `docs/integration/mcp.md`.
+  does not protect the sandbox, which never receives a token. Every token
+  refusal is `POLICY_DENIED`, and only the stale-session case above carries a
+  cause code. See Q10 of `docs/integration/mcp.md`.
+- **Profiles are not a boundary by default:** this is deliberate. A host with no
+  entry in `profiles` gets every capability, and under `auth: "label"` the
+  daemon accepts whatever host name a client claims, so a profile restricts
+  only a client that names that host. `profiles` is least privilege and audit
+  attribution for cooperating hosts, not containment of a same-user process.
 
 ## `gitCredentials`
 
@@ -423,6 +478,10 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   answered with the credential. Any refusal reaches the sandbox as "no
   credential" with no code, and git falls through exactly as if no helper existed. `store` and `erase`
   do nothing.
+  - A relay child that exits or does not start is started again. After five such failures in a row the
+    relay is held: the daemon keeps restarting it, with a delay that doubles from 30 seconds to 5
+    minutes, logs `git_relay.held`, and `realm status` carries `gitRelay` (`state: "held"`, `restarts`)
+    until it stays up again.
   - The credential is never written to disk: not in the sandbox (the helper and relay hold it in
     memory and the helper's stdout to git), not on the host (the daemon holds it in a local variable).
     It is never logged. The audit chain gets an admission and a result line per request with the tool
@@ -586,10 +645,12 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
     1024.
   - `pids`: `integer`, 32 to 512. The container's process limit; the profile's limit is 512.
   - `diskMb`: `integer`, minimum 1. The session's footprint in MiB: the logical bytes under its workspace plus the
-    bytes under its checkpoint directory (`sessionFootprintBytes`, `src/budgets/footprint.ts`), so build output and
-    anything an `exec` writes into the workspace count, and so does every snapshot of it. It does not bound the
-    sandbox's own writable layer in container storage (no container storage quota is set) or the tmpfs the
-    hardening profile caps.
+    bytes of its `/scratch` volume and under its checkpoint directory (`sessionFootprintBytes`,
+    `src/budgets/footprint.ts`), so build output and anything an `exec` writes into the workspace or `/scratch` count,
+    and so does every snapshot of the workspace. A link counts as itself, not as its target. A directory that cannot be
+    read fails the measurement (`POLICY_DENIED`) instead of counting as empty; the disk monitor alone judges the readable
+    remainder and logs `budget.disk_unreadable`. It is a budget on further calls, not a storage quota: no container
+    storage quota is set, and the tmpfs mounts the hardening profile caps are not counted.
   - `execWallMs`: `integer`, 1000 to 28000. The wall clock of one `exec` or `run_code` call: it narrows the
     runner deadline, and so the in-sandbox watchdog built from it, below the dispatcher's 28 s.
   - `writeBytesPerMin`: `integer`, minimum 1024. The bytes the workspace write handler accepts in a rolling
@@ -614,9 +675,10 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
     again after it has fallen back below the soft threshold, so a status poll cannot flood the audit log.
   - The disk footprint is observed by the daemon's disk monitor every 60 seconds for each active session whose
     budgets set `diskMb` (`src/budgets/disk-monitor.ts`, bound in `src/daemon/budget-wiring.ts`); a `status` poll is
-    not what drives it. An observation is a walk of the workspace and checkpoint trees, bounded at 60 seconds, and
-    a session whose walk is still running is skipped. The write refusal reads the last observation, so it is at most
-    one interval stale.
+    not what drives it. An observation is a walk of the workspace and checkpoint trees; a tick waits at most 60 seconds
+    for the walk and logs a longer one, whose result still reaches the gate when it finishes. A session whose walk is
+    still running is skipped. The write refusal reads the last completed observation, stale by at most one interval
+    plus the duration of one walk.
   - Forecast: when the observations of the last ten minutes (at least 30 seconds apart) trend upward and would
     reach `diskMb` within 15 minutes at the observed rate, one `realm.budget.forecast` event and one audit line (tool
     `budget.forecast.diskMb`, outcome `ok`) are emitted before the limit is crossed, once per rise: the forecast is
@@ -666,8 +728,8 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
     a phase; reading the phase never needs one) must also present a binding receipt, as `realm preflight` issues it
     (`realm confinement phase --to <phase> --receipt <receipt file>`, the frame member `bindingReceipt`), on top of the
     lease fence and the capability token. The daemon verifies it as every phase seam does
-    (`src/daemon/switch-receipt.ts`): signed by the daemon's anchor key, naming this workspace, session and the supported
-    host, inside its window with the 30 s leeway, naming the session's binding instance as it is now (a down and up, a
+    (`src/daemon/switch-receipt.ts`): signed by the daemon's anchor key, naming this workspace and session, carrying its host's
+    check set, inside its window with the 30 s leeway, naming the session's binding instance as it is now (a down and up, a
     reap, a reset recreate or a lease fence since issuance supersedes it), recorded in the daemon's own issuance register
     (a receipt the issuer has no record of is refused, and one older than its ttl plus the leeway on the monotonic clock
     is expired whatever the wall clock reads), and the session active. A switch with no
@@ -802,6 +864,11 @@ denied from then on in the daemon's own decisions (the credential broker), but n
 refusal is audited as the same pair. A request for the phase already in force changes nothing. A policy with no
 overlay has no phases: `egress-phase` is refused with `POLICY_DENIED` and egress behaves as before.
 
+A running sandbox is held to the session's egress ceiling (`egressAllow` plus the live break-glass egress grants). One
+created with a destination outside it (a grant that ended, or a policy tightened before a daemon restart) is stopped at
+its next health probe (removed with its sandbox if the stop fails), is refused on re-attach, and is replaced by the next create. A sandbox whose written policy document cannot be read or does not parse is stopped and refused the same way; while the document stays unreadable, the next create is refused with `SCHEMA_INVALID`. A create also replaces a labelled
+sandbox that was built from different rules.
+
 Limit: OpenShell 0.1.5 has no verb that Realm uses to change the network policy of a running sandbox (OQ-P4-10:
 egress is fixed at create, and live `openshell policy set` is a separate owner decision). A switch therefore governs
 the daemon's own egress decisions at once and the policy of the next sandbox create; it does not rewrite a running
@@ -851,9 +918,14 @@ enforcement point:
 - `paths`: the workspace file handlers (`read`, `list`, `write`, `edit`) canonicalise the target (symlinks resolved, a file the
   call would create judged by where it would land) and refuse one outside the real path of every phase path with
   `POLICY_DENIED`, before any audit line. A phase path that does not exist admits nothing.
+- `paths` and `git`: when the scope does not cover the workspace root, `status`, `checkout` and `pull` act on the whole
+  tree and are refused `POLICY_DENIED`. `diff` shows only the admitted changed files, and `add` and `commit` refuse the
+  whole call if any file they would record is outside the scope. A path with pathspec magic is `SCHEMA_INVALID`.
+  `log`, `branch_list`, `branch_create`, `fetch` and `push` are not path-scoped.
+- `paths` and `kb_search`: files outside the scope are neither searched nor reported.
 
-Known limit: `paths` scope the four file tools only. An `exec`, `run_code` or `git` call acts on the sandbox or the bound
-workspace as a whole, so it is held back by the phase's `tools` list (`exec.argv`, `exec.shell`, `fs.write`), not by `paths`; a
+Known limit: `paths` scope the file tools, `git` and `kb_search` only. An `exec` or `run_code` call acts on the sandbox as a
+whole, so it is held back by the phase's `tools` list (`exec.argv`, `exec.shell`, `fs.write`), not by `paths`; a
 path scope is not containment against a process the phase may start. As with egress, the scopes govern the daemon's own
 decisions; a sandbox that is already running keeps its create-time network policy (see above).
 
@@ -978,23 +1050,22 @@ resolves them), so an overlay root that is a symlink leading outside every base 
     key can lower the pool, it cannot raise the cap, and a value above the cap's current maximum is refused
     by the schema. Raising the cap itself is an owner decision and is not a policy key.
   - `maxAgeMs`: `integer`, minimum 1000, maximum 3600000. How long a slot's readiness evidence stays
-    valid. An older slot is never claimed; the daemon rotates it out and fills a fresh one.
+    valid. An older slot is never kept; the daemon rotates it out and fills a fresh one.
 - **Default:** `{ "size": 0, "maxAgeMs": 300000 }`. Off. A policy with no `warmPool` key, a missing policy
   file and an object with only `maxAgeMs` all load with `size` 0, so a daemon started on an existing
   policy keeps no pool.
 - **Effect:** with `size` above 0 the daemon probes the container platform in the background and records
   up to `size` warm slots (`<stateDir>/warm/w<12 hex>.json`, mode 0600) while the daemon's one admission
   ledger has free capacity. Warm and bound sandboxes share that ledger, so together they never exceed
-  the session cap. A new session's `up` claims one fresh slot, exactly once, and reuses the slot's proven
-  platform readiness instead of probing again (a claim skips one probe and nothing more).
+  the session cap. A new session's `up` consumes no slot and probes the platform itself on every bind.
   A bound request that meets the cap evicts a warm slot before it is refused, and there is no wait queue.
-  With `size` 0 a pool that holds no slot claims, evicts and fills nothing without reading `<stateDir>/warm`,
+  With `size` 0 a pool that holds no slot evicts and fills nothing without reading `<stateDir>/warm`,
   but the listing the admission ledger counts always reads it: a slot file any process writes there counts
   against the cap, and an unreadable warm directory fails the admission closed (the startup adopt also
-  reads it, so it fails the start too; `docs/warm-pool.md`). Slots beyond `size` are removed at start, at the next replenishment and at the
-  next claim; until one of those runs, the pool can list, and the ledger count, more than `size` slots
+  reads it, so it fails the start too; `docs/warm-pool.md`). Slots beyond `size` are removed at start and at the
+  next replenishment; until one of those runs, the pool can list, and the ledger count, more than `size` slots
   (for example after an extra file appears in the directory). A slot dated ahead of the clock by more than 30 s is
-  expired; one within 30 s counts as age 0, so a claimed slot's evidence can be up to `maxAgeMs` plus 30 s
+  expired; one within 30 s counts as age 0, so a kept slot's evidence can be up to `maxAgeMs` plus 30 s
   old. See `docs/warm-pool.md` for what a slot is and the limits of the design.
 - **What it does not do:** a slot holds no container, no workspace and no token. It does not make
   `up` faster by pre-creating a sandbox, because the compute driver binds a sandbox's workspace at
@@ -1088,7 +1159,8 @@ proof states what Realm found, not who issued it.
     request or approval is audited as the same pair.
 - **Limits:** the pinned OpenShell CLI has no verb to change the network policy of a running sandbox (OQ-P4-10), so an
   egress grant governs the daemon's own egress decisions at once and the policy of the next sandbox create, not a
-  running sandbox; a path grant governs which workspaces may be bound, and a session already bound under an expired
+  running sandbox. A running sandbox created with a grant since ended or revoked is stopped at its next health probe
+  and replaced at the next create. A path grant governs which workspaces may be bound, and a session already bound under an expired
   grant keeps its workspace until `realm down`. A process of the same user as the daemon can call the approve method
   on the control socket: the control is that no host capability token and no tool reaches it, not a defence against a
   process that can open the socket (compare `docs/integration/mcp.md`, Q10). The uid in the audit line is not an
@@ -1096,6 +1168,67 @@ proof states what Realm found, not who issued it.
 - **Enforced by:** `breakGlassConfigOf`, `parseBreakGlassGrant`, `ceilingAllows`, `statusAt` and `widenPolicy`
   (`src/core/break-glass.ts`), `BreakGlass` (`src/daemon/break-glass.ts`), `runBreakGlass` and `runBreakGlassApprove`
   (`src/daemon/break-glass-control.ts`), `BreakGlassStore` (`src/session/break-glass-store.ts`).
+
+## `directoryGrantCeiling`
+
+- **Type:** object with `maxGrantsPerSession` (integer, 1 to 16), `standingAllowed` (boolean) and `maxTtlSeconds`
+  (integer, 1 to 2592000), and no other key (`src/core/policy.schema.json`; read through
+  `directoryGrantCeilingOf`, `src/core/directory-grants.ts`).
+- **Default:** a policy with no key loads under `maxGrantsPerSession` 4, `standingAllowed` false and `maxTtlSeconds`
+  86400. A key that is present names all three members; anything else is `SCHEMA_INVALID`. The key bounds directory
+  grants and does not switch them on or off.
+- **Effect:** bounds what the owner may grant one session beyond its workspace root. The policy file is never edited;
+  records live in `<state dir>/grants/<session id>.json` (directory 0700, file 0600, atomic writes).
+- **Commands** (each takes `[--workspace <absolute path>]`, default the working directory):
+  - `realm grant-dir add --path <absolute dir> --reason <text> [--scope read-only|read-write] [--ttl <seconds> | --standing]`
+    grants the directory and everything under it. The default scope is read-only and the default lifetime is the
+    session. `--reason` is one line of printable ASCII.
+  - `realm grant-dir list` prints the session's records with the status that holds now; `status` prints the ceiling
+    and the active and finished counts.
+  - `realm grant-dir revoke <grant-id>` ends a grant.
+
+  `add` and `revoke` are refused with `POLICY_DENIED` unless stdin is a terminal. A session cannot request a grant.
+  Exit 0, 1 on a refusal (the code on stderr), 2 on a usage error.
+- **Lifetimes:** a session grant expires at most `maxTtlSeconds` after granting and is retired by `realm down`. A
+  `--ttl` above `maxTtlSeconds` is refused. A `--standing` grant outlives the session and needs `standingAllowed`
+  true.
+- **What `add` refuses:** a path that is not a directory; `/`; a directory that contains the workspace root; one that
+  overlaps the state directory, the policy file, the control socket, the configured `secretRoot` or
+  `sandboxStateRoot`, the Muse configuration directory, the agent state directory or the agent bin directory, or
+  `/run/user` or `/run/podman`, where service sockets listen; one that overlaps an active grant (revoke that one first); more than
+  `maxGrantsPerSession` active grants; and any grant while the policy sets `allowUnrestrictedUnixSockets` to `true`,
+  because a muse-ssh session could then dial the daemon socket. `revoke` under that setting needs a single-use proof
+  file that `realm grant-dir revoke` writes in the state directory, which a confined session cannot.
+  A directory inside the workspace root widens nothing: the file tools give it no `grants/<id8>/` path.
+  A grant is pinned to the directory's device and inode: a different directory swapped into the path is not granted.
+- **Using a grant:**
+  - The file tools and `git` reach it as `grants/<id8>/<path>`, where `<id8>` is the first eight characters of the
+    grant id. A write through a read-only grant is `POLICY_DENIED`. So is every `git` operation, reads included, on a
+    grant tree that any read-only grant overlaps (host git writes the repository even to read it), and on a grant whose
+    `.git` is a file, as in a linked worktree or submodule (its repository lies outside the granted directory). One `git`
+    call names one root: mixing grants, or a grant and the workspace, is refused.
+  - A sandbox built while the grant is active mounts it at `/grants/<directory name>-<id8>` at the grant's scope.
+  - `realm ssh-session` adds it to the confined session's Landlock rules (`docs/integration/muse-ssh.md`).
+  - Rollback does not reach a granted directory: a write through a grant captures no pre-image, so a plan stops there.
+- **Revocation and expiry:** the tool router stops resolving the prefix at once. A confined session or a sandbox that
+  already holds the directory keeps it until it exits or is next built, because Landlock rules are immutable and
+  mounts of a live container are not changed.
+- **Control methods:** `directory-grants` (`op` `list` or `status`) widens nothing. `directory-grants-admin` (`op`
+  `add` or `revoke`) requires the owner key from `<state dir>/grants/owner.key` and refuses a frame that carries a
+  capability `token`; it has no capability mapping, is not a tool, and the muse-ssh broker does not forward it.
+- **Audit:** every grant, revocation and expiry is a line pair `grant-dir.<grant|revoke|expire>.begin` and `.end`,
+  joined by one correlation id; `path` names the grant id, directory, scope, uid and lifetime, and `sha256` is the
+  record digest. A tool call routed to a grant carries `root: <grant id>`. The muse-ssh admission line carries
+  `grants` (id, path, scope, lifetime kind), `grantsDeduped` (ids not applied, for example inside the workspace root)
+  and `grantsUnreadable: true` when the store could not be read, in which case the session gets no grants. An
+  unreadable store widens nothing.
+- **Residual limits:** the owner key is readable to any process of the same user, a confined muse-ssh session
+  included (its rules leave the file system readable). The key and the terminal check do not stop such a process when
+  it can also reach the control socket; for a confined session the broker and the unix-socket CONNECT restriction do.
+  The uid on a line is not an authenticated identity.
+- **Enforced by:** `src/core/directory-grants.ts`, `DirectoryGrants` (`src/daemon/directory-grants.ts`),
+  `src/daemon/directory-grants-control.ts`, `src/session/directory-grant-store.ts`, `src/tools/grant-route.ts` and
+  `src/cli/grant-dir.ts`.
 
 ## `crews`
 
@@ -1158,6 +1291,7 @@ Keys (`ACCEPTED_KEYS`, `src/runtime/config.ts`). The key set is closed, and any 
 - `workspaceRoot` (required): an absolute path.
 - `secretRoot` (optional): an absolute path, the directory that holds per-sandbox secret directories. When omitted it is `<stateDir>/secrets`, derived by `runtimeRootsOf` (`src/runtime/config.ts`).
 - `sandboxStateRoot` (optional): an absolute path, the directory that holds per-sandbox state. When omitted it is `<stateDir>/sandboxes`.
+- `maxSessions` (optional): an integer from 1 to 64, the most sessions the daemon admits at once on this host. When omitted the hardening profile's aggregate budget decides (10). The per-sandbox limits stay the profile's; the policy key `budgets` can tighten them.
 - Retired keys: `andaUrl` was removed in the 0.4 release line with the Anda bridge. A `config.json` that still has it is refused with `SCHEMA_INVALID`, like any key outside the list above, and the CLI prints the line "andaUrl was removed in the 0.4 release line, with the Anda bridge: delete it from config.json". To migrate, delete the key. Nothing replaces it: a session is `active` once its container runs, and `exec` and `write` are refused only in the states that were already refused.
 
 An explicit `secretRoot` or `sandboxStateRoot` that equals, contains or lies inside the other explicit root or `workspaceRoot` is refused when the file loads (`SCHEMA_INVALID`). That check is lexical; the doctor's `runtime-roots` item also checks the effective (derived) roots.
@@ -1183,7 +1317,7 @@ Example. The digest is a placeholder of 64 zeros. It is not a real image, and th
 
 ## realm init
 
-- Syntax: `realm init --image <name@sha256:64-hex-digest> [--workspace <absolute path>] [--state-dir <absolute path>]`. It runs before any config is read, because it writes the config. Each flag may appear once; an unknown flag, a repeated flag or a missing value is a usage error (exit 2).
+- Syntax: `realm init --image <name@sha256:64-hex-digest> [--workspace <absolute path>] [--state-dir <absolute path>] [--hosts]`. It runs before any config is read, because it writes the config. Each flag may appear once; an unknown flag, a repeated flag or a missing value is a usage error (exit 2).
 - `--image` is required. Realm does not look up a digest: pass the digest the driver runs (`REALM_DRIVER_SANDBOX_IMAGE`). A tag-only or malformed reference is refused, by the same rule as the runtime configuration loader.
 - `--workspace` defaults to the current directory. It must be an existing directory owned by this account; a symbolic link and `/` are refused.
 - `--state-dir` defaults to `$XDG_STATE_HOME/realm` when `XDG_STATE_HOME` is absolute, else `$HOME/.local/state/realm`. When neither base is absolute and the flag is absent, init refuses.
@@ -1199,6 +1333,7 @@ Example. The digest is a placeholder of 64 zeros. It is not a real image, and th
   - an existing config directory that is not an account-owned real directory, or a missing or non-directory parent;
   - a state directory inside the workspace (`POLICY_DENIED`), a workspace inside the state directory, or a config file inside the workspace;
   - a daemon socket path over 107 bytes (the control socket, the channel control socket or the ssh socket): pass a shorter `--state-dir`.
+- Host entries are opt-in. Without `--hosts`, init writes no host configuration (register hosts later with `realm host setup`). With `--hosts`, init registers Realm with every detected host among `muse-code`, `claude`, `codex`, `grok-build`, `hermes` and `omp`, one stderr line per host; a host that fails does not fail init. The entries launch the bare command `realm`, so `--hosts` is refused (`POLICY_DENIED`, nothing written) unless an executable `realm` is in an absolute `PATH` directory.
 - Output: on success, one JSON line on stdout with `config`, `policy`, `stateDir` and `mode` (`"fail-closed"`). A refusal prints its catalogue code on stdout and the reason on stderr.
 - Does not provision Podman, the OpenShell gateway, the host supervisor, the compute driver or the image. Those are outside this repository (`docs/integration/openshell.md`). Init does not check for them, and `realm up` still needs them.
 - Exit codes: 0 written; 1 a catalogue-coded refusal or write failure; 2 usage.

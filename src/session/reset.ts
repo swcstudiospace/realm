@@ -15,6 +15,9 @@
 //             preserved scratch are unchanged, and a new binding receipt is issued and accepted;
 //   commit    append the `reset` lineage node, issue the reset receipt, close the audit pair.
 //
+// A fresh run first asks whether the host's side of the binding is live, and is refused (RESET_REFUSED) when it is not: verify
+// could not issue its receipt, after the sandbox had already been destroyed.
+//
 // The stop precedes the snapshot (the checkpoint library refuses to snapshot or restore a running sandbox), and the restore
 // follows the recreate (only the fresh sandbox's start can change the workspace). Any failure at or after the first step
 // triggers the rollback: stop whatever runs now, put the workspace back from the pre-reset snapshot when its digest differs
@@ -118,10 +121,13 @@ export interface ResetPorts {
   readonly readFacts: () => Promise<ResetFacts>;
   // The scratch items the operator marked preserved, each with the sha256 of its content.
   readonly readScratch: (sessionId: string) => Promise<readonly ScratchItem[]>;
+  // Whether the host's side of the session's binding is live now (the designated broker, or a live attach of the host),
+  // whatever the sandbox's state. Read-only. A fresh run asks before its first effect.
+  readonly bindingReachable: (sessionId: string) => Promise<boolean>;
   // Issues a binding receipt through the preflight service (src/cli/preflight.ts); a failed evaluation rejects.
   readonly issueBindingReceipt: (workspaceRoot: string, sessionId: string) => Promise<BindingReceipt>;
   // The facts the receipt verdict needs besides the receipt itself: whether the seam accepts the receipt's binding as live now
-  // (the preflight `--verify` path re-evaluates the daemon session and the designated broker), and the verifier's own authority
+  // (the preflight `--verify` path re-evaluates the daemon session and the host's binding), and the verifier's own authority
   // (the key it trusts and the session's binding instance now).
   readonly bindingPresentation: (receipt: BindingReceipt) => Promise<{ readonly live: boolean; readonly authority: ReceiptAuthority }>;
   readonly checkpoints: ResetCheckpointOps;
@@ -449,6 +455,10 @@ async function runLocked(deps: ResetDeps, sessionId: string, confirm: string): P
   }
   const { inventory } = outcome;
   if (inventory.digest !== confirm) {
+    throw makeRealmError("RESET_REFUSED");
+  }
+  // Verify issues a binding receipt after the sandbox is destroyed: a binding that cannot be had is refused before that.
+  if (!(await within(() => deps.ports.bindingReachable(sessionId), ctx.bounds.readMs))) {
     throw makeRealmError("RESET_REFUSED");
   }
   const sandboxWasActive = await within(() => deps.ports.sandboxActive(sessionId), ctx.bounds.readMs);

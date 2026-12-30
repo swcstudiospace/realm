@@ -49,6 +49,11 @@ interface PresenceWriteDeps {
 interface PresenceReadOptions {
   readonly isAlive?: (pid: number) => boolean;
   readonly readTimeoutMs?: number;
+  // Counts, as live or stale, only valid markers of this session whose attach is "attached"; the other valid markers are left
+  // out of the counts. Unreadable markers are still counted.
+  readonly attachedSessionId?: string;
+  // The same filter over every session: only valid markers whose attach is "attached" are counted as live or stale.
+  readonly attachedOnly?: boolean;
 }
 
 // True while the process exists. EPERM means it exists but belongs to another user; ESRCH and anything else mean it is gone.
@@ -78,7 +83,7 @@ function isAttach(value: unknown): boolean {
 }
 
 // Whether a parsed value is exactly one presence record, with its pid equal to the one in its file name.
-function isRecordFor(parsed: unknown, pid: number): boolean {
+function isRecordFor(parsed: unknown, pid: number): parsed is PresenceInput {
   if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
     return false;
   }
@@ -200,8 +205,14 @@ export function removePresence(stateDir: string, hostId: HostId, pid: number): v
   }
 }
 
-// One marker: "live" or "stale" for a valid record, "unreadable" for anything else. Never throws for content.
-async function classify(path: string, pid: number, isAlive: (pid: number) => boolean): Promise<keyof PresenceCounts> {
+// One marker: "live" or "stale" for a valid record, "unreadable" for anything else, undefined for a valid record the
+// attachedOnly or attachedSessionId filter leaves out. Never throws for content.
+async function classify(
+  path: string,
+  pid: number,
+  isAlive: (pid: number) => boolean,
+  { attachedSessionId, attachedOnly }: PresenceReadOptions,
+): Promise<keyof PresenceCounts | undefined> {
   try {
     const handle = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     try {
@@ -218,6 +229,11 @@ async function classify(path: string, pid: number, isAlive: (pid: number) => boo
       if (!isRecordFor(parsed, pid)) {
         return "unreadable";
       }
+      const otherSession = attachedSessionId !== undefined && parsed.sessionId !== attachedSessionId;
+      const notAttached = (attachedOnly === true || attachedSessionId !== undefined) && parsed.attach !== "attached";
+      if (otherSession || notAttached) {
+        return undefined;
+      }
       return isAlive(pid) ? "live" : "stale";
     } finally {
       await handle.close();
@@ -227,11 +243,14 @@ async function classify(path: string, pid: number, isAlive: (pid: number) => boo
   }
 }
 
-async function scan(dir: string, isAlive: (pid: number) => boolean): Promise<PresenceCounts> {
+async function scan(dir: string, isAlive: (pid: number) => boolean, options: PresenceReadOptions): Promise<PresenceCounts> {
   const names = (await readdir(dir)).filter((name) => FILE_NAME_PATTERN.test(name)).sort().slice(0, MAX_ENTRIES);
   const counts = { live: 0, stale: 0, unreadable: 0 };
   for (const name of names) {
-    counts[await classify(join(dir, name), Number.parseInt(name, 10), isAlive)] += 1;
+    const kind = await classify(join(dir, name), Number.parseInt(name, 10), isAlive, options);
+    if (kind !== undefined) {
+      counts[kind] += 1;
+    }
   }
   return counts;
 }
@@ -256,7 +275,7 @@ export async function readPresence(stateDir: string, hostId: HostId, options: Pr
   }
   try {
     return await withTimeout(
-      scan(dir, options.isAlive ?? processAlive),
+      scan(dir, options.isAlive ?? processAlive, options),
       options.readTimeoutMs ?? DEFAULT_READ_TIMEOUT_MS,
       "TOOL_TIMEOUT",
     );

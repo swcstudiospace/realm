@@ -559,13 +559,13 @@ function loadHost(t: TestContext, base: string, env: Readonly<Record<string, str
 
 void test("P104: unset REALM_OMP_ENABLED with an installed boot.enabled true registers the Realm tools", (t) => {
   const host = loadHost(t, configBase(t), {}, { enabled: true });
-  assert.equal(host.tools.size, 16, "the installed setting turns the plugin on");
+  assert.equal(host.tools.size, 17, "the installed setting turns the plugin on");
   assert.ok(host.handlers.has("tool_call"), "the guard is registered");
 });
 
 void test("P104: REALM_OMP_ENABLED beats the installed setting in both directions", (t) => {
   const base = configBase(t);
-  assert.equal(loadHost(t, base, { REALM_OMP_ENABLED: "1" }, { enabled: false }).tools.size, 16, "1 turns an installed-off plugin on");
+  assert.equal(loadHost(t, base, { REALM_OMP_ENABLED: "1" }, { enabled: false }).tools.size, 17, "1 turns an installed-off plugin on");
   assert.equal(loadHost(t, base, { REALM_OMP_ENABLED: "0" }, { enabled: true }).tools.size, 0, "0 turns an installed-on plugin off");
 });
 
@@ -666,7 +666,7 @@ void test("P105: the omp-sandbox-off marker in the state directory starts the se
   assert.deepEqual(startShown(off, base).widgets, ["○ realm sandbox OFF"]);
   handlersShutdown(off);
   const on = loadHost(t, base, { REALM_OMP_ENABLED: "1", REALM_OMP_SANDBOX: "on" });
-  assert.equal(on.tools.size, 16);
+  assert.equal(on.tools.size, 17);
   assert.equal(on.handlers.has("tool_call"), true);
 });
 
@@ -902,6 +902,82 @@ void test("OMPB-07: the extension writes a presence marker after an attach and r
   assert.ok(shutdown, "the extension registers a session_shutdown handler");
   shutdown({ type: "session_shutdown" }, recordingCtx(base, statuses));
   await pollUntil(() => !existsSync(markerFile(base)), "the presence marker is removed");
+});
+
+void test("OMPB-07: a second registration in the process neither replaces the first one's marker nor removes it when it ends", async (t) => {
+  const base = scratchDir(t);
+  const project = join(base, "project");
+  const other = join(base, "other");
+  mkdirSync(project);
+  mkdirSync(other);
+  const socketPath = configure(t, base, project);
+  hostBootRecorder(t, socketPath);
+  await serveDaemon(t, socketPath, [], (request) => answeredFor(request, ACTIVE_STATUS));
+  const parent = createHost();
+  await startOmpSession(t, parent, [], project, "realm active");
+  await pollUntil(() => existsSync(markerFile(base)), "the presence marker is written");
+  const own = readFileSync(markerFile(base), "utf8");
+
+  // A subagent working in another directory: its record names another session.
+  const child = createHost();
+  await startOmpSession(t, child, [], other, "realm active");
+  await pollUntil(() => hostBoot.requests.length === 2, "the second attach settled");
+  assert.equal(readFileSync(markerFile(base), "utf8"), own, "the first registration's record stays");
+  child.handlers.get("session_shutdown")?.();
+  await pollUntil(() => hostBoot.requests.length === 3, "the second registration closed");
+  assert.equal(readFileSync(markerFile(base), "utf8"), own);
+
+  parent.handlers.get("session_shutdown")?.();
+  await pollUntil(() => !existsSync(markerFile(base)), "the last registration removes the marker");
+});
+
+void test("FF-L-5: two registrations of one process write under one session lease, released only when the last one ends", async (t) => {
+  const base = scratchDir(t);
+  const socketPath = configure(t, base, base);
+  const leaseOps: string[] = [];
+  const fences: (number | undefined)[] = [];
+  let holder: string | null = null;
+  await serveDaemon(t, socketPath, [], (request) => {
+    if (request.method === "lease") {
+      const params = request.params as { readonly op: string; readonly holder?: string };
+      leaseOps.push(params.op);
+      if (params.op === "status") {
+        return { result: { op: "status", lease: { ttlMs: 30_000, heartbeatMs: 10_000, hostAcquire: true } } };
+      }
+      if (params.op === "release") {
+        holder = null;
+        return { result: { op: "release", released: true } };
+      }
+      if (holder !== null && holder !== params.holder) {
+        return { error: { code: "LEASE_HELD" } };
+      }
+      holder = params.holder ?? null;
+      const grant = { sessionId: "s", holder, token: 7, ttlMs: 30_000, heartbeatMs: 10_000, acquiredAt: AT, lastHeartbeatAt: AT, expiresAt: AT };
+      return { result: { op: params.op, grant } };
+    }
+    if (request.method === "capability-attach") {
+      return { result: { mode: "off" } };
+    }
+    if (request.method === "tool") {
+      fences.push((request.params as { readonly fence?: number }).fence);
+      return { result: REFUSED_WRITE };
+    }
+    return answeredFor(request, ACTIVE_STATUS);
+  });
+  const parent = createHost();
+  await startOmpSession(t, parent, [], base, "realm active");
+  const child = createHost();
+  await startOmpSession(t, child, [], base, "realm active");
+
+  await realmWrite(child).execute("call-1", { path: "child.txt", content: "a" });
+  child.handlers.get("session_shutdown")?.();
+  await realmWrite(parent).execute("call-2", { path: "parent.txt", content: "b" });
+  assert.deepEqual(fences, [7, 7], "both registrations present the one token");
+  assert.equal(leaseOps.filter((op) => op === "acquire").length, 1);
+  assert.equal(leaseOps.includes("release"), false, "the subagent ending leaves the parent's lease held");
+
+  parent.handlers.get("session_shutdown")?.();
+  await pollUntil(() => leaseOps.includes("release"), "the last registration releases the lease");
 });
 
 void test("OMPB-07: a presence failure writes one stderr line with only a code and changes no attach outcome", async (t) => {
@@ -1147,4 +1223,11 @@ void test("P107: REALM_OMP_ALLOW_TOOLS extends the default mcp__* patterns, drop
   assert.deepEqual(pluginToolsOf(undefined), ["mcp__*"]);
   assert.deepEqual(pluginToolsOf(" a_tool, ,b_*"), ["mcp__*", "a_tool", "b_*"]);
   assert.throws(() => pluginToolsOf("a,*"), (error: unknown) => error instanceof RealmError && error.code === "SCHEMA_INVALID");
+});
+
+void test("REALM_OMP_MCP_TOOLS=listed makes the operator list the whole allowlist, and any other value fails the load", () => {
+  assert.deepEqual(pluginToolsOf("mcp__docs_*", "listed"), ["mcp__docs_*"]);
+  assert.deepEqual(pluginToolsOf(undefined, "listed"), []);
+  assert.deepEqual(pluginToolsOf(undefined, "all"), ["mcp__*"]);
+  assert.throws(() => pluginToolsOf(undefined, "none"), { code: "SCHEMA_INVALID" });
 });

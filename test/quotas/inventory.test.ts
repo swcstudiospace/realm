@@ -3,7 +3,7 @@
 
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { collectStateInventory, duBytes, listCheckpointRecords, type FsSeams, type SessionInventory } from "../../src/quotas/inventory.js";
@@ -132,7 +132,7 @@ void test("a checkpoint dir with no session record surfaces bound=false with che
 
 void test("fake seams read absent stack dirs as zero and never throw", async () => {
   const missing: FsSeams = {
-    readdir: () => Promise.reject(new Error("ENOENT")),
+    readdir: () => Promise.reject(Object.assign(new Error("absent"), { code: "ENOENT" })),
     stat: () => Promise.resolve(undefined),
     removeDir: () => Promise.resolve(),
   };
@@ -142,6 +142,27 @@ void test("fake seams read absent stack dirs as zero and never throw", async () 
   assert.deepEqual(inventory.sessions, []);
   assert.equal(inventory.totalBytes, 0);
   assert.ok(Object.values(inventory.stacks).every((bytes) => bytes === 0));
+});
+
+void test("listCheckpointRecords refuses what it cannot read instead of reporting fewer checkpoints", async () => {
+  const fail = (): Promise<never> => Promise.reject(Object.assign(new Error("too many open files"), { code: "EMFILE" }));
+  const removeDir = (): Promise<void> => Promise.resolve();
+  const entry = (name: string, isDirectory: boolean): Promise<readonly { name: string; isDirectory: boolean }[]> =>
+    Promise.resolve([{ name, isDirectory }]);
+  const sessionDirUnreadable: FsSeams = { readdir: fail, stat: () => Promise.resolve(undefined), removeDir };
+  const manifestUnreadable: FsSeams = {
+    readdir: (dir) => (dir.endsWith("c1") ? Promise.resolve([]) : entry("c1", true)),
+    stat: fail,
+    removeDir,
+  };
+  const checkpointUnreadable: FsSeams = {
+    readdir: (dir) => (dir.endsWith("c1") ? fail() : entry("c1", true)),
+    stat: () => Promise.resolve({ bytes: 1, mtimeMs: 1 }),
+    removeDir,
+  };
+  for (const seams of [sessionDirUnreadable, manifestUnreadable, checkpointUnreadable]) {
+    await assert.rejects(listCheckpointRecords("/state", "s", seams), { code: "POLICY_DENIED" });
+  }
 });
 
 void test("SPE-51270: duBytes sums a wide tree with directory reads in flight in parallel", async () => {
@@ -191,4 +212,39 @@ void test("SPE-51270: duBytes sums a wide tree with directory reads in flight in
   assert.equal(await duBytes("/root", seams), 8 * (4 * 10 + 2 * 5), "the parallel walk sums the same total as the sequential one");
   assert.ok(maxInFlight > 1, `directory reads overlapped (max in flight ${String(maxInFlight)})`);
   assert.equal(await duBytes("/missing", seams), 0, "a missing directory still reads as zero");
+});
+
+void test("a link counts as itself, not as the file it points to", async (t) => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "realm-du-")));
+  t.after(() => {
+    rmSync(base, { recursive: true, force: true });
+  });
+  writeFileSync(join(base, "big"), Buffer.alloc(64 * 1024));
+  mkdirSync(join(base, "tree"));
+  symlinkSync("../big", join(base, "tree", "link"));
+  assert.equal(await duBytes(join(base, "tree")), "../big".length);
+});
+
+void test("a strict walk refuses a directory it cannot read, a report walk counts it as zero", async () => {
+  const denied: FsSeams = {
+    readdir: () => Promise.reject(Object.assign(new Error("denied"), { code: "EACCES" })),
+    stat: () => Promise.resolve(undefined),
+    removeDir: () => Promise.resolve(),
+  };
+  assert.equal(await duBytes("/x", denied), 0);
+  await assert.rejects(duBytes("/x", denied, { strict: true }), { code: "POLICY_DENIED" });
+});
+
+void test("a report walk that is told of unreadable directories still counts the readable remainder", async () => {
+  const seams: FsSeams = {
+    readdir: (dir) =>
+      dir === "/x"
+        ? Promise.resolve([{ name: "locked", isDirectory: true }, { name: "file", isDirectory: false }])
+        : Promise.reject(Object.assign(new Error("denied"), { code: "EACCES" })),
+    stat: () => Promise.resolve({ bytes: 7, mtimeMs: 0 }),
+    removeDir: () => Promise.resolve(),
+  };
+  let unreadable = 0;
+  assert.equal(await duBytes("/x", seams, { onUnreadable: () => void (unreadable += 1) }), 7);
+  assert.equal(unreadable, 1);
 });

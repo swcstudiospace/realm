@@ -12,8 +12,6 @@ import { unavailableMachineDiagnostic } from "../../src/autonogrammer/diagnostic
 import { decideMachineAllowed, logGateDecision } from "../../src/host-context/gate.js";
 import { RealmError, type ErrorCode } from "../../src/core/errors.js";
 import { MachineLifecycle } from "../../src/machine/lifecycle.js";
-import { proveDormantLoad } from "../../src/omp/dormant.js";
-import type { DormantLoadProof } from "../../src/omp/dormant-types.js";
 import { dualHostStatus } from "../../src/status/machine-status.js";
 import { validateMachineInput, type MachineInput } from "../../src/validate/machine-input.js";
 
@@ -21,23 +19,19 @@ import { validateMachineInput, type MachineInput } from "../../src/validate/mach
  * Wave 6 cross-unit acceptance suite (SPE-42376, n7 Step 6): the REVIEW +
  * acceptance layer over U1..U6. Companion to the per-unit U7 files
  * (test/host-context/gate.test.ts, test/machine/lifecycle.test.ts,
- * test/omp/dormant.test.ts, test/autonogrammer/session.test.ts,
+ * test/autonogrammer/session.test.ts,
  * test/validate/machine-input.test.ts, test/status/machine-status.test.ts),
  * which prove each unit's own frozen interface in isolation. This file
  * proves the cross-unit facts the n4 two-gate sequence and the n4
- * Omp-first -> Autonogrammer -> failure-mode order require: G1
- * import-closure dormancy over the CURRENT src/omp/extension.ts import
- * list, G2 Omp cold-load semantics, machine-side ordering, and the
- * bounded fail-closed failure.
+ * Omp-first -> Autonogrammer -> failure-mode order require: the Omp
+ * machine-off gate, machine-side ordering, and the bounded fail-closed
+ * failure.
  *
  * Test-to-check map (n4 check / gate -> n1 AC):
  *
  * | #  | Test (short name)              | n4 check / gate | n1 AC    |
  * |----|-------------------------------|-----------------|----------|
- * | 1  | G1 literal closure proves dormant | O3 / G1 (stage 6 step 1) | AC-1 |
- * | 2  | G1 closure via provider function | O3 / G1        | AC-1     |
- * | 3  | G1 machine edges fail closed    | O3 gate refusal + A7 | AC-9 |
- * | 4  | G2 dormant cold-load + machine-off gate | O4, O5, O7 / G2 | AC-1, AC-4 |
+ * | 4  | G2 machine-off gate and disabled status | O4, O5, O7 / G2 | AC-1, AC-4 |
  * | 5  | G2 machine-off decision logged  | O5 / G2        | AC-4, AC-12 |
  * | 6  | invalid opt-in is SCHEMA_INVALID | O2 + A7        | AC-2, AC-9 |
  * | 7  | gate-false request refuses, 0 commands | A1 + A3 | AC-3, AC-4 |
@@ -47,39 +41,10 @@ import { validateMachineInput, type MachineInput } from "../../src/validate/mach
  * | 11 | validate-first: bad input refuses before gate | A7 + O2 | AC-9, AC-11 |
  * | 12 | sequence: Omp-first -> Autonogrammer -> failure-mode | n4 step 6 sequence | AC-1..AC-12 |
  *
- * Hermeticity: the import closure below is a LITERAL copied from the
- * current src/omp/extension.ts import list (the module specifiers of
- * the imports at src/omp/extension.ts:19-41), never read from the file
- * at test time, so the suite stays independent of the file it describes
- * (the per-unit convention in test/omp/dormant.test.ts). Every clock is
- * an injected `now` starting at 0 and advanced explicitly; there is no
- * live lock, no network, no sleep, and no environment access. All
- * assertions run against the public APIs of U1..U6 only.
+ * Hermeticity: every clock is an injected `now` starting at 0 and
+ * advanced explicitly; there is no live lock, no network, no sleep, and
+ * no environment access. All assertions run against public APIs only.
  */
-
-// The current src/omp/extension.ts import list, copied literally (module
-// specifiers in source order, src/omp/extension.ts:19-41). Never read
-// from the file at test time.
-const EXTENSION_IMPORTS: readonly string[] = [
-  "../daemon/launch.js",
-  "node:url",
-  "../daemon/client.js",
-  "../daemon/channel.js",
-  "../runtime/host-paths.js",
-  "../session/paths.js",
-  "../core/errors.js",
-  "../core/package-version.js",
-  "../host/attach.js",
-  "../host/boot.js",
-  "../host/boot-observer.js",
-  "../host/manifest.js",
-  "../observe/ids.js",
-  "../observe/logger.js",
-  "../observe/log-file.js",
-  "./plugin.js",
-];
-
-const DORMANT_PROOF: DormantLoadProof = { machineImports: [], machineLatencyMs: 0, attachServed: true };
 
 const DIGEST = `sha256:${"a".repeat(64)}`;
 const IMAGE = `ghcr.io/example/realm-agent@${DIGEST}`;
@@ -124,42 +89,7 @@ function makeHandle(
   return requestMachine(admittedRequest(), { reap, now: clock.now });
 }
 
-function isPolicyDeniedNaming(swallowed: unknown, named: string): boolean {
-  return (
-    swallowed instanceof RealmError &&
-    swallowed.code === "POLICY_DENIED" &&
-    !swallowed.retryable &&
-    swallowed.causeCode === undefined &&
-    swallowed.message.includes(named)
-  );
-}
-
-void test("G1: the literal current extension import list proves dormant with zero machine edges", () => {
-  const proof = proveDormantLoad(EXTENSION_IMPORTS);
-  assert.deepEqual(proof, DORMANT_PROOF);
-  assert.deepEqual(proof.machineImports, []);
-});
-
-void test("G1: the same closure via a provider function proves the same dormancy", () => {
-  assert.deepEqual(proveDormantLoad(() => EXTENSION_IMPORTS), DORMANT_PROOF);
-});
-
-void test("G1: a machine or autonogrammer edge in the closure fails closed naming the import", () => {
-  assert.throws(
-    () => proveDormantLoad([...EXTENSION_IMPORTS, "src/machine/lifecycle.ts"]),
-    (error: unknown) => isPolicyDeniedNaming(error, "src/machine/lifecycle.ts"),
-  );
-  assert.throws(
-    () => proveDormantLoad([...EXTENSION_IMPORTS, "src/autonogrammer/session.ts"]),
-    (error: unknown) => isPolicyDeniedNaming(error, "src/autonogrammer/session.ts"),
-  );
-});
-
-void test("G2: the dormant proof carries attach and zero latency, and a table host with opt-in off is machine-off", () => {
-  const proof = proveDormantLoad(EXTENSION_IMPORTS);
-  assert.equal(proof.attachServed, true);
-  assert.equal(proof.machineLatencyMs, 0);
-  assert.deepEqual(proof.machineImports, []);
+void test("G2: a table host with opt-in off is machine-off", () => {
   assert.deepEqual(decideMachineAllowed({ host: "omp", sessionId: "s-1" }, undefined), {
     machineAllowed: false,
     reasonCode: "unlabelled",
@@ -327,11 +257,8 @@ void test("validate-first: a desktop-variant image refuses SCHEMA_INVALID before
 
 void test("sequence: omp-first then autonogrammer then failure-mode", async (t) => {
   const order: string[] = [];
-  await t.test("1 omp-first: dormant load with machine-off gate and disabled status", () => {
+  await t.test("1 omp-first: machine-off gate and disabled status", () => {
     order.push("omp");
-    const proof = proveDormantLoad(EXTENSION_IMPORTS);
-    assert.equal(proof.attachServed, true);
-    assert.equal(proof.machineLatencyMs, 0);
     assert.deepEqual(decideMachineAllowed({ host: "omp" }, undefined), {
       machineAllowed: false,
       reasonCode: "unlabelled",

@@ -8,6 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { validate, type Policy } from "../../src/contract/validate.js";
 import type { ControlReply, ControlRequest } from "../../src/daemon/channel.js";
+import { DaemonAbsentError } from "../../src/daemon/channel.js";
 import { runConfinementCommand } from "../../src/cli/confinement.js";
 
 const NPM = { host: "registry.npmjs.org", port: 443 };
@@ -124,7 +125,7 @@ void test("E4: a malformed, missing or oversized graph fails closed with SCHEMA_
   ];
   for (const graph of inputs) {
     const result = await runConfinementCommand(["derive", "--graph", graph], s.deps);
-    assert.deepEqual(result, { exitCode: 1, stdout: "", stderr: "realm confinement: SCHEMA_INVALID\n" }, graph);
+    assert.deepEqual(result, { exitCode: 1, stdout: "SCHEMA_INVALID\n", stderr: "realm confinement: SCHEMA_INVALID\n" }, graph);
   }
 });
 
@@ -196,13 +197,13 @@ void test("E10: a daemon refusal and an absent daemon are refusals with a catalo
   const refused = scratch(t, (request) => Promise.resolve({ id: request.id, error: { code: "POLICY_DENIED" } }));
   assert.deepEqual(await runConfinementCommand(["phase", "--to", "fetch"], refused.deps), {
     exitCode: 1,
-    stdout: "",
+    stdout: "POLICY_DENIED\n",
     stderr: "realm confinement: POLICY_DENIED\n",
   });
-  const absent = scratch(t, () => Promise.reject(Object.assign(new Error("connect ENOENT"), { code: "ENOENT" })));
+  const absent = scratch(t, () => Promise.reject(new DaemonAbsentError()));
   assert.deepEqual(await runConfinementCommand(["phase"], absent.deps), {
     exitCode: 1,
-    stdout: "",
+    stdout: "REALM_NOT_ACTIVE\n",
     stderr: "realm confinement: REALM_NOT_ACTIVE\n",
   });
 });

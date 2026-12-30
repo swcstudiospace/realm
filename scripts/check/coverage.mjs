@@ -27,6 +27,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { reporterFlags } from "./run-tests.mjs";
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(SCRIPT_DIR, "..", "..");
@@ -397,10 +398,22 @@ function defaultRunSuite(root) {
   mkdirSync(join(root, "coverage"), { recursive: true });
   // A report left by an earlier run must not pass for this run's report when the suite dies before writing one.
   rmSync(join(root, LCOV_RELATIVE), { force: true });
-  const result = spawnSync(process.execPath, SUITE_FLAGS, {
+  const env = { ...process.env };
+  const resultsDir = env.REALM_TEST_RESULTS_DIR;
+  // Tests that start a suite of their own must not overwrite this run's reports.
+  delete env.REALM_TEST_RESULTS_DIR;
+  const flags = [...SUITE_FLAGS];
+  if (resultsDir) {
+    // The CI reports go before the trailing pattern; SUITE_FLAGS already sends spec to stdout.
+    mkdirSync(resultsDir, { recursive: true });
+    const extra = reporterFlags({ annotate: env.GITHUB_ACTIONS === "true", tapFile: resolve(resultsDir, "coverage.tap") });
+    flags.splice(-1, 0, ...extra.slice(2));
+  }
+  const result = spawnSync(process.execPath, flags, {
     cwd: root,
     // The suite flags carry --no-enable-source-maps; a command-line option overrides NODE_OPTIONS (checked on Node 22 and 24),
-    // so the environment is passed through untouched.
+    // so the rest of the environment is passed through untouched.
+    env,
     stdio: "inherit",
   });
   if (result.error !== undefined) {

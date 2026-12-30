@@ -15,6 +15,7 @@ import {
   planHostTools,
   realmToolDefinitions,
   sameToolNames,
+  type HostPosture,
   type HostToolDefinition,
   type HostToolResult,
 } from "../../src/omp/tools.js";
@@ -50,6 +51,7 @@ const OMP_NAMES_WITH_REALM_TOOLS = [
   "checkpoint_list",
   "checkpoint_restore",
   "rollback",
+  "realm_edit",
   "skills_list",
   "skills_read",
   "lessons_search",
@@ -72,7 +74,7 @@ function definitionNamed(defs: readonly HostToolDefinition[], name: string): Hos
 }
 
 void test("OMPX-02: the Realm tool names are the sixteen model tools, with no glob, no retry and no heal", () => {
-  assert.deepEqual([...REALM_TOOL_NAMES], ["exec", "run_code", "read", "write", "edit", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"]);
+  assert.deepEqual([...REALM_TOOL_NAMES], ["exec", "run_code", "read", "write", "realm_edit", "list", "status", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"]);
   const names: readonly string[] = REALM_TOOL_NAMES;
   assert.ok(!names.includes("glob"), "no glob tool");
   assert.ok(!names.includes("retry"), "retry is the realm-retry command, not a tool");
@@ -83,14 +85,15 @@ void test("OMPX-02: realmToolDefinitions defines one tool per Realm name, with i
   const defs = realmToolDefinitions(() => Promise.resolve(REFUSAL));
   assert.deepEqual(
     defs.map((tool) => tool.name),
-    ["exec", "run_code", "read", "write", "list", "status", "edit", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search"],
+    ["exec", "run_code", "read", "write", "list", "status", "realm_edit", "checkpoint_create", "checkpoint_restore", "checkpoint_list", "rollback", "skills_list", "skills_read", "lessons_search", "lessons_read", "kb_search", "bash"],
   );
   assert.deepEqual(Object.fromEntries(defs.map((tool) => [tool.name, tool.approval])), {
     exec: "exec",
     run_code: "exec",
     read: "read",
     write: "write",
-    edit: "write",
+    realm_edit: "write",
+    bash: "exec",
     list: "read",
     status: "read",
     checkpoint_create: "write",
@@ -111,7 +114,7 @@ void test("OMPX-02: realmToolDefinitions defines one tool per Realm name, with i
   }
   assert.deepEqual(definitionNamed(defs, "read").parameters["required"], ["path", "maxBytes"]);
   assert.deepEqual(definitionNamed(defs, "write").parameters["required"], ["path", "content"]);
-  assert.deepEqual(definitionNamed(defs, "edit").parameters["required"], ["path", "find", "replace"]);
+  assert.deepEqual(definitionNamed(defs, "realm_edit").parameters["required"], ["path", "find", "replace"]);
   assert.deepEqual(definitionNamed(defs, "list").parameters["required"], ["path", "depth"]);
   assert.deepEqual(definitionNamed(defs, "run_code").parameters["required"], ["language"]);
 });
@@ -139,6 +142,31 @@ void test("OMPX-02: each Realm tool sends its input under its own key as one fro
   for (const call of sent) {
     assert.equal(Object.keys(call).length, 1, "a ToolCall has exactly one key, the tool name");
   }
+});
+
+void test("OMPX-02: an absolute path inside the workspace reaches the daemon relative, and a path outside it unchanged", async () => {
+  const sent: ToolCall[] = [];
+  const record = (call: ToolCall): Promise<ToolOutcome> => {
+    sent.push(call);
+    return Promise.resolve(REFUSAL);
+  };
+  const defs = realmToolDefinitions(record, undefined, () => "/home/u/project/");
+  await definitionNamed(defs, "read").execute("call-1", { path: "/home/u/project/src/a.ts", maxBytes: 4 });
+  await definitionNamed(defs, "write").execute("call-2", { path: "/workspace/out.txt", content: "x" });
+  await definitionNamed(defs, "list").execute("call-3", { path: "/home/u/project", depth: 0 });
+  await definitionNamed(defs, "realm_edit").execute("call-4", { path: "/home/u/project-two/a.ts", find: "a", replace: "b" });
+  // A session under /workspace takes no mount alias: it would retarget a host path outside the session into it.
+  const nested = realmToolDefinitions(record, undefined, () => "/workspace/proj");
+  await definitionNamed(nested, "read").execute("call-5", { path: "/workspace/proj-two/a.ts", maxBytes: 4 });
+  await definitionNamed(nested, "read").execute("call-6", { path: "/workspace/proj/a.ts", maxBytes: 4 });
+  assert.deepEqual(sent, [
+    { read: { path: "src/a.ts", maxBytes: 4 } },
+    { write: { path: "out.txt", content: "x" } },
+    { list: { path: ".", depth: 0 } },
+    { edit: { path: "/home/u/project-two/a.ts", find: "a", replace: "b" } },
+    { read: { path: "/workspace/proj-two/a.ts", maxBytes: 4 } },
+    { read: { path: "a.ts", maxBytes: 4 } },
+  ]);
 });
 
 void test("OMPX-02: a done outcome is a success result, and a refusal is an error result; both carry the outcome as JSON text", async () => {
@@ -170,14 +198,13 @@ void test("OMPX-02: a RealmError from the daemon keeps its catalogue code and ca
   assert.deepEqual(lost.details, { outcome: "refused", tool: "list", code: "REALM_NOT_ACTIVE", retryable: true });
 });
 
-void test("OMPX-03: failClosedToolNames keeps bash, the read-only built-ins and the Realm tools, and removes every other name", () => {
+void test("OMPX-03: failClosedToolNames keeps bash, the read-only and agent-control built-ins and the Realm tools, and removes every other name", () => {
   assert.deepEqual(failClosedToolNames(OMP_NAMES_WITH_REALM_TOOLS).sort(), [
     "ask",
     "bash",
     "checkpoint_create",
     "checkpoint_list",
     "checkpoint_restore",
-    "edit",
     "exec",
     "glob",
     "grep",
@@ -186,30 +213,32 @@ void test("OMPX-03: failClosedToolNames keeps bash, the read-only built-ins and 
     "lessons_search",
     "list",
     "read",
+    "realm_edit",
     "rollback",
     "run_code",
     "skills_list",
     "skills_read",
     "status",
+    "task",
     "todo",
     "wait",
     "write",
   ]);
-  assert.deepEqual(failClosedToolNames(["bash", "bash", "edit", "web_search"]), ["bash", "edit"]);
+  assert.deepEqual(failClosedToolNames(["bash", "bash", "edit", "web_search"]), ["bash"]);
 });
 
 void test("P107: fail-closed keeps MCP tools and operator-listed plugin names, never a host shell or a Realm tool name", () => {
   const registered = ["bash", "edit", "mcp__linear_list_issues", "web_search", "my_plugin_tool", "my_other_tool"];
-  assert.deepEqual(failClosedToolNames(registered), ["bash", "edit", "mcp__linear_list_issues"]);
+  assert.deepEqual(failClosedToolNames(registered), ["bash", "mcp__linear_list_issues"]);
   assert.deepEqual(failClosedToolNames(registered, ["mcp__*", "my_plugin_tool", "my_other_*"]), [
     "bash",
-    "edit",
     "mcp__linear_list_issues",
     "my_plugin_tool",
     "my_other_tool",
   ]);
   assert.equal(isPluginToolAllowed("bash", ["*", "bash", "ba*"]), false);
   assert.equal(isPluginToolAllowed("write", ["write", "wr*"]), false);
+  assert.equal(isPluginToolAllowed("edit", ["edit", "e*"]), false);
   assert.equal(isPluginToolAllowed("mcp__x_y", DEFAULT_PLUGIN_TOOL_PATTERNS), true);
 });
 
@@ -226,7 +255,6 @@ void test("OMPX-02: the pass-through names are the Realm tools, the read-only bu
     "checkpoint_create",
     "checkpoint_list",
     "checkpoint_restore",
-    "edit",
     "exec",
     "glob",
     "grep",
@@ -235,15 +263,18 @@ void test("OMPX-02: the pass-through names are the Realm tools, the read-only bu
     "lessons_search",
     "list",
     "read",
+    "realm_edit",
     "retry",
     "rollback",
     "run_code",
     "skills_list",
     "skills_read",
     "status",
+    "task",
     "todo",
     "wait",
     "write",
+    "yield",
   ]);
 });
 
@@ -261,7 +292,8 @@ void test("OMPX-03: fail-closed plans the allowlist and owes every other registe
   assert.ok(plan.owed.includes("web_search"), "web_search is owed");
   assert.ok(!plan.owed.includes("bash"), "bash is kept, so it is not owed");
   assert.ok(!plan.owed.includes("write"), "the Realm write is kept, not owed");
-  assert.ok(!plan.owed.includes("edit"), "the Realm edit is kept like the write, not owed");
+  assert.ok(!plan.owed.includes("realm_edit"), "the Realm edit is kept like the write, not owed");
+  assert.ok(plan.owed.includes("edit"), "the native edit is owed");
 });
 
 void test("OMPX-03: leaving fail-closed gives back the built-ins it removed", () => {
@@ -320,12 +352,33 @@ void test("P16 (d): advisory restores the owed tools Omp still registers, and dr
   assert.deepEqual(plan.owed, []);
 });
 
-void test("OMPX-03: fail-closed keeps bash active, so the guard can refuse it, and keeps the Realm edit", () => {
-  assert.deepEqual(sortedOf(failClosedToolNames(["read", "bash", "edit", "write", "grep", "web_search"])), ["bash", "edit", "grep", "read", "write"]);
-  const plan = planHostTools("fail-closed", ["read", "bash", "edit", "web_search"], ["read", "bash", "edit", "web_search"], []);
-  assert.ok(plan.wanted.includes("bash"), "bash is wanted");
-  assert.ok(plan.wanted.includes("edit"), "the Realm edit is wanted");
-  assert.deepEqual(plan.owed, ["web_search"]);
+void test("OMPX-03: fail-closed keeps the Realm bash and switches the Realm edit on in place of the native edit", () => {
+  const registered = ["read", "bash", "edit", "realm_edit", "web_search"];
+  const plan = planHostTools("fail-closed", registered, ["read", "bash", "edit", "web_search"], []);
+  assert.deepEqual(sortedOf(plan.wanted), ["bash", "read", "realm_edit"]);
+  assert.deepEqual(sortedOf(plan.owed), ["edit", "web_search"]);
+});
+
+void test("a session holding no mutating built-in is handed no gated Realm tool in any mode", () => {
+  const registered = ["read", "grep", "edit", "eval", "exec", "run_code", "realm_edit", "rollback", "checkpoint_create", "checkpoint_restore"];
+  for (const mode of ["start", "fail-closed", "advisory", "off"] as const) {
+    assert.deepEqual(sortedOf(planHostTools(mode, registered, ["read", "grep", "exec", "run_code", "realm_edit", "rollback", "checkpoint_create", "checkpoint_restore"], []).wanted), ["grep", "read"], mode);
+  }
+});
+
+void test("an agent whose tool list never registered edit or eval is handed no gated Realm tool", () => {
+  const registered = ["read", "grep", "exec", "run_code", "realm_edit", "rollback", "checkpoint_create", "checkpoint_restore"];
+  for (const mode of ["start", "fail-closed", "advisory", "off"] as const) {
+    assert.deepEqual(sortedOf(planHostTools(mode, registered, ["read", "grep"], []).wanted), ["grep", "read"], mode);
+  }
+});
+
+void test("off gives back the removed built-ins and drops the gated Realm tools, and a later fail-closed plan switches them on again", () => {
+  const registered = ["read", "bash", "edit", "eval", "exec", "realm_edit"];
+  const off = planHostTools("off", registered, ["read", "bash", "exec", "realm_edit"], ["edit", "eval"]);
+  assert.deepEqual(sortedOf(off.wanted), ["bash", "edit", "eval", "read"]);
+  const closed = planHostTools("fail-closed", registered, off.wanted, off.owed);
+  assert.deepEqual(sortedOf(closed.wanted), ["bash", "exec", "read", "realm_edit"]);
 });
 
 // OMPX-02: the registered read renders the decoded text, then a note with the digest and the truncation flag. The digest covers
@@ -437,4 +490,90 @@ void test("OMPX-02: a serialized Buffer whose data holds a value that is not a b
     code: "SCHEMA_INVALID",
     retryable: makeRealmError("SCHEMA_INVALID").retryable,
   });
+});
+
+// ---- Calls a built-in runs: the native tool Omp hands execute as ctx.invokeTool ----
+
+async function routed(name: string, input: unknown, posture: HostPosture): Promise<{ native: unknown[]; daemon: ToolCall[]; result: HostToolResult }> {
+  const native: unknown[] = [];
+  const daemon: ToolCall[] = [];
+  const answer: HostToolResult = { content: [{ type: "text", text: "native" }], details: REFUSAL, isError: false };
+  const defs = realmToolDefinitions(
+    (call) => {
+      daemon.push(call);
+      return Promise.resolve(REFUSAL);
+    },
+    () => posture,
+  );
+  const result = await definitionNamed(defs, name).execute("call-1", input, undefined, undefined, {
+    invokeTool: (params) => {
+      native.push(params);
+      return Promise.resolve(answer);
+    },
+  });
+  return { native, daemon, result };
+}
+
+void test("with the sandbox off, read, write and bash run the native built-in and reach no daemon", async () => {
+  const read = await routed("read", { path: "/etc/hostname", maxBytes: 8 }, "off");
+  assert.deepEqual(read.native, [{ path: "/etc/hostname" }]);
+  const write = await routed("write", { path: "a.txt", content: "x" }, "off");
+  assert.deepEqual(write.native, [{ path: "a.txt", content: "x" }]);
+  const bash = await routed("bash", { command: "ls" }, "off");
+  assert.deepEqual(bash.native, [{ command: "ls" }]);
+  for (const run of [read, write, bash]) {
+    assert.deepEqual(run.daemon, []);
+    assert.equal(run.result.isError, false);
+  }
+});
+
+void test("a conditional write with the sandbox off is refused, never run without its condition", async () => {
+  const run = await routed("write", { path: "a.txt", content: "x", ifMatchSha256: "a".repeat(64) }, "off");
+  assert.deepEqual(run.native, []);
+  assert.deepEqual(run.daemon, []);
+  assert.equal(run.result.isError, true);
+});
+
+void test("write and bash in a session given neither built-in are refused and reach no daemon", async () => {
+  const daemon: ToolCall[] = [];
+  const defs = realmToolDefinitions((call) => {
+    daemon.push(call);
+    return Promise.reject(new Error("the daemon must not be called"));
+  });
+  for (const [name, input] of [["write", { path: "a.txt", content: "x" }], ["bash", { command: "ls" }]] as const) {
+    // Omp hands a replacement no invokeTool when the session was not built with the native tool.
+    const result = await definitionNamed(defs, name).execute("call-1", input, undefined, undefined, {});
+    assert.equal(result.isError, true, name);
+    assert.match(result.content[0]?.text ?? "", /POLICY_DENIED/, name);
+  }
+  assert.deepEqual(daemon, []);
+});
+
+void test("in the sandbox, harness URLs are read natively and everything else goes to the daemon", async () => {
+  const skill = await routed("read", { path: "skill://name", maxBytes: 8 }, "sandboxed");
+  assert.deepEqual(skill.native, [{ path: "skill://name" }]);
+  const web = await routed("read", { path: "https://example.com/", maxBytes: 8 }, "sandboxed");
+  assert.deepEqual(web.native, []);
+  assert.deepEqual(web.daemon, [{ read: { path: "https://example.com/", maxBytes: 8 } }]);
+  const write = await routed("write", { path: "a.txt", content: "x" }, "advisory");
+  assert.deepEqual(write.native, [], "the Realm write stays the daemon's to decide under advisory");
+});
+
+void test("in the sandbox, a ; list is read natively only when every entry is a harness URL", async () => {
+  const harness = await routed("read", { path: "artifact://1; local://notes.md", maxBytes: 8 }, "sandboxed");
+  assert.deepEqual(harness.native, [{ path: "artifact://1; local://notes.md" }]);
+  for (const path of ["local://;/etc/passwd", "local://a;https://example.com/", "skill://x;ssh://host/etc/passwd"]) {
+    const run = await routed("read", { path, maxBytes: 8 }, "sandboxed");
+    assert.deepEqual(run.native, [], path);
+    assert.deepEqual(run.daemon, [{ read: { path, maxBytes: 8 } }]);
+  }
+});
+
+void test("bash runs in the realm as bash -c when sandboxed, and natively under advisory", async () => {
+  const sandboxed = await routed("bash", { command: "echo a && echo b" }, "sandboxed");
+  assert.deepEqual(sandboxed.daemon, [{ exec: { argv: ["bash", "-c", "echo a && echo b"] } }]);
+  assert.deepEqual(sandboxed.native, []);
+  const advisory = await routed("bash", { command: "ls", cwd: "/tmp", timeout: 5 }, "advisory");
+  assert.deepEqual(advisory.native, [{ command: "ls" }]);
+  assert.deepEqual(advisory.daemon, []);
 });

@@ -5,7 +5,7 @@ import { makeRealmError } from "../core/errors.js";
 import { sleep, withTimeout } from "../core/timeout.js";
 import type { PolicyMode } from "../contract/validate.js";
 import type { DaemonStatus } from "../daemon/client.js";
-import { DEFAULT_PLUGIN_TOOL_PATTERNS, planHostTools, sameToolNames } from "./tools.js";
+import { DEFAULT_PLUGIN_TOOL_PATTERNS, planHostTools, sameToolNames, type HostPlanMode } from "./tools.js";
 
 // The Omp tool surface the host tool set reads and changes. Only these three members are used.
 interface HostToolsApi {
@@ -41,6 +41,17 @@ export const HOST_TOOL_SET_BUDGET_MS = 5_000;
 // setter settles, capped so a hung setter cannot hold the host's tool call past this plus its budget.
 const HOST_TOOL_SETTLE_MS = 250;
 
+// Tools Omp manages itself (its special tools): it strips them from a requested set and adds them back as it sees fit, so one of
+// them on one side only is not a difference.
+const OMP_MANAGED_TOOLS: ReadonlySet<string> = new Set(["resolve", "reject", "propose", "report_issue"]);
+
+function holdsWanted(reported: readonly string[], wanted: readonly string[]): boolean {
+  return sameToolNames(
+    reported.filter((name) => !OMP_MANAGED_TOOLS.has(name) || wanted.includes(name)),
+    wanted.filter((name) => !OMP_MANAGED_TOOLS.has(name) || reported.includes(name)),
+  );
+}
+
 // A fresh host tool set for one registration: nothing is removed yet and no change is in flight.
 export function hostToolSetOf(pi: HostToolsApi, plugins: readonly string[] = DEFAULT_PLUGIN_TOOL_PATTERNS): HostToolSet {
   return { pi, removed: [], plugins, inFlight: 0, queue: Promise.resolve() };
@@ -61,7 +72,7 @@ function isPolicyMode(value: unknown): value is PolicyMode {
 // Brings the host tool set to posture. A change starts only if isCurrent still holds when its turn in the queue comes, so a
 // superseded attempt, an attempt past its budget, or a shut-down session changes nothing. Rejects with POLICY_DENIED when the
 // set does not read back as wanted, and at once when MAX_HOST_CHANGES changes are already accepted and unsettled.
-export function setHostMode(tools: HostToolSet, mode: PolicyMode, isCurrent: () => boolean): Promise<void> {
+export function setHostMode(tools: HostToolSet, mode: HostPlanMode, isCurrent: () => boolean): Promise<void> {
   if (tools.inFlight >= MAX_HOST_CHANGES) {
     return Promise.reject(makeRealmError("POLICY_DENIED"));
   }
@@ -79,7 +90,7 @@ export function setHostMode(tools: HostToolSet, mode: PolicyMode, isCurrent: () 
 // Plans from what Omp reports now, not from the last applied mode, so a drift in the same mode is restored too (P16 c). Once a
 // setter has started it runs to the end, whoever owns it by then. The owed list is read back from the set Omp holds, on success or
 // failure, so the next owner plans from actual state (P16 b).
-async function applyHostMode(tools: HostToolSet, mode: PolicyMode, isCurrent: () => boolean): Promise<void> {
+async function applyHostMode(tools: HostToolSet, mode: HostPlanMode, isCurrent: () => boolean): Promise<void> {
   if (!isCurrent()) {
     return;
   }
@@ -95,7 +106,7 @@ async function applyHostMode(tools: HostToolSet, mode: PolicyMode, isCurrent: ()
   };
   let setter: Promise<void> | undefined;
   try {
-    if (!sameToolNames(pi.getActiveTools(), plan.wanted)) {
+    if (!holdsWanted(pi.getActiveTools(), plan.wanted)) {
       setter = pi.setActiveTools(plan.wanted);
       await withTimeout(setter, HOST_TOOL_SET_BUDGET_MS, "TOOL_TIMEOUT");
     }
@@ -107,7 +118,7 @@ async function applyHostMode(tools: HostToolSet, mode: PolicyMode, isCurrent: ()
       setter.then(readBack, readBack);
     }
   }
-  if (!sameToolNames(pi.getActiveTools(), plan.wanted)) {
+  if (!holdsWanted(pi.getActiveTools(), plan.wanted)) {
     if (setter !== undefined) {
       // One bounded settle: the setter already settled within budget, but the host may need a
       // turn to show it. Await it (or the cap for a setter still in flight), read back once more,
@@ -120,10 +131,15 @@ async function applyHostMode(tools: HostToolSet, mode: PolicyMode, isCurrent: ()
         sleep(HOST_TOOL_SETTLE_MS).then(() => undefined),
       ]);
       readBack();
-      if (sameToolNames(pi.getActiveTools(), plan.wanted)) {
+      if (holdsWanted(pi.getActiveTools(), plan.wanted)) {
         return;
       }
     }
+    // Tool names only, so an operator can see which tool Omp would not take.
+    const reported = pi.getActiveTools();
+    const missing = plan.wanted.filter((name) => !reported.includes(name));
+    const extra = reported.filter((name) => !plan.wanted.includes(name));
+    process.stderr.write(`realm: host tool set differs (missing: ${missing.join(", ") || "none"}; extra: ${extra.join(", ") || "none"})\n`);
     // Bare POLICY_DENIED: no fitting catalogue cause exists for a queue-full refusal or a pure
     // readback mismatch, so forcing one would mislabel. Only a setter timeout carries a
     // catalogue code (TOOL_TIMEOUT, thrown above), which the plugin carries as the cause.

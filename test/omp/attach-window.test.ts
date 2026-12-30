@@ -336,7 +336,7 @@ void test("OMPR-05: with the deferral run and the up held open, Realm calls are 
   assert.deepEqual(rig.standIn.calls, [], "no tool request reaches the daemon");
   // Since Phase 91 the Realm edit replaces the built-in edit and the guard treats it like the Realm write: never
   // hidden, decided by the daemon. With no client adopted yet the guard passes it and the daemon call refuses it.
-  assert.equal(await toolCallOf(rig.pi)({ toolName: "edit" }), undefined, "the Realm edit reaches the daemon call, which refuses it with no client");
+  assert.equal(await toolCallOf(rig.pi)({ toolName: "realm_edit" }), undefined, "the Realm edit reaches the daemon call, which refuses it with no client");
   assert.deepEqual(rig.pi.activeSets, [], "the host tool set has not been changed");
   assert.equal(rig.ui.last(), DISCONNECTED_LABEL, "the item still shows connecting");
 });

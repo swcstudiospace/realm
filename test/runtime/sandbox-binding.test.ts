@@ -29,6 +29,7 @@ void test("C2: one derivation names the pinned workspace, the sandbox's own stat
     workspaceRoot: ROOTS.workspaceRoot,
     stateDir: join(ROOTS.stateRoot, name),
     channelDir: join(ROOTS.secretRoot, name, CHANNEL_DIR_NAME),
+    grants: [],
   });
 });
 
@@ -58,7 +59,11 @@ void test("C2: the driver's container spec and the session's binding are equal f
     { workspaceRoot: verifyWorkspaceEntry(entry).realPath, stateRoot: config.sandboxStateRoot, secretRoot: config.secretRoot },
     spec.sandboxName,
   );
-  assert.deepEqual({ workspaceRoot: spec.workspaceDir, stateDir: spec.stateDir, channelDir: spec.channelDir }, session);
+  assert.deepEqual(
+    { workspaceRoot: spec.workspaceDir, stateDir: spec.stateDir, channelDir: spec.channelDir },
+    { workspaceRoot: session.workspaceRoot, stateDir: session.stateDir, channelDir: session.channelDir },
+  );
+  assert.deepEqual(session.grants, spec.grantMounts ?? [], "the binding's grants are the spec's grant mounts");
   assert.equal(session.channelDir, join(config.secretRoot, name, CHANNEL_DIR_NAME));
 });
 

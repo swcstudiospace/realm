@@ -3,7 +3,8 @@
 // repair rounds. Every repair is an existing typed seam: the doctor's pinned 0700 subset
 // (applySafeFixes), pinned provisioning of the configured private roots (provisionPrivateRoots),
 // the pinned one-bit workspace repair (makeWorkspaceRootTraversable: other-execute on the bound
-// root only, never recursive, never an ownership change), and the daemon ensure/restart and workspace attach seams the caller injects. Heal improvises
+// root only, never recursive, never an ownership change, and only on a root the policy and the configured workspaceRoot
+// admit), and the daemon ensure/restart and workspace attach seams the caller injects. Heal improvises
 // no shell repair, starts no gateway or driver (no configured seam exists here, so those checks
 // stay in the remaining-failure report with the doctor's manual fix text), and never changes the
 // policy file or its mode: policy-file has no repair. A repair that the pinned helpers refuse
@@ -11,8 +12,9 @@
 // past the bound and never worked around.
 //
 // Healthy means no check and no pre-diagnosis finding still fails after the last diagnosis.
-// Warnings do not make a realm unhealthy, except that a control-channel or agentos warning is
-// the stopped-daemon shape, so those two warnings also enter the repair registry.
+// Warnings do not make a realm unhealthy, except the stopped-daemon shape: a control-channel
+// warning, or an agentos warning while control-channel does not pass, also enters the repair
+// registry. Heal wires no agentos probe, so agentos alone warns with a daemon up too.
 //
 // The adoption findings (Phase 98 evidence) are heal pre-diagnosis entries, not doctor checks:
 // the doctor's registered list is a costly change (D-44) and these need a workspace the doctor
@@ -26,6 +28,8 @@
 
 import { realpathSync } from "node:fs";
 import { RealmError } from "../core/errors.js";
+import { loadPolicyFile } from "../core/policy.js";
+import { bindWorkspaceUnderPolicy } from "../fs/root.js";
 import { runtimeRootsOf, type RuntimeConfig } from "../runtime/config.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import { sessionIdOfWorkspace } from "../session/paths.js";
@@ -158,10 +162,14 @@ interface Diagnosis {
   readonly findings: readonly HealFinding[];
 }
 
-// The checks a round repairs: every failure, plus the two stopped-daemon warnings.
+// The checks a round repairs: every failure, plus the stopped-daemon warnings.
 function repairableChecks(checks: readonly CheckResult[]): readonly CheckResult[] {
+  // Without an agentos probe agentos warns with a daemon up too: its warning counts only while control-channel does not pass.
+  const daemonAnswers = checks.some((check) => check.id === "control-channel" && check.status === "pass");
   return checks.filter(
-    (check) => check.status === "fail" || (check.status === "warn" && (check.id === "control-channel" || check.id === "agentos")),
+    (check) =>
+      check.status === "fail" ||
+      (check.status === "warn" && (check.id === "control-channel" || (check.id === "agentos" && !daemonAnswers))),
   );
 }
 
@@ -208,7 +216,15 @@ export async function runHeal(options: HealOptions): Promise<HealReport> {
       return provisionPrivateRoots([roots.secretRoot, roots.sandboxStateRoot], run, locations);
     });
   const makeTraversable =
-    options.makeWorkspaceTraversable ?? ((run: boolean): readonly FixAction[] => makeWorkspaceRootTraversable(workspace, run));
+    options.makeWorkspaceTraversable ??
+    ((run: boolean): readonly FixAction[] => {
+      if (options.policyPath !== undefined && options.runtimeConfig !== undefined) {
+        // Only a root `up` would admit is loosened.
+        bindWorkspaceUnderPolicy(loadPolicyFile(options.policyPath).workspaceRoots, workspace);
+        bindWorkspaceUnderPolicy([options.runtimeConfig.workspaceRoot], workspace);
+      }
+      return makeWorkspaceRootTraversable(workspace, run);
+    });
 
   const actions: HealActionRecord[] = [];
   // A repair a pinned helper refused is terminal for this heal: retrying the same refusal

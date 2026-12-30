@@ -4,6 +4,7 @@
 // environment.
 
 import { Buffer } from "node:buffer";
+import { performance } from "node:perf_hooks";
 import { closeSync, constants, fstatSync, lstatSync, openSync, readSync, rmSync, type Stats } from "node:fs";
 import { join } from "node:path";
 import type { AnchorPublisher, CheckpointLedger } from "../audit/checkpoint-chain.js";
@@ -36,6 +37,7 @@ import type { HealthSummary } from "../health/slo.js";
 import { isControlErrorDetail, type ControlId, type ControlReply, type ControlSelection } from "./channel.js";
 import { codeOf, type SessionEntry } from "./sessions.js";
 import type { BreakGlass } from "./break-glass.js";
+import type { DirectoryGrants } from "./directory-grants.js";
 import { AUDIT_LINE_MAX_BYTES, readAuditHead } from "../audit/chain.js";
 import { AnchorError, merkleRoot } from "../audit/anchor.js";
 import {
@@ -118,9 +120,15 @@ export interface BuildDaemonHandleOptions {
   // The break-glass service (Realm 20, E20), built by startDaemon. Its live egress grants are added to the rules every
   // sandbox create renders and every egress decision reads. Absent, egress is the policy's own (and the phase contract's).
   readonly breakGlass?: Pick<BreakGlass, "widenEgress" | "widenPolicy">;
+  // The directory-grant service (Realm for AI Surfaces), built by startDaemon. Its live grants are what the session's
+  // tool dispatcher routes grants/<id8>/ paths to, read on every call so a revoked grant stops resolving at once.
+  // Absent, no directory is granted and the prefix is an ordinary workspace-relative path.
+  readonly directoryGrants?: Pick<DirectoryGrants, "activeFor">;
   // Told, for each brokered request policy admitted, whether the credential source answered (the health monitor's broker SLI). Set
   // per session by startDaemon.
   readonly onBrokerOutcome?: (ok: boolean) => void;
+  // Told when the session's credential relay becomes held. Set per session by startDaemon.
+  readonly onRelayHeld?: (restarts: number) => void;
 }
 
 // The egress rules widened by the session's live break-glass grants (Realm 20, E20), read on every call so an expired grant is gone
@@ -165,6 +173,9 @@ export interface StatusResult extends StatusReport {
   // The confinement phase in force (Realm 20 E10), with the phase the sandbox's network policy was rendered from and whether it is
   // the phase in force's. Present only for a session whose policy merged a confinement overlay.
   readonly egressPhase?: { readonly phase: string; readonly sandboxPhase: string | null; readonly appliedToSandbox: boolean };
+  // The session's credential relay, reported only while it is held (git-broker-relay.ts): it keeps failing and is being
+  // restarted with a backoff, so brokered credentials are not answered.
+  readonly gitRelay?: { readonly state: "held"; readonly restarts: number };
 }
 
 export function statusResult(snapshot: StateSnapshot, mode: PolicyMode, notice: string | undefined): StatusReport {
@@ -372,7 +383,7 @@ export function supervisorsOver(driver: AgentOsDriver): SupervisorFor {
       callTimeoutMs: AGENTOS_CALL_TIMEOUT_MS,
       random: Math.random,
       sleep,
-      now: () => Date.now(),
+      now: () => performance.now(),
     });
     supervisors.set(sessionId, made);
     return made;
@@ -421,6 +432,7 @@ export function defaultExec(
     ...(options.sandboxStateRoot !== undefined ? { sandboxStateRoot: options.sandboxStateRoot } : {}),
     ...(options.readOciConfig !== undefined ? { readOciConfig: options.readOciConfig } : {}),
     ...(options.readProcStatus !== undefined ? { readProcStatus: options.readProcStatus } : {}),
+    env: options.env,
     config: {
       image: config.image,
       stateDir: config.stateDir,
@@ -433,6 +445,9 @@ export function defaultExec(
       : {
           egressAllowSource: (): readonly EgressRule[] =>
             egress?.renderForSandbox() ?? options.breakGlass?.widenEgress(options.sessionId, policy.egressAllow) ?? policy.egressAllow,
+          // A running sandbox may carry any rule of the session's ceiling (every phase lies inside it) and the live grants.
+          egressCeiling: (): readonly EgressRule[] =>
+            options.breakGlass?.widenEgress(options.sessionId, policy.egressAllow) ?? policy.egressAllow,
         }),
   });
 }

@@ -13,7 +13,7 @@ import { closeSync, lstatSync, mkdirSync, readdirSync, readFileSync, type Stats 
 import { join } from "node:path";
 import { isCrewId, isCrewRecord, type CrewRecord } from "../core/crew-contract.js";
 import { makeRealmError, RealmError } from "../core/errors.js";
-import { atomicWriteFile, observeSha256 } from "../fs/atomic-write.js";
+import { atomicWriteFile, sha256Hex } from "../fs/atomic-write.js";
 import { openCanonical } from "../fs/canonicalize.js";
 import { bindRoot } from "../fs/root.js";
 
@@ -61,12 +61,18 @@ export class CrewStore {
 
   // The stored record of a crew, or null when it was never created. A record that cannot be read or verified throws SCHEMA_INVALID.
   read(crewId: string): CrewRecord | null {
+    return this.load(crewId).record;
+  }
+
+  // The record with the hash of the bytes it was read from, which a change passes back to write; both null when the crew was
+  // never created.
+  load(crewId: string): { readonly record: CrewRecord | null; readonly sha256: string | null } {
     if (!isCrewId(crewId)) {
       throw makeRealmError("SCHEMA_INVALID");
     }
     const text = this.#readText(`${crewId}${RECORD_SUFFIX}`);
     if (text === null) {
-      return null;
+      return { record: null, sha256: null };
     }
     let parsed: unknown;
     try {
@@ -77,11 +83,12 @@ export class CrewStore {
     if (!isCrewRecord(parsed) || parsed.crewId !== crewId) {
       throw makeRealmError("SCHEMA_INVALID");
     }
-    return parsed;
+    return { record: parsed, sha256: sha256Hex(text) };
   }
 
   // Replaces the record of a crew atomically. The caller has already decided the new record; the write is the commit.
-  write(record: CrewRecord): void {
+  // expectedPriorSha256 is what load returned (null for a new crew): a record changed since then is not overwritten.
+  write(record: CrewRecord, expectedPriorSha256: string | null): void {
     try {
       mkdirSync(this.#dir, { recursive: true, mode: DIRECTORY_MODE });
       const stats = statIfPresent(this.#dir);
@@ -90,7 +97,7 @@ export class CrewStore {
       }
       assertPrivateDirectory(stats);
       const target = join(bindRoot(this.#dir).realPath, `${record.crewId}${RECORD_SUFFIX}`);
-      atomicWriteFile(target, `${JSON.stringify(record, null, 2)}\n`, { expectedPriorSha256: observeSha256(target) });
+      atomicWriteFile(target, `${JSON.stringify(record, null, 2)}\n`, { expectedPriorSha256 });
     } catch (error: unknown) {
       throw error instanceof RealmError && error.code === "SCHEMA_INVALID" ? error : makeRealmError("WRITE_NOT_ATOMIC", error instanceof RealmError ? error.code : undefined);
     }

@@ -77,8 +77,10 @@ void test("the sweep removes an aged exact-pattern file and audits it before the
   });
   assert.equal(existsSync(orphan), false);
   assert.equal(existedAtAudit, true, "the audit line is written while the file still exists");
-  assert.deepEqual(result.removed, [{ path: orphan, bytes: 12 }]);
-  assert.deepEqual(audit, [{ tool: "temp-sweep", outcome: "ok", path: orphan, bytes: 12 }]);
+  assert.deepEqual(result.removed.map(({ path, bytes }) => ({ path, bytes })), [{ path: orphan, bytes: 12 }]);
+  assert.equal(typeof result.removed[0]?.dev, "number");
+  assert.equal(typeof result.removed[0]?.ino, "number");
+  assert.deepEqual(audit.map(({ tool, outcome, path, bytes }) => ({ tool, outcome, path, bytes })), [{ tool: "temp-sweep", outcome: "ok", path: orphan, bytes: 12 }]);
   assert.equal(result.skipped, 0);
   assert.equal(result.failed, 0);
   assert.equal(result.truncated, false);
@@ -325,7 +327,7 @@ void test("a failed unlink appends a second CLEANUP_FAILED line (D-1402)", (t) =
       rmSync(orphan, { force: true });
     },
   });
-  assert.deepEqual(audit, [
+  assert.deepEqual(audit.map(({ tool, outcome, path, bytes }) => ({ tool, outcome, path, bytes })), [
     { tool: "temp-sweep", outcome: "ok", path: orphan, bytes: 3 },
     { tool: "temp-sweep", outcome: "CLEANUP_FAILED", path: orphan, bytes: 3 },
   ]);
@@ -425,4 +427,67 @@ void test("a root that does not bind is counted and the other roots are still sw
   assert.equal(result.skipped, 3);
   assert.equal(existsSync(orphan), false);
   assert.equal(result.removed.length, 1);
+});
+
+void test("F-2: a spent budget on a throwing clock truncates before binding, so unbindable and empty roots are unfinished", (t) => {
+  const { base, root } = setup(t);
+  const missing = join(base, "missing");
+  const audit: TempSweepAuditEntry[] = [];
+  const options = sweepOptions(audit, {
+    deadlineMs: 0,
+    deadlineAt: 0,
+    monotonicNow: () => { throw new Error("clock broke"); },
+  });
+  const result = sweepOrphanTempFiles([missing, root], options);
+  assert.equal(result.truncated, true);
+  assert.deepEqual(result.unfinishedRoots, [missing, root], "a root that never reaches walk is still unfinished");
+  assert.deepEqual(result.removed, []);
+  assert.equal(result.skipped, 0, "no root was bound once the budget was spent");
+  const noRoots = sweepOrphanTempFiles([], options);
+  assert.equal(noRoots.truncated, false, "an empty root list has no work to leave unfinished");
+  assert.deepEqual(noRoots.unfinishedRoots, []);
+});
+
+void test("F-12: a caller clock that throws mid-sweep counts one coded clock failure and truncates", (t) => {
+  const { root } = setup(t);
+  const orphan = join(root, `.target.txt.realm-tmp-${HEX}`);
+  plant(orphan, OLD_MS);
+  let reads = 0;
+  const audit: TempSweepAuditEntry[] = [];
+  const result = sweepOrphanTempFiles([root], sweepOptions(audit, {
+    deadlineAt: 1_000_000_000,
+    monotonicNow: () => { reads += 1; if (reads === 1) return 1_000; throw new Error("clock broke mid-sweep"); },
+  }));
+  assert.equal(result.truncated, true);
+  assert.deepEqual(result.unfinishedRoots, [root]);
+  assert.equal(result.failed, 1, "the clock failure is counted once");
+  assert.deepEqual(result.errors, ["STARTUP_BUDGET_EXCEEDED"]);
+  assert.equal(existsSync(orphan), true, "nothing is removed once the clock fails");
+});
+
+void test("F-12: a caller clock that goes non-finite mid-sweep counts one coded clock failure and truncates", (t) => {
+  const { root } = setup(t);
+  let reads = 0;
+  const audit: TempSweepAuditEntry[] = [];
+  const result = sweepOrphanTempFiles([root], sweepOptions(audit, {
+    deadlineAt: 1_000_000_000,
+    monotonicNow: () => { reads += 1; return reads === 1 ? 1_000 : Number.NaN; },
+  }));
+  assert.equal(result.truncated, true);
+  assert.equal(result.failed, 1);
+  assert.deepEqual(result.errors, ["STARTUP_BUDGET_EXCEEDED"]);
+});
+
+void test("F-7: a throwing monotonicNow without deadlineAt is never read and does not truncate", (t) => {
+  const { root } = setup(t);
+  const orphan = join(root, `.target.txt.realm-tmp-${HEX}`);
+  plant(orphan, OLD_MS);
+  let reads = 0;
+  const audit: TempSweepAuditEntry[] = [];
+  const result = sweepOrphanTempFiles([root], sweepOptions(audit, {
+    monotonicNow: () => { reads += 1; throw new Error("clock broke"); },
+  }));
+  assert.equal(reads, 0, "the injected clock is not read without a deadlineAt");
+  assert.equal(result.truncated, false);
+  assert.equal(existsSync(orphan), false);
 });

@@ -1,0 +1,32 @@
+// Bazel-only tsconfig for the //:eslint_config type-check: tsconfig.json's
+// compiler options over eslint.config.js alone, without emit. Emitting
+// declarations for that file is not possible under the strict node_modules
+// layout rules_js builds (its inferred export type lives in a transitive
+// package), and `npm run typecheck` does not emit either. skipLibCheck keeps
+// the check on eslint.config.js rather than on the eslint packages' own
+// declarations. Keep this file in step with tsconfig.json — see docs/bazel.md.
+{
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "types": ["node"],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noImplicitReturns": true,
+    "verbatimModuleSyntax": true,
+    "noUncheckedSideEffectImports": true,
+    "forceConsistentCasingInFileNames": true,
+    "allowJs": true,
+    "checkJs": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": ["eslint.config.js"]
+}

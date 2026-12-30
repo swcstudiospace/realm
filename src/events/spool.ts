@@ -14,7 +14,8 @@
 // carries its owner's token (pid and nonce): a lock is taken over only when its holder's process is gone (or, as a last resort,
 // after a hard bound), a holder checks it still owns the lock before it persists the reservation, and only the owner removes
 // it, so a stalled holder can neither be stolen from while alive nor remove a successor's lock. A lock not taken within its
-// bound fails the delivery (counted, never blocking a tool call).
+// bound fails the delivery (counted, never blocking a tool call). The append descriptor is opened and closed inside that
+// lock on every delivery: other processes append to and rotate the same files, so a kept descriptor or size goes stale.
 
 import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
@@ -61,7 +62,7 @@ export interface SpoolSinkOptions {
 }
 
 export interface SpoolSink extends EventSink {
-  // Closes the append descriptor. The next delivery reopens it.
+  // Closes the append descriptor. Every delivery already closes its own, so none is held between deliveries.
   close(): void;
 }
 
@@ -269,6 +270,10 @@ export function createSpoolSink(options: SpoolSinkOptions): SpoolSink {
     try {
       const deadline = Date.now() + lockWaitMs;
       for (;;) {
+        // Checked before anything that can `continue`, so no lock state keeps this loop past its bound.
+        if (Date.now() > deadline) {
+          throw new SpoolFailure("lock");
+        }
         try {
           linkSync(candidate, lockPath);
           return token;
@@ -286,9 +291,6 @@ export function createSpoolSink(options: SpoolSinkOptions): SpoolSink {
         if (age > lockStaleMs && (holderGone(observed) || age > lockStaleMs * LOCK_HARD_STALE_FACTOR)) {
           removeLockIf(observed);
           continue;
-        }
-        if (Date.now() >= deadline) {
-          throw new SpoolFailure("lock");
         }
         sleepSync(2);
       }
@@ -361,6 +363,8 @@ export function createSpoolSink(options: SpoolSinkOptions): SpoolSink {
           }
           return { ok: true, envelope };
         } finally {
+          // Closed before the lock is released: the next delivery reopens the live file and reads its size again.
+          file.close();
           removeLockIf(token);
         }
       } catch (error: unknown) {
@@ -434,6 +438,21 @@ export interface SpoolHealth {
 
 const FAILURES: readonly string[] = ["dir", "lock", "seq", "build", "write"];
 
+// When the spool was last written, after a drop that no delivery has been recorded for. Any emitter's append counts: the one
+// that dropped may be gone (a restart, a one-command process), so its own lastOkAt may never be written.
+function deliveredSince(dir: string, lastDropAt: string, lastOkAt: string | undefined): string | undefined {
+  if (lastOkAt !== undefined && lastOkAt >= lastDropAt) {
+    return undefined;
+  }
+  let written: string | undefined;
+  try {
+    written = statSync(join(dir, SPOOL_FILE), { throwIfNoEntry: false })?.mtime.toISOString();
+  } catch {
+    return undefined;
+  }
+  return written !== undefined && written > lastDropAt ? written : undefined;
+}
+
 // The recorded health, or undefined when none is recorded (or it is unreadable: the doctor then reports the live probe only).
 export function readSpoolHealth(dir: string): SpoolHealth | undefined {
   let value: unknown;
@@ -454,12 +473,14 @@ export function readSpoolHealth(dir: string): SpoolHealth | undefined {
   if (record["schema"] !== 1 || typeof dropped !== "number" || !Number.isInteger(dropped) || dropped < 0) {
     return undefined;
   }
+  const recorded = typeof lastOkAt === "string" ? lastOkAt : undefined;
+  const ok = typeof lastDropAt === "string" ? (deliveredSince(dir, lastDropAt, recorded) ?? recorded) : recorded;
   return {
     schema: 1,
     droppedTotal: dropped,
     ...(typeof lastDropAt === "string" ? { lastDropAt } : {}),
     ...(typeof category === "string" && FAILURES.includes(category) ? { lastDropCategory: category as SinkFailure } : {}),
-    ...(typeof lastOkAt === "string" ? { lastOkAt } : {}),
+    ...(ok === undefined ? {} : { lastOkAt: ok }),
   };
 }
 

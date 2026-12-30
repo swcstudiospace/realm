@@ -20,6 +20,7 @@ import { isBreakGlassRequestId } from "../core/break-glass.js";
 import { RealmError, makeRealmError } from "../core/errors.js";
 import { CONTROL_TIMEOUT_MS } from "../daemon/channel.js";
 import { selectionOf } from "../daemon/client.js";
+import { flagsOf } from "./flags.js";
 import type { CliResult, SendControlRequest } from "./main.js";
 
 export interface BreakGlassCliDeps {
@@ -40,21 +41,6 @@ type Parsed = {
   readonly op: "request" | "approve" | "list" | "status" | "revoke";
   readonly params: Readonly<Record<string, unknown>>;
 };
-
-// The words as `--flag value` pairs after the operand the operation takes (none, or one request id). A repeated or unknown
-// flag, or a flag without a value, is undefined.
-function flagsOf(words: readonly string[], allowed: readonly string[]): Map<string, string> | undefined {
-  const flags = new Map<string, string>();
-  for (let index = 0; index < words.length; index += 2) {
-    const flag = words[index];
-    const value = words[index + 1];
-    if (flag === undefined || value === undefined || !allowed.includes(flag) || flags.has(flag)) {
-      return undefined;
-    }
-    flags.set(flag, value);
-  }
-  return flags;
-}
 
 // A lifetime as a whole number of seconds from 1; the range the daemon accepts is its own check (SCHEMA_INVALID).
 function ttlOf(text: string): number | undefined {
@@ -96,21 +82,17 @@ function parseWords(words: readonly string[]): Parsed | undefined {
 const NOT_INTERACTIVE_HINT = "approve needs an interactive terminal: stdin is not a TTY, so the owner must run it at a terminal";
 
 function refusal(error: unknown, hint?: string): CliResult {
-  if (error instanceof RealmError) {
-    return { exitCode: 1, stdout: "", stderr: `realm break-glass: ${error.code}${hint === undefined ? "" : ` (${hint})`}\n` };
-  }
-  const code =
-    typeof error === "object" && error !== null && "code" in error && typeof error.code === "string" ? error.code : undefined;
-  return {
-    exitCode: 1,
-    stdout: "",
-    stderr: `realm break-glass: ${code === "ENOENT" || code === "ECONNREFUSED" ? "REALM_NOT_ACTIVE" : "SCHEMA_INVALID"}\n`,
-  };
+  const code = error instanceof RealmError ? error.code : "SCHEMA_INVALID";
+  return { exitCode: 1, stdout: `${code}\n`, stderr: `realm break-glass: ${code}${hint === undefined ? "" : ` (${hint})`}\n` };
 }
 
 export async function runBreakGlassCommand(words: readonly string[], deps: BreakGlassCliDeps): Promise<CliResult> {
   const parsed = parseWords(words);
   if (parsed === undefined) {
+    return { exitCode: 2, stdout: "", stderr: `${USAGE}\n` };
+  }
+  // An empty or relative --workspace would resolve against the working directory.
+  if (parsed.workspace !== undefined && !parsed.workspace.startsWith("/")) {
     return { exitCode: 2, stdout: "", stderr: `${USAGE}\n` };
   }
   const approve = parsed.op === "approve";

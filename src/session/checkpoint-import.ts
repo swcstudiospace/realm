@@ -10,13 +10,14 @@
 // with a snapshot or a restore of that session. A failed import removes what it wrote; a step that outlives its bound keeps the
 // lock and the directory for the library's recovery and the failure says the cleanup did not finish.
 
-import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import { withTimeout } from "../core/timeout.js";
 import { errnoOf } from "../fs/canonicalize.js";
 import { copyTree, readCheckpoint, sameEntries, scanTree, TREE_DIR } from "./checkpoint.js";
 import { acquireSessionLock, releaseSessionLock } from "./checkpoint-lock.js";
+import { writeManifestBytesDurably } from "./checkpoint-manifest.js";
 import { checkpointDirOf, checkpointSessionDirOf, checkpointsDirOf } from "./paths.js";
 import { checkpointContentDigest } from "./lineage.js";
 
@@ -106,7 +107,7 @@ export async function importCheckpoint(request: ImportRequest): Promise<string> 
       if (!sameEntries(manifest.entries, copied.entries)) {
         throw makeRealmError("SCHEMA_INVALID");
       }
-      await writeFile(join(importDir, MANIFEST_FILE), manifestBytes, { flag: "wx", mode: 0o600 });
+      await step(writeManifestBytesDurably(importDir, manifestBytes));
     } catch (error: unknown) {
       failure = error;
     }

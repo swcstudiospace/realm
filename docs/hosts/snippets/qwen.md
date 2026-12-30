@@ -34,7 +34,7 @@ Each command prints one JSON line. `install` and `uninstall` print `{ id, status
 of `planned`, `installed`, `noop` or `removed` and each action `{ path, action, bytes }` (`path` relative to the config
 home, no content). `status` prints `{ id, status, entries, launch }`: each entry is a path and one of `ok`, `drifted`
 (the file parses and the owned entry differs or is absent), `missing` (the recorded file is gone) or `unreadable` (a
-symlink, a file over 1 MiB, invalid UTF-8, or JSON that does not parse, which includes JSON with comments); `launch` is
+symlink, a JSON file over 16 MiB, invalid UTF-8, or JSON that does not parse, which includes JSON with comments); `launch` is
 `on-path` or `not-on-path` and says whether `realm` resolves on the `PATH` that `realm host status` sees, which is not
 necessarily Qwen Code's own.
 
@@ -91,7 +91,7 @@ qwen` is a clean no-op that deletes the receipt (the remover itself was not exer
   (`status` says `unreadable`). Realm's JSON engine is strict. Qwen Code strips comments itself the first time it
   rewrites the file, so either let `qwen mcp add realm -s user realm mcp --host qwen` do the edit or move the comments
   out and run the install again.
-- A file over 1 MiB, invalid UTF-8, or a symlink on the path is refused. A change while the command runs is
+- A JSON file over 16 MiB, invalid UTF-8, or a symlink on the path is refused. A change while the command runs is
   `concurrent-change`: run it again.
 - A drifted entry (edited by hand, or normalised by a newer Qwen Code than 0.22.0, which is open question OQ-25-10) makes
   `realm host uninstall qwen` refuse rather than guess. Fix it by editing `mcpServers.realm` back to the fence above or

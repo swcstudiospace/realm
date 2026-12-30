@@ -81,7 +81,7 @@ void test("the gate fails when a hermetic suite regresses", async () => {
   const dir = await withBuiltSuites();
   try {
     const calls = [];
-    const result = checkTimingGate(dir, (file, args) => {
+    const result = checkTimingGate(dir, (_file, args) => {
       calls.push(args);
       return { status: args.join(" ").includes("latency-slo-check") ? 0 : 3 };
     });

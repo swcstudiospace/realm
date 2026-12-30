@@ -35,7 +35,7 @@ void test("refusalReply omits an invalid detail and keeps the code (fail-safe)",
   assert.deepEqual(refusalReply(3, nonString), { id: 3, error: { code: "POLICY_DENIED" } });
   const plain = new Error("boom");
   Object.defineProperty(plain, "detail", { value: "(2 of 2 sandboxes active)", enumerable: true });
-  assert.deepEqual(refusalReply(4, plain), { id: 4, error: { code: "SCHEMA_INVALID" } });
+  assert.deepEqual(refusalReply(4, plain), { id: 4, error: { code: "INTERNAL_ERROR" } });
 });
 
 void test("refusalReply carries causeCode and detail together", () => {

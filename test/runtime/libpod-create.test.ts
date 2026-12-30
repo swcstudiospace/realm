@@ -377,7 +377,7 @@ void test("PRD-CTR-01: startContainer uses its own bound, so a start reply past 
 
 void test("PRD-CTR-01: createContainer refuses a create reply that is not 201 or carries no well-formed id", async (t) => {
   const wrongStatus = await startFake(t, { createStatus: 500 });
-  await assertRefused(clientOn(wrongStatus.socketPath).createContainer(SPEC), "SCHEMA_INVALID", "a 500 create");
+  await assertRefused(clientOn(wrongStatus.socketPath).createContainer(SPEC), "PODMAN_REQUEST_FAILED", "a 500 create");
 
   const noId = await startFake(t, { createBody: JSON.stringify({ Warnings: [] }) });
   await assertRefused(clientOn(noId.socketPath).createContainer(SPEC), "SCHEMA_INVALID", "a reply without Id");

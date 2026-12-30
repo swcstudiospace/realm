@@ -10,7 +10,7 @@
 // record explains its own number and can never fake provenance.
 
 import { statfs } from "node:fs/promises";
-import { cpus, freemem, totalmem, uptime } from "node:os";
+import { cpus, freemem, totalmem, uptime, type CpuInfo } from "node:os";
 import { duBytes, listCheckpointRecords, nodeFsSeams, type FsSeams } from "./inventory.js";
 
 // The bounded resources a machine draws, in record order.
@@ -70,25 +70,42 @@ function headroom(resource: CapacityResource, total: number, free: number, perMa
   return { resource, total, free, perMachine, sustainable };
 }
 
+// The live host readings a capacity record draws on, injectable so a check
+// does not depend on the machine it runs on.
+interface CapacityHostSeams {
+  readonly cpus: () => readonly CpuInfo[];
+  readonly totalmem: () => number;
+  readonly freemem: () => number;
+  readonly uptime: () => number;
+  // Free bytes on the filesystem holding `dir`; 0 when it cannot be read.
+  readonly freeDiskBytes: (dir: string) => Promise<number>;
+}
+
+async function statfsFreeBytes(dir: string): Promise<number> {
+  try {
+    const info = await statfs(dir);
+    return Math.max(0, info.bfree * info.bsize);
+  } catch {
+    return 0;
+  }
+}
+
+const nodeHostSeams: CapacityHostSeams = { cpus, totalmem, freemem, uptime, freeDiskBytes: statfsFreeBytes };
+
 // Measures this host from committed checkpoints/sessions: disk headroom from
 // statfs on the state directory (real bytes), RAM from the OS, CPU cores
 // from idleness. Disk per machine is the mean committed-checkpoint size.
-export async function measureCapacity(stateDir: string, sessionIds: readonly string[], fs: FsSeams = nodeFsSeams): Promise<CapacityRecord> {
-  const cpuTotal = cpus().length;
-  const cpuIdle = cpus().filter((cpu) => {
+export async function measureCapacity(stateDir: string, sessionIds: readonly string[], fs: FsSeams = nodeFsSeams, host: CapacityHostSeams = nodeHostSeams): Promise<CapacityRecord> {
+  const cores = host.cpus();
+  const cpuTotal = cores.length;
+  const cpuIdle = cores.filter((cpu) => {
     const total = cpu.times.user + cpu.times.nice + cpu.times.sys + cpu.times.idle + cpu.times.irq;
     return total > 0 && cpu.times.idle / total >= 0.5;
   }).length;
-  const ramTotal = totalmem();
-  const ramFree = Math.max(0, freemem());
+  const ramTotal = host.totalmem();
+  const ramFree = Math.max(0, host.freemem());
   const stateBytes = await duBytes(stateDir, fs);
-  let diskFreeBytes: number;
-  try {
-    const info = await statfs(stateDir);
-    diskFreeBytes = Math.max(0, info.bfree * info.bsize);
-  } catch {
-    diskFreeBytes = 0;
-  }
+  const diskFreeBytes = await host.freeDiskBytes(stateDir);
   const diskPerMachine = await perMachineDiskBytes(stateDir, sessionIds, fs);
   const headrooms: readonly CapacityHeadroom[] = Object.freeze([
     headroom("cpu", cpuTotal, cpuIdle, 1),
@@ -112,7 +129,7 @@ export async function measureCapacity(stateDir: string, sessionIds: readonly str
     headrooms,
     bindingResource,
     sustainableMachines,
-    uptimeSeconds: uptime(),
+    uptimeSeconds: host.uptime(),
   };
 }
 

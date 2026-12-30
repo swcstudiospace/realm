@@ -138,6 +138,76 @@ returns whole files, so it exposes strictly less than the `read` its capability
 already grants. That parity is deliberate and pinned by test; gating `kb_search`
 alone would add no containment.
 
+## Tool receipts
+
+With the bridge configured, `REALM_SUBSTRATE_RECEIPTS=1` (off by default, independent of the data plane) reports every
+tool call that passes validation to substrate as a `tool.receipt` event (a call refused before that, such as a malformed
+one, is not reported): the tool (`realm_<tool>`), its outcome, start and duration,
+the argument key names, and sha256 digests of the arguments and the result, never their values. The receipt's `call_id`
+is `<correlation id>.<random UUID>`, so calls that reuse a correlation id keep separate receipts. Reporting runs in the
+background and never fails or delays a call; at most 256 receipts wait,
+and the number that could not be delivered is printed when the session closes. Substrate stores receipt rows only with
+`SUBSTRATE_TOOL_RECEIPTS` on.
+
+## Data plane gates
+
+With the bridge configured, `REALM_SUBSTRATE_DATAPLANE=1` also asks substrate (which must run with its data plane
+on) before the daemon acts. The gates fail closed: an unreachable or refusing substrate stops the operation.
+
+- A write or edit is refused when the session failed a narrowing policy epoch, or falls outside the epoch's write paths.
+  Under one of its review paths the change is held: the call is refused until another surface approves that exact change,
+  then the same call writes it. The new content (up to 64,000 characters) is sent to substrate for the reviewer. Set
+  `REALM_SUBSTRATE_WRITER_SURFACE` to the substrate surface of the agent that writes, so it cannot approve its own change;
+  unset, only an operator may approve. While any path is held for review, `exec` and services are refused: a command's
+  writes cannot be held.
+- A crew member's write claims its path; a path another member holds refuses with `LOCK_CONFLICT`. If claims cannot be
+  made the write proceeds with a warning. A handoff releases the outgoing member's claims.
+- `git push` is journalled with its remote, ref and old and new commits, and `rollback` lists such effects with its plan.
+  A push that left the remote as it was is voided.
+- A file-token broker credential is released only against a single-use lease for a secret the active policy epoch declares.
+
+Secret values are never sent.
+
+The daemon also runs a pass every 15 seconds and serves the `dataplane` control method:
+
+- A broken or truncated audit chain is fenced (`<state>/audit/<session>.fence`): nothing is appended to it, so every
+  action that needs an audit line is refused. The daemon proposes a new segment in a `realm.audit.prepared` event
+  (head digest, segment root, gap) and writes it only after an operator reseals the case with that root. The damaged file
+  is kept as `<session>.jsonl.sealed-<head>`.
+- To make `git push` reversible, install an executable at `<state>/compensators/git-push` (owned by the daemon's user,
+  not writable by others). An executed rollback runs it with `REALM_EFFECT_TOKEN`, `REALM_EFFECT`, `REALM_SESSION_ID`
+  and `REALM_CALL_SEQ`; it must not undo twice for one token.
+- When a disk or exec limit refuses work, the daemon asks for an extension and raises the limit once an operator grants
+  it. It declares the host's spare disk and idle cores as `realm.host.capacity`.
+- `{op: "fork", checkpointId, raceKey, workers, judge}` copies an unchanged checkpoint into sibling workspaces and brings a
+  sandbox up on each. The siblings must lie inside the policy's workspace roots, so the forked workspace cannot be the
+  root itself. `{op: "finish", argv}` on a fork's selection reports its verdict. The adopted fork replaces the origin's
+  workspace only while the origin is unchanged; the others are destroyed and deleted.
+- `{op: "export", path, destination}` copies a workspace file into quarantine, scans the copy for secret shapes and
+  executables, and delivers only those bytes to an absolute destination the policy allows. A flagged file waits for an
+  operator.
+
+### Live controls
+
+The same opt-in keeps a running sandbox in step with substrate.
+
+- Exec steering: each `exec` is registered and can be listed, paused, resumed or stopped through the control method
+  `dataplane` (`exec-list`, `exec-pause`, `exec-resume`, `exec-stop` with the exec id and a newer sequence number). After
+  a daemon restart a paused command stays paused and a running one is reported lost.
+- Policy epochs: once in-flight writes and execs finish, the epoch's egress list is applied to the running sandbox with
+  `openshell policy set`, its write paths bound the file tools and its commands bound `exec`. A session that cannot apply a
+  narrowing epoch refuses further writes and execs. The sandbox's filesystem policy is fixed until it is recreated.
+- Egress tickets: a granted destination is opened in the running sandbox; a revoked or expired one is closed and the
+  processes holding connections to it are killed. A host name is matched on its port and the sandbox resolver's synthetic
+  address range, so a connection to another allowed name on the same port is cut with it.
+- Services: `service-declare` (name, argv, optional port) runs a command that is probed, restarted within its budget and
+  adopted after a daemon restart; `service-stop` ends it for good, `service-list` reports it.
+- Crews: the daemon records each crew it creates, so the crew's leader can revoke a member's path claim.
+- Swarm dispatch: with `REALM_SWARM_REALM`, `REALM_SWARM_ROOT` (the swarm checkout) and `SWARM_REALM_KEY_<REALM>` (at
+  least 32 characters) set, the daemon announces itself to the swarm and takes dispatches with `swarm-accept`,
+  `swarm-bind` and `swarm-return` (`dispatchId`, `epoch`; a return adds `summary` and `evidence`).
+
+
 ## Tests
 
 `test/knowledge/substrate.test.ts` runs the client and the dispatcher path against a

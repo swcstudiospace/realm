@@ -3,7 +3,8 @@
 //      is PATH_ESCAPE);
 //   2. credential check on the canonical relative path;
 //   3. acquire the advisory lock (LOCK_CONFLICT leaves the file untouched);
-//   4. observe the current content hash, or absence;
+//   4. observe the current content hash, or absence (a target over WORKSPACE_FILE_MAX_BYTES is
+//      POLICY_DENIED);
 //   5. ifMatchSha256, when given, must equal the observed hash (absent is a mismatch);
 //   6. atomic replace (D-35) with the observed hash as the expected prior state;
 //   7. release the lock in a finally.
@@ -16,6 +17,7 @@ import {
   atomicWriteFile,
   observeSha256,
   sha256Hex,
+  WORKSPACE_FILE_MAX_BYTES,
   type AtomicWriteOptions,
   type StageHook,
 } from "./atomic-write.js";
@@ -61,12 +63,13 @@ export function lockedWrite(
   const alreadyHeld = options.locks.isHeldBy(target, options.owner);
   const handle = options.locks.acquire(target, options.owner);
   try {
-    const observed = observeSha256(target);
+    const observed = observeSha256(target, WORKSPACE_FILE_MAX_BYTES);
     if (options.ifMatchSha256 !== undefined && options.ifMatchSha256 !== observed) {
       throw makeRealmError("LOCK_CONFLICT");
     }
     const writeOptions: AtomicWriteOptions = {
       expectedPriorSha256: observed,
+      maxPriorBytes: WORKSPACE_FILE_MAX_BYTES,
       ...(options.createMode === undefined ? {} : { createMode: options.createMode }),
       ...(options.stageHook === undefined ? {} : { stageHook: options.stageHook }),
     };

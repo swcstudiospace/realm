@@ -44,6 +44,7 @@ import {
   splitAuditLines,
   type AnchorRecord,
 } from "./anchor.js";
+import { publishDueAnchors, type AnchorOutcomeLine } from "./anchor-publish.js";
 import {
   AUDIT_GENESIS_PREV,
   AUDIT_LINE_MAX_BYTES,
@@ -87,8 +88,6 @@ const TOOL_NAMES: readonly string[] = [
 ];
 
 // The first retry delay after a failed publish, and the cap the doubling stops at.
-const ANCHOR_RETRY_BASE_MS = 5_000;
-const ANCHOR_RETRY_MAX_MS = 300_000;
 // How often the ledger's timer retries pending anchor jobs when a publisher is set.
 const ANCHOR_WORKER_INTERVAL_MS = 30_000;
 
@@ -323,13 +322,6 @@ export function receiptIdForCadenceAnchor(
   return `anc-${digest.slice(0, 32)}`;
 }
 
-// The delay before the next publish attempt after `attempts` failures: 5s doubling
-// to a 5-minute cap (n6: timeout/backoff everywhere).
-export function anchorRetryDelayMs(attempts: number): number {
-  const doublings = Math.max(0, attempts - 1);
-  return Math.min(ANCHOR_RETRY_BASE_MS * 2 ** doublings, ANCHOR_RETRY_MAX_MS);
-}
-
 function ledgerDir(stateDir: string): string {
   return join(stateDir, "ledger");
 }
@@ -558,15 +550,7 @@ type QueueLine =
       // Phase 93 cadence kind; absent on audit jobs and on lines written before it existed.
       readonly jobKind?: AnchorJobKind;
     }
-  | {
-      readonly kind: "attempt";
-      readonly receiptId: string;
-      readonly at: string;
-      readonly attempts: number;
-      readonly lastError: ErrorCode;
-      readonly nextAttemptAt: string;
-    }
-  | { readonly kind: "anchored"; readonly receiptId: string; readonly at: string; readonly signature: string }
+  | AnchorOutcomeLine
   | { readonly kind: "superseded"; readonly receiptId: string; readonly at: string; readonly by: string };
 
 // Folds the queue file into the current job per receipt id: the created line
@@ -1014,35 +998,15 @@ export class CheckpointLedger {
     if (this.publisher === undefined) {
       return;
     }
-    const nowMs = this.now().getTime();
-    for (const job of foldQueue(this.stateDir, this.sessionId)) {
-      if (job.state !== "pending") {
-        continue;
-      }
-      if (job.nextAttemptAt !== undefined && Date.parse(job.nextAttemptAt) > nowMs) {
-        continue;
-      }
-      try {
-        const { signature } = await this.publisher(job.record);
-        const line: QueueLine = {
-          kind: "anchored",
-          receiptId: job.receiptId,
-          at: this.now().toISOString(),
-          signature,
-        };
-        appendLedgerLine(this.stateDir, queueFileOf(this.stateDir, this.sessionId), JSON.stringify(line));
-      } catch (error: unknown) {
-        const attempts = job.attempts + 1;
-        const line: QueueLine = {
-          kind: "attempt",
-          receiptId: job.receiptId,
-          at: this.now().toISOString(),
-          attempts,
-          lastError: error instanceof AnchorError ? error.code : "AUDIT_WRITE_FAILED",
-          nextAttemptAt: new Date(this.now().getTime() + anchorRetryDelayMs(attempts)).toISOString(),
-        };
-        appendLedgerLine(this.stateDir, queueFileOf(this.stateDir, this.sessionId), JSON.stringify(line));
-      }
-    }
+    const file = queueFileOf(this.stateDir, this.sessionId);
+    await publishDueAnchors({
+      key: file,
+      jobs: () => foldQueue(this.stateDir, this.sessionId),
+      append: (line) => {
+        appendLedgerLine(this.stateDir, file, JSON.stringify(line));
+      },
+      publisher: this.publisher,
+      now: this.now,
+    });
   }
 }

@@ -21,7 +21,7 @@ The stop comes before the snapshot because the checkpoint library refuses to sna
 
 ```text
 realm reset plan --session <id> [--json]
-realm reset run --session <id> --confirm <inventory digest> [--fence <fencing token>]
+realm reset run --session <id> --confirm <inventory digest> [--fence <fencing token>] [--host <id>]
 realm reset rollback --session <id> [--fence <fencing token>]
 realm reset status [--session <id>]
 realm reset verify <receipt file> [--offline]
@@ -29,6 +29,7 @@ realm reset verify <receipt file> [--offline]
 
 - **`plan`** is read-only. It prints the inventory, its digest, the reset id and the steps, and ends with the exact `run` command. It stops nothing, starts nothing, and writes no file. When the inventory is not clean it prints every finding and exits 1 (`RESET_INVENTORY_DIRTY`).
 - **`run`** takes the digest `plan` printed. It recomputes the inventory and refuses (`RESET_REFUSED`) unless the inventory is clean and its digest equals the confirmation, so a plan that went stale cannot run: any preserved fact that changed after the plan, an audit line included, changes the digest, so quiesce the session before planning. A committed reset prints `{"outcome":"committed","resetId":…,"receipt":{…}}` and exits 0. A reset that failed after the stop and was rolled back prints `{"outcome":"rolled-back","code":"RESET_ROLLED_BACK","failure":{"step":…,"code":…}}` and exits 1.
+- **Host binding.** The `verify` step issues a binding receipt for the host that drives the session, named by `--host` (default `muse-ssh`, the ids of `realm preflight`). `muse-ssh` is bound by its designated session broker (`realm ssh-session`) answering; every other host by a live `--host` process attached to the session. A fresh `run` probes that before its first effect and is refused `RESET_REFUSED`, with nothing stopped, when it is not live: pass `--host` for a session driven by another host (`--host omp`, `--host claude`, …). `rollback` issues no receipt and takes no `--host`.
 - **`rollback`** finishes an unfinished or stuck reset: an unfinished (`running`) reset is rolled back as if its next step had failed, a `rollback-failed` one retries the undo, a `rolled-back` one reports itself. A committed reset is not rolled back, and a session with no journal is refused.
 - **Lock and fence.** `run` and `rollback` take the session's exclusive reset lock for the whole run (`<state>/reset-locks/<session id>/.lock`, an owner-proof file lock: a holder that is alive keeps it, only a provably dead one is taken over). A second `run` or a `rollback` that races a running reset is refused `LOCK_CONFLICT` before it stops, starts or restores anything. Under the lock, before the first effect of a run, a resume or a rollback, the session's lease fence is applied: a session with a live lease is reset only under the holder's fencing token (`--fence`), otherwise `LEASE_HELD`, `LEASE_STALE_TOKEN` or `SESSION_FENCED` and nothing changes. The fence is checked once, not between steps: the stop step ends the session's lease with the session.
 - **`status`** prints the journals (`{"resets":[…]}`), read-only: one session's with `--session`, otherwise every session's.
@@ -78,6 +79,8 @@ The journal is one file per session, `<state>/resets/<session id>.json`, publish
 - `rolled-back`: a step failed and the rollback restored the session. `failure` names the step and the catalogue code.
 - `rollback-failed`: a step failed and the rollback itself failed (`rollbackError`). The journal and the pre-reset snapshot are kept; `realm reset rollback` retries.
 
+While any session's journal is `running` or `rollback-failed`, the daemon does not stop itself when a `down` leaves no session: the reset's own stop step is such a `down`, and the steps after it and the rollback need the daemon. After an interrupted reset, `realm down` therefore leaves the daemon running until the reset is resumed or rolled back. A journal that cannot be read does not keep the daemon up.
+
 Each write names the content it replaces by hash, so two runs on one session cannot both advance: the second write is refused (`LOCK_CONFLICT`). A journal is parsed strictly on read, its inventory digest recomputed, and a journal that fails any check is `SCHEMA_INVALID`; it must name the session whose file it was read from. The file proves what the machinery recorded, not who wrote it.
 
 ### Resume
@@ -103,7 +106,7 @@ A committed reset leaves a receipt (`ResetReceipt`, contract `realm-reset-receip
 | Code | Meaning |
 | --- | --- |
 | `RESET_INVENTORY_DIRTY` | The inventory is not clean, or a preserved fact changed during the reset. Nothing was reset (or the reset rolled back). |
-| `RESET_REFUSED` | The target is not exactly one session, the confirmation does not match, another reset of the session is unfinished, a rollback has nothing to roll back, or the session has no known workspace. |
+| `RESET_REFUSED` | The target is not exactly one session, the confirmation does not match, the `--host` binding of a `run` is not live, another reset of the session is unfinished, a rollback has nothing to roll back, or the session has no known workspace. |
 | `RESET_ROLLED_BACK` | A step failed after the stop and the session was restored; the journal names the step. |
 | `RESET_ROLLBACK_FAILED` | The rollback failed too; its cause code is the catalogue code of the failing operation. |
 
@@ -124,7 +127,7 @@ Proven hermetically (`test/core/reset-contract.test.ts`, `test/session/reset.tes
 
 Not proven:
 
-- No live reset was run. The production ports (the daemon's `down` and `up`, the config and policy facts, the preflight service) are wired but exercised only through the fake driver; the stop and recreate of a real sandbox through the OpenShell gateway and the compute driver are untested here.
+- No live reset was run. The production ports (the daemon's `down` and `up`, the config and policy facts, the preflight service) are exercised against a scripted stand-in daemon only (one committed `run --host`, one refusal without a live binding); the stop and recreate of a real sandbox through the OpenShell gateway and the compute driver are untested here.
 - The production start port reads the recreated container's image digest from the Podman engine (`ImageDigest`). A rootless Podman socket the command can reach is required; a container the engine does not hold, or a report without a digest, fails the step and rolls the reset back.
 - Scratch marked preserved is a port. The production port reports none: a session's scratch volume is recreated empty with the sandbox, so scratch is not preserved unless a later change adds a marking mechanism.
 - The digest of a plan covers the audit head, so an active session that keeps appending audit lines makes the plan stale; quiesce the session first. A concurrent writer into the workspace is caught by the snapshot check, not prevented.

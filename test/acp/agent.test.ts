@@ -579,3 +579,15 @@ void test("ACP on two projects: each agent writes and is audited only in its own
   assert.ok(auditB.some((line) => line.path === "b-doc.txt"), "B's audit file holds B's write");
   assert.equal(auditB.some((line) => line.path === "a-doc.txt"), false, "B's audit file holds no line of A");
 });
+
+void test("a _realm/tool read replies with the file content as text", testTimeout(10_000), async (t) => {
+  const h = makeHarness(t);
+  const client = startClient(t, h.dispatcher);
+  send(client, realmTool(1, { write: { path: "text.txt", content: "h\u00e9llo" } }));
+  send(client, realmTool(2, { read: { path: "text.txt", maxBytes: 1024 } }));
+  await client.waitFor(2);
+  const result = parseReply(client.lines[1] ?? "").result as { value: { content: unknown; encoding: unknown } };
+  assert.equal(result.value.content, "h\u00e9llo");
+  assert.equal(result.value.encoding, "utf8");
+  await client.close();
+});

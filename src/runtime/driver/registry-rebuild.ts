@@ -2,14 +2,16 @@
 // but a restarted driver holds none of the state createSandbox keeps in memory for it: the registry entry that names the sandbox's id,
 // workspace and container, and the host supervisor, which exited with the previous driver. This module rebuilds both for each adopted
 // sandbox before the driver returns from startup. A survivor whose supervisor cannot be respawned is destroyed, so no sandbox is left
-// half-registered, and the failure is reported as a RealmError with its catalogue code.
+// half-registered, one line names it and the catalogue code, and the other survivors are still served. A survivor that cannot be
+// destroyed either is registered as failed (not ready, its container stopped), so List stays complete and a Delete can retry. Only
+// when not even its sandbox id can be read does the start fail, with the destruction's error.
 //
 // The sandbox id is read from the runtime descriptor that createSandbox wrote in the sandbox's secret directory. The launch material is
 // decoded with the gateway's rules, and the supervisor is started through launchSandboxSupervisor, the spawn createSandbox uses.
 
 import { readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { makeRealmError, RealmError } from "../../core/errors.js";
+import { makeRealmError, RealmError, type ErrorCode } from "../../core/errors.js";
 import { hardeningEvidenceDigest } from "../hardening.js";
 import { sessionOfRealmSandbox } from "../openshell.js";
 import { channelPathsOf, fixRootfulChannelOwnership, generateRuntimeTls, makeChannelDirectory, removeKeyFile, writeRuntimeFiles } from "./channel.js";
@@ -18,7 +20,7 @@ import { addCleanupNote, SUPERVISOR_NOT_STOPPED } from "./compute-driver-state.j
 import { runtimeKeysOf } from "./compute-driver-create.js";
 import { decodeLaunchAuthentication } from "./isolation/launch.js";
 import type { AdoptionRoots, DriverLifecycle } from "./lifecycle.js";
-import { refusalScope } from "./refusal.js";
+import { logRespawnFailed, refusalScope } from "./refusal.js";
 import { assertRuntimeFilesAgree, buildRuntimeChannel, runtimeServerName } from "./runtime-channel.js";
 import { LAUNCH_FILE_NAME, presentSecretEntries, removeSecretEntries, secretDirOf } from "./secret-store.js";
 import { launchSandboxSupervisor, type SupervisorHandle } from "./supervisor.js";
@@ -43,25 +45,48 @@ export interface RegistryRebuildDeps {
   readonly roots: AdoptionRoots;
   readonly config: ComputeDriverConfig;
   readonly runtime: Pick<RuntimeHost, "awaitListener" | "spawnSupervisor">;
+  // Told the container id of each survivor that was not kept.
+  readonly onDropped?: (containerId: string) => void;
 }
 
+// The supervisor of a survivor registered as failed: it has already exited, so the driver marks the sandbox failed and stops
+// its container, as it does for any supervisor that exits.
+const ABSENT_SUPERVISOR: SupervisorHandle = Object.freeze({
+  exited: Promise.resolve(),
+  hasExited: () => true,
+  stop: () => Promise.resolve(),
+});
+
 // Rebuilds the registry entry and the supervisor of each adopted sandbox, in the order the adoption listed them. Every survivor is respawned
-// before any is registered. A survivor that cannot be respawned is destroyed, the supervisors already started are stopped without being
-// registered, and the rebuild rejects with the error. The driver is discarded on a rejected start, and a supervisor left running would keep
-// the process alive. Those containers stay, so the next start adopts them again.
+// before any is registered. One that fails is handled on its own (see the file header). When the rebuild does reject, the supervisors
+// already started are stopped without being registered: the driver is discarded on a rejected start, and a supervisor left running would
+// keep the process alive. Those containers stay, so the next start adopts them again.
 export async function rebuildRegistry(deps: RegistryRebuildDeps, adopted: readonly AdoptedSurvivor[]): Promise<void> {
   const respawned: { sandboxName: string; started: RespawnedSandbox }[] = [];
   for (const { sandboxName, containerId } of adopted) {
     try {
       respawned.push({ sandboxName, started: await respawnSupervisor(deps, sandboxName, containerId) });
     } catch (error: unknown) {
-      const stops = await Promise.allSettled(respawned.map(({ started }) => started.supervisor.stop()));
-      const refusal = await destroySurvivor(deps.lifecycle, sandboxName, error);
-      // A supervisor that did not stop is named beside the failure, which it does not replace.
-      if (stops.some((stop) => stop.status === "rejected")) {
-        addCleanupNote(refusal, [SUPERVISOR_NOT_STOPPED]);
+      const code: ErrorCode = error instanceof RealmError ? error.code : "OPENSHELL_START_FAILED";
+      try {
+        await deps.lifecycle.delete(sandboxName);
+        logRespawnFailed(deps.config.refusalLog, sandboxName, code, true);
+        deps.onDropped?.(containerId);
+      } catch (removal: unknown) {
+        const failed = failedRecordOf(deps.config, sandboxName, containerId);
+        if (failed === undefined) {
+          const stops = await Promise.allSettled(respawned.map(({ started }) => started.supervisor.stop()));
+          // The cleanup's own failure is reported: a container left standing is the graver fault.
+          const refusal = removal instanceof RealmError ? removal : makeRealmError("CLEANUP_FAILED");
+          // A supervisor that did not stop is named beside the failure, which it does not replace.
+          if (stops.some((stop) => stop.status === "rejected")) {
+            addCleanupNote(refusal, [SUPERVISOR_NOT_STOPPED]);
+          }
+          throw refusal;
+        }
+        logRespawnFailed(deps.config.refusalLog, sandboxName, code, false);
+        respawned.push({ sandboxName, started: failed });
       }
-      throw refusal;
     }
   }
   for (const { sandboxName, started } of respawned) {
@@ -156,15 +181,26 @@ async function respawnSupervisor(
   };
 }
 
-// Destroys a survivor whose registry entry could not be rebuilt. Resolves with the error the start reports: the cause that refused the
-// survivor, or the cleanup's own failure when the destruction did not finish, since a container left standing is the graver fault.
-async function destroySurvivor(lifecycle: Pick<DriverLifecycle, "delete">, sandboxName: string, cause: unknown): Promise<RealmError> {
-  try {
-    await lifecycle.delete(sandboxName);
-  } catch (error: unknown) {
-    return error instanceof RealmError ? error : makeRealmError("CLEANUP_FAILED");
+// The failed registration of a survivor that could be neither respawned nor destroyed, or undefined when its sandbox id
+// cannot be read.
+function failedRecordOf(config: ComputeDriverConfig, sandboxName: string, containerId: string): RespawnedSandbox | undefined {
+  const sessionId = sessionOfRealmSandbox(sandboxName);
+  if (sessionId === undefined) {
+    return undefined;
   }
-  return cause instanceof RealmError ? cause : makeRealmError("OPENSHELL_START_FAILED");
+  let id: string;
+  try {
+    id = sandboxIdOf(channelPathsOf(secretDirOf(config.secretRoot, sandboxName)).descriptor);
+  } catch (error: unknown) {
+    if (error instanceof RealmError) {
+      return undefined;
+    }
+    throw error;
+  }
+  return {
+    record: { id, workspace: sessionId, containerName: sandboxName, runtimeIdentity: containerId, supervisorExited: true },
+    supervisor: ABSENT_SUPERVISOR,
+  };
 }
 
 // The gateway's sandbox id, as the runtime descriptor names it (boundary_id). A file that is missing, is not JSON, or lacks the id refuses

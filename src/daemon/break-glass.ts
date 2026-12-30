@@ -18,7 +18,8 @@
 //
 // Known limit (docs/policy-reference.md, breakGlass): the pinned OpenShell CLI has no verb to change the network policy of a
 // running sandbox, so an egress grant governs the daemon's own egress decisions at once and the sandbox network policy of the
-// next sandbox create, not a sandbox that is already running; a path grant governs which workspaces may be bound.
+// next sandbox create. A running sandbox that was created with a grant since ended is stopped at its next health probe and
+// replaced at the next create (src/runtime/session-execution.ts); a path grant governs which workspaces may be bound.
 
 import { randomBytes } from "node:crypto";
 import { realpathSync } from "node:fs";

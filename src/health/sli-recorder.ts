@@ -5,9 +5,10 @@
 //
 // Memory is bounded by the window, not by a count that a flood of good events could use to push the bad ones out: events older than
 // the window are dropped (prune, samplesOf), and a list that outgrows MAX_EVENTS is thinned, never truncated at its oldest end:
-// every second ordinary event of its older half is dropped and every event that burns (a failed call, a slow reply, a wedge, a
-// recovery) is kept, so the ratios survive a flood and a failure inside the window cannot be evicted by volume. A list of kept
-// events alone is cut at twice the bound, the last resort. Times are the caller's monotonic clock (a wall clock that steps would
+// every second event of its older half is dropped, counting the events that burn (a failed call, a slow reply) apart from the
+// rest, so both thin at the same rate and the ratios survive a flood, and the oldest of each kind always stays, so a failure
+// inside the window cannot be evicted by volume. Wedges and recoveries are judged by their number, so they are never thinned:
+// their lists are cut at twice the bound, the last resort. Times are the caller's monotonic clock (a wall clock that steps would
 // hide or erase history), and a session's events outlive the session's registry entry until they age out of the window, so a
 // destroy and a fresh up do not start with a clean slate.
 
@@ -52,24 +53,31 @@ export interface SliRecorderOptions {
 const DEFAULT_STATUS_SLOW_MS = 2000;
 const DEFAULT_START_SLOW_MS = 60_000;
 
-// Thins an oversized list as the header says. keep marks the events that must survive.
-function thin<T>(list: T[], keep: (entry: T) => boolean, max: number): void {
+// Thins an oversized list of ratio events as the header says. burns marks the events the ratio counts as bad.
+function thin<T>(list: T[], burns: (entry: T) => boolean, max: number): void {
   if (list.length <= max) {
     return;
   }
   const half = Math.floor(list.length / 2);
-  const kept: T[] = [];
-  let drop = false;
-  for (const [index, entry] of list.entries()) {
-    if (index < half && !keep(entry)) {
-      drop = !drop;
+  let dropBad = true;
+  let dropGood = true;
+  let kept = 0;
+  for (let index = 0; index < list.length; index += 1) {
+    const entry = list[index] as T;
+    if (index < half) {
+      const drop = burns(entry) ? (dropBad = !dropBad) : (dropGood = !dropGood);
       if (drop) {
         continue;
       }
     }
-    kept.push(entry);
+    list[kept] = entry;
+    kept += 1;
   }
-  list.splice(0, list.length, ...kept);
+  list.length = kept;
+}
+
+// Cuts a list whose length is its measure at twice the bound, oldest first.
+function cap(list: unknown[], max: number): void {
   if (list.length > 2 * max) {
     list.splice(0, list.length - 2 * max);
   }
@@ -121,7 +129,7 @@ export class SliRecorder {
   recordRecovery(sessionId: string, atMs: number): void {
     const list = this.#eventsOf(sessionId).recoveries;
     list.push(atMs);
-    thin(list, () => true, this.#max);
+    cap(list, this.#max);
   }
 
   recordStart(sessionId: string, atMs: number, latencyMs: number): void {
@@ -133,7 +141,7 @@ export class SliRecorder {
   recordWedge(sessionId: string, atMs: number): void {
     const list = this.#eventsOf(sessionId).wedges;
     list.push(atMs);
-    thin(list, () => true, this.#max);
+    cap(list, this.#max);
   }
 
   recordBroker(sessionId: string, atMs: number, ok: boolean): void {

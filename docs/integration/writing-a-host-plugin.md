@@ -247,7 +247,7 @@ Realm is held to the Enterprise baseline only. Before a host change is ready, ea
 
 The commands to run (the table in `CONTRIBUTING.md` is the source): `npm run typecheck`; `npm run build`; the named files with `node --test dist/test/...` or `npm test`; `npm run test:integration`; `npm run test:scripts`; `npm run lint`; `npm run check:gates`; `npm run check:docs`; `npm run check:pack`; `npm run check:mcp`.
 
-The CI jobs that run on the pull request (`.github/workflows/ci.yml`): typecheck, lint, unit tests, coverage floors, integration tests, script tests, check docs, gate closure, build, the packed package smoke, the MCP smoke, the docs site build and the dependency audit. Merge when CI is green (owner decision). Registering Realm in a live host configuration needs the owner's explicit approval per host.
+The CI jobs that run on the pull request (`.github/workflows/ci.yml`): typecheck, lint, the compiled unit and integration suite (with coverage floors on Node 22), script tests, check docs, gate closure, build, the packed package smoke, the MCP smoke, the docs site build, the dependency audit, dependency review and CodeQL. Merge when CI is green (owner decision). Registering Realm in a live host configuration needs the owner's explicit approval per host.
 
 ## What never to do
 

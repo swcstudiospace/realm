@@ -25,6 +25,10 @@ import { bindingIsLive } from "./workspace-binding.js";
 // A reap that does not finish in time rejects with PODMAN_MACHINE_DOWN, the code D-53 gives a runtime socket timeout, before
 // any record is deleted; the next start reaps again.
 export const REAP_SWEEP_TIMEOUT_MS = 60_000;
+// F-2: aggregate bound on verdict-failed persist/delete retry sleep across
+// every record, not just per record: without it N failing records block
+// startup for ~0.8s each and the post-reap startup budget never limits it.
+const REAP_RETRY_BUDGET_MS = 1_000;
 
 // ---- Selective reap (Phase 19, D19-1) ---------------------------------------------------------------------------------
 // A container that a session record names and that the caller's verdict accepts is adopted, and its record is kept. Every other
@@ -56,7 +60,19 @@ export interface InspectedCandidate {
 export type ReapVerdict<Property extends string = string> = { readonly ok: true } | { readonly ok: false; readonly property: Property; readonly causeCode: ErrorCode };
 
 export interface SelectiveReapDeps<Property extends string = string> {
-  readonly store: Pick<SessionStore, "list" | "load" | "delete">;
+  // save/loadWithHash serve the security-disposition persist below; they
+  // are optional seams -- the persist probes for them and is a no-op where
+  // the store cannot supply them (the daemon's maintenance store is one).
+  readonly store: Pick<SessionStore, "list" | "load" | "delete"> & Partial<Pick<SessionStore, "save" | "loadWithHash">>;
+  // Quarantines one record instead of deleting it (SessionStore.quarantine in production), but
+  // only for the "no-container" cause: the container is simply gone (possibly removed by the
+  // driver's adoption in the same boot, a driver verdict not a session verdict), so the record
+  // stays recoverable as the session's trace. A record that never named a container (a crash
+  // during realm up) is the same benign case: MULTI-03 pins its quarantine at daemon startup.
+  // Records removed for security verdicts ("verdict-failed", "privileged") and unreadable
+  // records are hard-deleted: a quarantined trace an operator could restore by moving its
+  // file back would defeat the removal. Absent, every planned deletion deletes, as before.
+  readonly quarantine?: (sessionId: string) => void;
   // The state directory the binding lock files live in. Present, a session with a live binder is kept
   // by the reap (CBIND precondition). Absent, no binding is consulted.
   readonly stateDir?: string;
@@ -78,12 +94,20 @@ export interface SelectiveReapResult<Property extends string = string> {
   readonly removed: readonly { readonly containerId: string; readonly cause: Property | "no-record"; readonly removalCode?: ErrorCode }[];
   // Records deleted. The cause is "unreadable" (the record could not be loaded), "no-container" (no candidate names its
   // container) or "verdict-failed" (its container failed the verdict and was removed).
-  readonly deleted: readonly { readonly sessionId: string; readonly cause: string }[];
+  readonly deleted: readonly { readonly sessionId: string; readonly cause: string; readonly containerId?: string | null }[];
   // Records kept by the binding precondition (CBIND) that no candidate names a container for: neither adopted nor
   // deleted, with the state the record was kept in. The daemon's startup reconcile (SPE-51270) is handed these, so a
   // bound session whose container did not survive is driven back instead of forgotten.
   readonly kept: readonly { readonly sessionId: string; readonly state: SessionRecord["state"] }[];
-  readonly counts: { readonly adopted: number; readonly removed: number; readonly deleted: number };
+  // Records quarantined instead of deleted (cause "no-container", when the quarantine seam is
+  // present). They are not counted in deleted: nothing was destroyed.
+  readonly quarantined?: readonly { readonly sessionId: string; readonly cause: string }[];
+  // Per-entry delete/quarantine failures isolated by the reap loop (present only when non-empty, so
+  // a clean reap's result shape is unchanged). A failed entry is neither deleted nor quarantined.
+  readonly failures?: readonly { readonly sessionId: string; readonly code?: ErrorCode }[];
+  // quarantined is optional (F-4): older callers constructing this shape may omit it;
+  // readers fall back to quarantined.length.
+  readonly counts: { readonly adopted: number; readonly removed: number; readonly deleted: number; readonly quarantined?: number; readonly failures?: number };
 }
 
 interface StoredRecord {
@@ -110,15 +134,130 @@ export async function reapStartupSelective<Property extends string>(deps: Select
       throw error;
     },
   );
-  for (const { sessionId } of plan.deleted) {
-    deps.store.delete(sessionId);
+  const retryDeadlineMs = performance.now() + REAP_RETRY_BUDGET_MS;
+  const deleted: { sessionId: string; cause: string; containerId?: string | null }[] = [];
+  const quarantined: { sessionId: string; cause: string }[] = [];
+  const entryFailures: { sessionId: string; code?: ErrorCode }[] = [];
+  // F-6: a verdict-failed record must stay hard-delete-only across boots. Once its
+  // container is proven gone, persist containerId=null (when the store can save)
+  // BEFORE the delete attempt: if the delete transiently fails, the next boot sees
+  // a null-containerId record and hard-deletes it instead of quarantining it as a
+  // benign no-container record. Best effort; a store without save is a no-op here.
+  // Returns true only when the record is durably marked containerId=null (or
+  // already was): a security-failed record left with a string containerId
+  // would be quarantined as benign no-container on the next boot.
+  // save/loadWithHash are optional store seams: a store that cannot
+  // persist returns false here and the caller must not
+  // delete-then-resurrect (below).
+  const canPersistSecurityDisposition =
+    typeof deps.store.save === "function" && typeof deps.store.loadWithHash === "function";
+  const persistSecurityDisposition = (sessionId: string): boolean => {
+    const { save, loadWithHash } = deps.store;
+    if (typeof save !== "function" || typeof loadWithHash !== "function") return false;
+    const loaded = loadWithHash.call(deps.store, sessionId);
+    // F-5: a null record (absent/unreadable between judge() and here) is NOT
+    // a durable containerId=null marking: report not-persisted so the entry
+    // fails and its registry entry survives, instead of counting a delete
+    // of an already-vanished record as a successful hard-delete.
+    if (loaded.record === null) return false;
+    if (loaded.record.containerId === null || loaded.record.containerId === undefined) return true;
+    save.call(deps.store, { ...loaded.record, containerId: null }, loaded.sha256);
+    const after = loadWithHash.call(deps.store, sessionId);
+    return after.record !== null && (after.record.containerId === null || after.record.containerId === undefined);
+  };
+  for (const entry of plan.deleted) {
+    try {
+      // judge() gives both a null-containerId record and a record whose named container is
+      // gone the cause "no-container"; only the latter (containerId is a string) is
+      // quarantined. A null-containerId record never had a container and is hard-deleted.
+      if (deps.quarantine !== undefined && entry.cause === "no-container") {
+        deps.quarantine(entry.sessionId);
+        quarantined.push({ sessionId: entry.sessionId, cause: entry.cause });
+      } else {
+        // A store without save/loadWithHash cannot persist the disposition (F-3): hard-delete as before instead of failing it on every boot.
+        if (entry.cause === "verdict-failed" && canPersistSecurityDisposition && !persistSecurityDisposition(entry.sessionId)) {
+          // F-4: never delete (or leave) a security-failed record whose
+          // disposition is not durable: the retry loop below re-persists.
+          throw makeRealmError("CLEANUP_FAILED");
+        }
+        deps.store.delete(entry.sessionId);
+        deleted.push({ sessionId: entry.sessionId, cause: entry.cause });
+      }
+    } catch (error: unknown) {
+      // F-6: a store that can never persist (no save/loadWithHash) fails
+      // immediately below; retrying it would only burn the shared retry
+      // budget sleeping against a permanently unpersistable store.
+      if (entry.cause === "verdict-failed" && canPersistSecurityDisposition) {
+        // F-2: one persist retry is not enough -- a transient failure that
+        // consumes the pre-delete persist and the first catch persist (and
+        // the interleaved deletes) would leave a string-containerId record
+        // for the next boot to quarantine as benign. Bounded rounds of
+        // persist-then-delete: the disposition is durable (verified null)
+        // or the record is gone before this entry is reported failed.
+        let deleteRetried = false;
+        // F-9: bounded persist-then-delete rounds with no early break: a
+        // persisted disposition whose delete transiently fails retries in
+        // the next round (the loop is synchronous; no interleaving), and a
+        // delete is not attempted until the disposition is durable, so a
+        // surviving record never loses its marking.
+        let pastDeadlineDelete = false;
+        for (let attempt = 0; attempt < 5 && !deleteRetried; attempt += 1) {
+          const retryRemainingMs = retryDeadlineMs - performance.now();
+          // F-3: the budget bounds the backoff sleeps, never the first
+          // persist+delete round: breaking before a persist attempt left a
+          // record whose disposition became durable just before expiry
+          // reported failed with a string containerId for the next boot to
+          // quarantine as benign. Round 0 always attempts persist+delete;
+          // later rounds stop once the shared budget is spent.
+          if (attempt > 0 && retryRemainingMs <= 0) break;
+          if (retryRemainingMs > 0) sleepSyncMs(Math.min(25 * 2 ** attempt, retryRemainingMs));
+          let persisted: boolean;
+          try { persisted = persistSecurityDisposition(entry.sessionId); } catch { persisted = false; }
+          if (!persisted) continue;
+          try {
+            deps.store.delete(entry.sessionId);
+            // F-3: a delete that lands only after the shared retry budget
+            // expired is not counted deleted: the aggregate bound promised
+            // across every record would otherwise be exceeded silently.
+            if (performance.now() > retryDeadlineMs) { pastDeadlineDelete = true; break; }
+            deleted.push({ sessionId: entry.sessionId, cause: entry.cause });
+            deleteRetried = true;
+          } catch { /* next round retries persist + delete */ }
+        }
+        if (deleteRetried) continue;
+        if (pastDeadlineDelete) {
+          entryFailures.push({ sessionId: entry.sessionId, code: "CLEANUP_FAILED" });
+          continue;
+        }
+        // F-3: before reporting failed, make one final unbudgeted persist
+        // attempt so a record surviving the budget never keeps a string
+        // containerId that the next boot would read as benign no-container
+        // (a durable containerId=null record hard-deletes there instead).
+        try { persistSecurityDisposition(entry.sessionId); } catch { /* reported failed below */ }
+      }
+      // A throw is a failure even when the record is already gone from the live
+      // store (a quarantine that moved the trace but then failed its stamp
+      // throws CLEANUP_FAILED after unlinking the source): counting it as a
+      // clean quarantine would swallow the store's code, and startup counts no
+      // failure for it. The failed entry is neither deleted nor quarantined.
+      const code = causeOf(error);
+      entryFailures.push(code === undefined ? { sessionId: entry.sessionId } : { sessionId: entry.sessionId, code });
+    }
   }
   return {
     adopted: plan.adopted,
     removed: plan.removed,
-    deleted: plan.deleted,
+    deleted,
     kept: plan.kept,
-    counts: { adopted: plan.adopted.length, removed: plan.removed.length, deleted: plan.deleted.length },
+    quarantined,
+    ...(entryFailures.length === 0 ? {} : { failures: entryFailures }),
+    counts: {
+      adopted: plan.adopted.length,
+      removed: plan.removed.length,
+      deleted: deleted.length,
+      quarantined: quarantined.length,
+      ...(entryFailures.length === 0 ? {} : { failures: entryFailures.length }),
+    },
   };
 }
 
@@ -174,7 +313,7 @@ async function judge<Property extends string>(
   const named = new Set<string>();
   const adopted: { sessionId: string; containerId: string }[] = [];
   const removed = new Map<string, Property | "no-record">();
-  const deleted: { sessionId: string; cause: string }[] = [];
+  const deleted: { sessionId: string; cause: string; containerId?: string | null }[] = [];
   const kept: { sessionId: string; state: SessionRecord["state"] }[] = [];
   for (const { sessionId, record } of records) {
     // Cross-process binding precondition (CBIND, D-87 extended): a session with a live binder is kept.
@@ -199,7 +338,7 @@ async function judge<Property extends string>(
     }
     const candidate = typeof record.containerId === "string" ? byContainer.get(record.containerId) : undefined;
     if (candidate === undefined) {
-      deleted.push({ sessionId, cause: "no-container" });
+      deleted.push({ sessionId, cause: "no-container", containerId: record.containerId ?? null });
       continue;
     }
     named.add(candidate.containerId);
@@ -254,6 +393,15 @@ async function removeAndProve(deps: SelectiveReapDeps, containerIds: readonly st
     }
   }
   return failures;
+}
+
+// Synchronous sleep for the security-disposition retry backoff (as in
+// events/spool.ts). A throwing wait (no Atomics in this runtime) degrades
+// to an immediate retry rather than masking the disposition failure.
+function sleepSyncMs(ms: number): void {
+  try {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  } catch { /* retry immediately */ }
 }
 
 // The catalogue code of a RealmError, or undefined for any other error.

@@ -105,7 +105,10 @@ persisted (`boot.enabled: true`), else the plugin stays off (default-off,
 2026-12-16). The toggle is orthogonal to the earlier `reattach.enabled` flag,
 which is unchanged.
 Paints land in the additional UI region rendered by the Omp host, never on
-the under-bar status surface.
+the under-bar status surface. The toggle and status-paint operations below are
+contract text only: no function in `src/` serves them. The plugin resolves the
+toggle with `resolveBoot` (`src/host/boot.ts`) and paints through
+`src/omp/status-render.ts`.
 
 ### GET /plugin/toggle
 

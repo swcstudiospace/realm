@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
-import { checkLockfile, main } from "./lockfile-integrity.mjs";
+import { checkLockfile, checkPnpmLock, main } from "./lockfile-integrity.mjs";
 
 const SCRIPT = fileURLToPath(new URL("./lockfile-integrity.mjs", import.meta.url));
 const INTEGRITY = `sha512-${"A".repeat(86)}==`;
@@ -183,4 +183,43 @@ test("the script run as a command exits 0 on a clean lockfile and 1 on a violati
     assert.match(dirty.stderr, /resolved entry has no integrity value/);
     return Promise.resolve();
   });
+});
+
+test("a pnpm lock must lock the same packages and integrity values, by integrity only", () => {
+  const lock = lockOf({ "node_modules/a": goodPackage("a"), "node_modules/@s/b": goodPackage("b") });
+  const entry = (key, resolution = `{integrity: ${INTEGRITY}}`) => `  ${key}:\n    resolution: ${resolution}\n`;
+  const pnpm = (...entries) => `lockfileVersion: '9.0'\n\npackages:\n\n${entries.join("\n")}\nsnapshots:\n\n  a@1.0.0: {}\n`;
+  const reasons = (text) => checkPnpmLock(lock, text).map(({ entry: name }) => name);
+  const b = entry("'@s/b@1.0.0'");
+
+  assert.deepEqual(reasons(pnpm(entry("a@1.0.0"), b)), []);
+  const other = `sha512-${"B".repeat(86)}==`;
+  assert.deepEqual(reasons(pnpm(entry("a@1.0.0", `{integrity: ${other}}`), b)), ["a@1.0.0"]);
+  const repointed = `{integrity: ${INTEGRITY}, tarball: https://example.test/a.tgz}`;
+  assert.notDeepEqual(reasons(pnpm(entry("a@1.0.0", repointed), b)), []);
+  assert.deepEqual(reasons(pnpm(entry("a@1.0.0"), b, entry("c@1.0.0"))), ["c@1.0.0"]);
+  assert.deepEqual(reasons(pnpm(b)), ["a@1.0.0"]);
+  assert.notDeepEqual(reasons("lockfileVersion: '9.0'\n"), []);
+});
+
+test("a pnpm lock may link only the edges package-lock.json has, and no line it cannot read", () => {
+  const at = (name, version, extra = {}) => ({ version, resolved: registry(name, version), integrity: INTEGRITY, ...extra });
+  const lock = lockOf({
+    "node_modules/a": at("a", "1.0.0", { dependencies: { b: "^2.0.0" } }),
+    "node_modules/a/node_modules/b": at("b", "2.0.0"),
+    "node_modules/b": at("b", "1.0.0"),
+  });
+  lock.packages[""].dependencies = { a: "1.0.0", b: "1.0.0" };
+  const entry = (key) => `  ${key}:\n    resolution: {integrity: ${INTEGRITY}}\n`;
+  const pnpm = ({ direct = "1.0.0", edge = "2.0.0", extra = "" } = {}) =>
+    `importers:\n  .:\n    dependencies:\n      a:\n        version: 1.0.0\n      b:\n        version: ${direct}\n` +
+    `packages:\n${entry("a@1.0.0")}${entry("b@1.0.0")}${entry("b@2.0.0")}${extra}` +
+    `snapshots:\n  a@1.0.0:\n    dependencies:\n      b: ${edge}\n`;
+  const reasons = (text) => checkPnpmLock(lock, text).map(({ entry: name }) => name);
+
+  assert.deepEqual(reasons(pnpm()), []);
+  assert.deepEqual(reasons(pnpm({ direct: "2.0.0" })), ["b"]);
+  assert.deepEqual(reasons(pnpm({ edge: "1.0.0" })), ["a@1.0.0"]);
+  assert.notDeepEqual(reasons(pnpm({ extra: `# hidden\n${entry("c@1.0.0")}` })), []);
+  assert.notDeepEqual(reasons(`${pnpm()}patchedDependencies:\n  a@1.0.0: x\n`), []);
 });

@@ -123,10 +123,10 @@ void test("RT-06: requests and replies round-trip over a live socket with matchi
   }
 });
 
-void test("RT-06: the control methods are exactly status, up, down, doctor, tool, metrics, broker, host-boot, egress-phase, capability-attach, desktop-attach, rollback-plan, rollback-execute, snapshot-boundary, lease, verify-clean, break-glass, break-glass-approve, confinement-proof, crew and session-budgets, and tool outlasts one dispatcher call (P6-D2, P6-D12)", () => {
+void test("RT-06: the control methods are exactly status, up, down, doctor, tool, metrics, broker, host-boot, egress-phase, capability-attach, desktop-attach, rollback-plan, rollback-execute, snapshot-boundary, lease, verify-clean, break-glass, break-glass-approve, directory-grants, directory-grants-admin, confinement-proof, crew, session-budgets and dataplane, and tool outlasts one dispatcher call (P6-D2, P6-D12)", () => {
   assert.deepEqual(
     [...CONTROL_METHODS].sort(),
-    ["break-glass", "break-glass-approve", "broker", "capability-attach", "confinement-proof", "crew", "desktop-attach", "doctor", "down", "egress-phase", "host-boot", "lease", "metrics", "rollback-execute", "rollback-plan", "session-budgets", "snapshot-boundary", "status", "tool", "up", "verify-clean"],
+    ["break-glass", "break-glass-approve", "broker", "capability-attach", "confinement-proof", "crew", "dataplane", "desktop-attach", "directory-grants", "directory-grants-admin", "doctor", "down", "egress-phase", "host-boot", "lease", "metrics", "rollback-execute", "rollback-plan", "session-budgets", "snapshot-boundary", "status", "tool", "up", "verify-clean"],
   );
   assert.ok(
     CONTROL_TIMEOUT_MS.tool > TOOL_CALL_TIMEOUT_MS,
@@ -547,7 +547,7 @@ void test("RT-06: chmodSocket applies mode 0600 after listen, and the injected s
   });
 });
 
-void test("RT-06: a reply longer than MAX_CONTROL_LINE_BYTES is refused with SCHEMA_INVALID, and its socket closes (P6-D2)", async (t) => {
+void test("RT-06: a reply longer than twice MAX_CONTROL_LINE_BYTES is refused with SCHEMA_INVALID, and its socket closes (P6-D2)", async (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "realm-reply-cap-")));
   t.after(() => {
     rmSync(dir, { recursive: true, force: true });
@@ -678,6 +678,12 @@ void test("CAPT-06: capability-attach carries exactly { selection, host } with a
     parseControlSelection("capability-attach", { selection: SELECTION, host: `a${"b".repeat(31)}` }),
     { selection: SELECTION },
   );
+  assert.deepEqual(parseControlSelection("capability-attach", { selection: SELECTION, host: "claude", client: "a1-B_2" }), {
+    selection: SELECTION,
+  });
+  for (const client of ["", "a".repeat(65), "a b", 7]) {
+    assertRefusesSchemaInvalid(() => parseControlSelection("capability-attach", { selection: SELECTION, host: "claude", client }));
+  }
   assertRefusesSchemaInvalid(() =>
     parseControlSelection("capability-attach", { selection: SELECTION, host: "claude", extra: 1 }),
   );

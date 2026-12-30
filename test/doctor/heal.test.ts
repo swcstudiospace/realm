@@ -1,6 +1,6 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { requiredCapability } from "../../src/capability/admit.js";
@@ -73,6 +73,62 @@ void test("heal creates a missing run directory through the pinned 0700 subset a
   assert.equal(again.healthy, true);
   assert.equal(again.attempts, 0);
   assert.deepEqual(again.actions, []);
+});
+
+void test("heal on a healthy daemon with no agentos probe is healthy and ensures nothing", async (t) => {
+  const { home, workspace, stateDir } = places(base(t));
+  mkdirSync(join(stateDir, "run"));
+  chmodSync(join(stateDir, "run"), 0o700);
+  let ensured = 0;
+  const report = await runHeal({
+    stateDir,
+    env: { HOME: home },
+    workspace,
+    preDiagnose: noFindings,
+    runChecks: (options) =>
+      runDoctorChecks({
+        ...options,
+        runCommand: () => Promise.reject(Object.assign(new Error("spawn ENOENT"), { code: "ENOENT" })),
+        connectSocket: () => Promise.resolve(),
+      }).then((results) => results.filter((result) => result.id === "control-channel" || result.id === "agentos")),
+    ensureDaemon: () => {
+      ensured += 1;
+      return Promise.resolve();
+    },
+  });
+  assert.equal(report.healthy, true);
+  assert.equal(report.attempts, 0);
+  assert.equal(ensured, 0);
+});
+
+void test("heal loosens only a workspace the policy and the configured root admit", async (t) => {
+  const root = base(t);
+  const { home, workspace, stateDir } = places(root);
+  const sibling = join(home, "work", "other");
+  mkdirSync(sibling);
+  chmodSync(sibling, 0o770);
+  chmodSync(workspace, 0o770);
+  const policyPath = join(root, "policy.json");
+  writeFileSync(policyPath, JSON.stringify({ workspaceRoots: [workspace] }));
+  const runtimeConfig: RuntimeConfig = {
+    image: `realm-test@sha256:${"a".repeat(64)}`,
+    stateDir,
+    workspaceRoot: join(home, "work"),
+    secretRoot: join(root, "secrets"),
+    sandboxStateRoot: join(root, "sandboxes"),
+  };
+  const heal = (target: string) =>
+    runHeal({ stateDir, policyPath, runtimeConfig, env: { HOME: home }, workspace: target, runChecks: traversableOnly, preDiagnose: noFindings });
+
+  const refused = await heal(sibling);
+  assert.equal(refused.healthy, false);
+  assert.equal(refused.actions[0]?.outcome, "refused");
+  assert.equal(refused.actions[0].detail, "POLICY_DENIED");
+  assert.equal(statSync(sibling).mode & 0o777, 0o770);
+
+  const admitted = await heal(workspace);
+  assert.equal(admitted.healthy, true);
+  assert.equal(statSync(workspace).mode & 0o777, 0o771);
 });
 
 void test("heal reports a symlink refusal instead of improvising around it", async (t) => {

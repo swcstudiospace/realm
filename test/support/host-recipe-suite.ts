@@ -665,6 +665,7 @@ function defineRefusals(d: HostSuiteBase, cases: readonly RefusalCase[]): void {
 }
 
 const UNPARSEABLE = { refusal: "unparseable", code: "SCHEMA_INVALID" } as const;
+const TOO_LARGE = { refusal: "too-large", code: "SCHEMA_INVALID" } as const;
 const FOREIGN = { refusal: "foreign-content", code: "POLICY_DENIED" } as const;
 
 // ---- JSON hosts -----------------------------------------------------------------------------------------------------------------------
@@ -682,7 +683,7 @@ export function defineHostRecipeSuite(d: JsonSuiteDescriptor): void {
     { name: "an empty file", seed: "", ...UNPARSEABLE },
     { name: "a file that begins with a BOM", seed: "\uFEFF{}\n", ...UNPARSEABLE },
     { name: "invalid UTF-8", seed: Uint8Array.from([0x7b, 0x22, 0xff, 0x22, 0x7d]), ...UNPARSEABLE },
-    { name: "a file of 1 MiB plus one byte", seed: new Uint8Array(1024 * 1024 + 1).fill(0x20), ...UNPARSEABLE },
+    { name: "a file of 16 MiB plus one byte", seed: new Uint8Array(16 * 1024 * 1024 + 1).fill(0x20), ...TOO_LARGE },
     { name: "an integer above 2^53", seed: '{\n  "big": 12345678901234567890\n}\n', ...UNPARSEABLE },
     { name: `${d.parentKey} as an array`, seed: under([]), ...FOREIGN },
     { name: `${d.parentKey} as a string`, seed: under("text"), ...FOREIGN },
@@ -815,7 +816,7 @@ export function defineHostTomlSuite(d: TomlSuiteDescriptor): void {
   const tag = `${d.req} ${d.id}`;
   defineCommonCases(d, tomlFlavor(d));
   defineRefusals(d, [
-    { name: "a file of 1 MiB plus one byte", seed: new Uint8Array(1024 * 1024 + 1).fill(0x23), ...UNPARSEABLE },
+    { name: "a file of 1 MiB plus one byte", seed: new Uint8Array(1024 * 1024 + 1).fill(0x23), ...TOO_LARGE },
     { name: "invalid UTF-8", seed: Uint8Array.from([0x23, 0xff, 0x0a]), ...UNPARSEABLE },
     { name: "an unreadable table header", seed: "[mcp_servers.realm\n", ...UNPARSEABLE },
     { name: "an unreadable header after the table", seed: `${d.table}[oops\n`, ...UNPARSEABLE },
@@ -890,7 +891,8 @@ export function defineHostYamlSuite(d: YamlSuiteDescriptor): void {
   const tag = `${d.req} ${d.id}`;
   defineCommonCases(d, yamlFlavor(d));
   defineRefusals(d, [
-    ...YAML_UNPARSEABLE.map((c) => ({ name: c.name, seed: c.seed, ...UNPARSEABLE })),
+    // A file past the read cap is refused by the reader, before the scanner sees it.
+    ...YAML_UNPARSEABLE.map((c) => ({ name: c.name, seed: c.seed, ...(c.seed.length > 1024 * 1024 ? TOO_LARGE : UNPARSEABLE) })),
     { name: "invalid UTF-8", seed: Uint8Array.from([0x23, 0xff, 0x0a]), ...UNPARSEABLE },
     ...YAML_FOREIGN.map((c) => ({ name: c.name, seed: c.seed, ...FOREIGN })),
   ]);

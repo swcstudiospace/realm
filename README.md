@@ -10,7 +10,7 @@
 
 ## What it is
 
-Realm is the agent sandbox component of the GSD-Core USSR Stack (Ultrathink, Substrate, Swarm, Realm). It runs an agent's execution and file mutations inside a locked-down sandbox, and it ships an Omp plugin, a standalone CLI with a long-running local daemon, and MCP and ACP surfaces. The MCP and ACP surfaces let other agent hosts, such as Muse Code, Claude Code, Grok Build, and Hermes Agent, use the same sandbox.
+Realm is the agent sandbox component of the GSD-Core USSR Stack (Ultrathink, Substrate, Swarm, Realm). It runs an agent's execution and file mutations inside a locked-down sandbox, and it ships an Omp plugin, a standalone CLI with a long-running local daemon, and MCP and ACP surfaces. The MCP surface lets other agent hosts, such as Muse Code, Claude Code, Grok Build, and Hermes Agent, use the same sandbox; the ACP surface serves only clients that call Realm's extension method ([ACP integration](docs/integration/acp.md)).
 
 The core guarantee, under the fail-closed policy: policy refuses every out-of-root Realm write/read and every non-active Realm write/exec with a catalogue code, or fails closed at load, and the escape suite (`test/integration/containment-escape.test.ts`, documented in [containment](docs/integration/containment.md)) records every escape attempt as blocked-by-policy, blocked-by-transport-absence or ALLOWED. It is the narrowed claim: the fs/policy refusals are proven hermetically; exec/egress/resource/desktop-channel halves run only on a Podman 5.x host (this checkout is 4.9.3 and skips with PODMAN_UNSUPPORTED_VERSION), and the user can see whether the realm is active or disconnected for the session. The policy `mode` defaults to `fail-closed`: while the realm is not active, the Omp guard refuses host `edit` and Realm `write` calls (with `REALM_NOT_ACTIVE`, or the code of the realm's state). That default is not containment of Omp's own tools: with the realm active, fail-closed mode asks Omp to remove its built-in tools outside the Realm allowlist, and Realm `write` replaces the built-in `write`. That is a guard, not containment: the spike recorded a `write` transport that survived removal of the built-in write; hermetic suite records the daemon's per-state decision (test/integration/containment-escape.test.ts), and live exec-containment is pending LIVE-PODMAN5 (docs/integration/podman.md receipt). Advisory mode, which lets host `edit` and Realm `write` through with a warning while the realm is not active and the daemon is reachable (with the daemon unreachable, Realm `write` refuses), requires the explicit value `"mode": "advisory"` in the policy file (`docs/policy-reference.md`).
 
@@ -108,6 +108,10 @@ realm status
 realm down
 ```
 
+`init` writes no agent-host configuration. To also register Realm with the
+detected hosts, put an executable named `realm` on `PATH` (the shell function
+above is not one) and add `--hosts`, or run `realm host setup` later.
+
 Use that image reference only if it is actually provisioned for your driver;
 otherwise pass your real matching digest pin, never a tag or invented digest.
 To read the local digest, run `podman images --digests localhost/realm-agentos`
@@ -142,6 +146,12 @@ user-notification filter) inherits that filter; while the supervisor lives the
 writes are approved, and when it exits every file-mutation syscall fails with
 `ENOSYS` and the sessions drop. The launcher and the daemon entry both refuse
 this with `DAEMON_CONFINED` (added 2026-12-10 after a live incident).
+
+A failure inside Realm that no other error code describes, such as a reply the
+daemon cannot encode, is answered `INTERNAL_ERROR`. The request was not refused
+as malformed; the daemon log's `control.internal_error` line names where it
+failed. A file you configured that cannot be read stays a configuration error
+(`SCHEMA_INVALID` for a confinement overlay).
 
 ### Captured lifecycle transcript
 
@@ -272,10 +282,10 @@ the historical install receipt and shared-config prerequisites.
 
 Realm ships one integration per host, each under `docs/hosts/` with a snippet:
 
-- Omp: a Realm extension, loaded from `dist/src/omp/extension.js` (see `docs/hosts/snippets/omp.md`). It attaches the sandbox when a session starts, shows its status, and gates Omp's `edit` call and Realm's `write`: under the default `fail-closed` mode it refuses them while the realm is not active, and under an explicit `advisory` mode it warns and lets them through when the daemon is reachable (with the daemon unreachable, Realm `write` refuses). With the realm active, fail-closed mode asks Omp to remove its built-in tools outside the Realm allowlist; that is a guard, not containment, until the live check passes, and the session directory must be the configured workspace root (`docs/integration/omp-lifecycle-runbook.md`).
+- Omp: a Realm extension, loaded from `dist/src/omp/extension.js` (see `docs/hosts/snippets/omp.md`). It attaches the sandbox when a session starts, shows its status, runs `bash` inside the realm, and gates Omp's `edit` call and Realm's `write` and `realm_edit`: under the default `fail-closed` mode it refuses them while the realm is not active, and under an explicit `advisory` mode it warns and lets them through when the daemon is reachable (with the daemon unreachable, Realm `write` refuses). With the realm active, fail-closed mode asks Omp to remove its built-in tools outside the Realm allowlist; that is a guard, not containment, until the live check passes, and the session directory must be the configured workspace root (`docs/integration/omp-lifecycle-runbook.md`).
 - Claude Code: the plugin bundle `adapters/claude-plugin`, plus an MCP entry that runs `realm mcp --host claude`. Grok Build reads the same bundle, so a Grok Build session that uses it is attributed `claude`; for a session attributed `grok-build`, register `realm mcp --host grok-build` in Grok's own configuration with `realm host install grok-build`.
 - Muse Code: the plugin bundle `adapters/muse-code`, plus an `mcpServers` entry whose launcher is `realm mcp --host muse-code` (`realm host install muse-code` registers it).
-- Muse (SSH): no local CLI or adapter bundle; the Muse app SSHes over Tailscale into this host and drives the local agent in per-project folders (each folder bound as the session workspace). `realm host install muse-ssh` registers `realm mcp --host muse-ssh` in the local agent's `mcpServers` settings. Tier `config-only`, unproven live; sandbox egress to a tailnet service needs an exact 100.x IP:port `egressAllow` rule (see `docs/hosts/snippets/muse-ssh.md`).
+- Muse (SSH): no local CLI or adapter bundle; the Muse app SSHes over Tailscale into this host and drives the local agent in per-project folders (each folder bound as the session workspace). `realm host install muse-ssh` writes the SSH forced command; the session's `realm mcp --host muse-ssh` entry lives in a private per-session configuration home, not in the local agent's settings. Tier `config-only`, unproven live; sandbox egress to a tailnet service needs an exact 100.x IP:port `egressAllow` rule (see `docs/hosts/snippets/muse-ssh.md`).
 - Hermes Agent: the MCP-only plugin bundle `adapters/hermes-agent`, whose launcher is `realm mcp --host hermes`.
 - Prime Agent: the package `adapters/prime-agent`, plus an MCP entry whose launcher is `realm mcp --host prime-agent` (`realm host install prime-agent` registers it).
 

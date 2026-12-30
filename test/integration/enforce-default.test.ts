@@ -2,7 +2,7 @@
 // driven against the real daemon in this process over the existing fakes (startRealmDaemon), over a real Unix socket, with a
 // policy file that has no capabilityTokens key (and once with no policy file at all).
 //
-//   E1  the 22 mcp-config hosts: realm mcp --host ID answers a status call; the session audit file has one capability.attach line
+//   E1  the 23 mcp-config hosts: realm mcp --host ID answers a status call; the session audit file has one capability.attach line
 //       per id and every call line carries that host and a kid; the chain verifies. E1b runs muse-code, prime-agent and grok-build
 //       with the argument list their install recipe registers; E1c shows each of them has its own profile.
 //   E2  realm acp --host ID completes one tool call over ACP stdio, with the same audit fields.
@@ -225,8 +225,8 @@ const hasKeyring = (world: World): boolean => existsSync(keyringPathOf(world.sta
 
 // ---- E1 to E4: the default ----------------------------------------------------------------------------------------------------
 
-void test("E1: each of the 22 mcp-config hosts attaches under the default and answers a status call; the audit lines carry its id and a kid", testTimeout(120_000), async (t) => {
-  assert.equal(MCP_HOSTS.length, 22, "the runtime table names 22 mcp-config hosts");
+void test("E1: each of the 23 mcp-config hosts attaches under the default and answers a status call; the audit lines carry its id and a kid", testTimeout(120_000), async (t) => {
+  assert.equal(MCP_HOSTS.length, 23, "the runtime table names 23 mcp-config hosts");
   const world = await startWorld(t, "default");
   await world.fixture.up(world.project("anchor"));
   const project = world.project("e1");
@@ -235,7 +235,7 @@ void test("E1: each of the 22 mcp-config hosts attaches under the default and an
     // start a real broker for this project's session (daemon socket as upstream) first.
     const broker =
       id === "muse-ssh"
-        ? await startBroker({ sessionId: world.fixture.selectionFor(project).sessionId, upstreamSocketPath: world.fixture.socketPath, env: ENV })
+        ? await startBroker({ ...world.fixture.selectionFor(project), upstreamSocketPath: world.fixture.socketPath, env: ENV })
         : null;
     try {
       const host = mcpHost(world, project, id);

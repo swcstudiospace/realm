@@ -8,7 +8,9 @@
 // The module reads no process.env: words arrive parsed, and the socket path and the send function arrive in LeaseDeps.
 
 import { readFileSync } from "node:fs";
-import { RealmError, makeRealmError } from "../core/errors.js";
+import { makeRealmError } from "../core/errors.js";
+import { flagsOf } from "./flags.js";
+import { refusalResult } from "./outcome.js";
 import { auditAnchorOf } from "../audit/receipt-anchor.js";
 import { isFencingToken, isLeaseHolder, isReapReceipt, reapReceiptDigest, verifyReapReceipt } from "../core/lease-contract.js";
 import { CONTROL_TIMEOUT_MS } from "../daemon/channel.js";
@@ -34,20 +36,6 @@ type LeaseArgs =
 
 const OPS_WITH_HOLDER = ["acquire", "renew", "release"];
 const DIGEST = /^[0-9a-f]{64}$/;
-
-// The flags of one op: each at most once. Anything unknown, repeated or missing its value is a usage error (undefined).
-function flagsOf(words: readonly string[], allowed: readonly string[]): Map<string, string> | undefined {
-  const flags = new Map<string, string>();
-  for (let index = 0; index < words.length; index += 2) {
-    const flag = words[index];
-    const value = words[index + 1];
-    if (flag === undefined || value === undefined || !allowed.includes(flag) || flags.has(flag)) {
-      return undefined;
-    }
-    flags.set(flag, value);
-  }
-  return flags;
-}
 
 function parseLeaseArgs(words: readonly string[]): LeaseArgs | undefined {
   const [op, ...rest] = words;
@@ -84,17 +72,6 @@ function parseLeaseArgs(words: readonly string[]): LeaseArgs | undefined {
   }
   const token = tokenText !== undefined && /^[0-9]+$/.test(tokenText) ? Number.parseInt(tokenText, 10) : undefined;
   return isFencingToken(token) ? { kind: "control", workspace, params: { op, holder, token } } : undefined;
-}
-
-function refusal(error: unknown): CliResult {
-  if (error instanceof RealmError) {
-    return { exitCode: 1, stdout: `${error.code}\n`, stderr: `realm lease: ${error.reason}\n` };
-  }
-  const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : undefined;
-  if (code === "ENOENT" || code === "ECONNREFUSED") {
-    return { exitCode: 1, stdout: "REALM_NOT_ACTIVE\n", stderr: "realm lease: the daemon did not answer on its control socket\n" };
-  }
-  return { exitCode: 1, stdout: "SCHEMA_INVALID\n", stderr: "realm lease: the request failed\n" };
 }
 
 function verifyReceipt(args: Extract<LeaseArgs, { kind: "verify" }>, deps: LeaseDeps): CliResult {
@@ -148,6 +125,6 @@ export async function runLeaseCommand(words: readonly string[], deps: LeaseDeps)
     }
     return { exitCode: 0, stdout: `${JSON.stringify(reply.result)}\n`, stderr: "" };
   } catch (error: unknown) {
-    return refusal(error);
+    return refusalResult("lease", error);
   }
 }

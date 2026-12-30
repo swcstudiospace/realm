@@ -1,8 +1,10 @@
 // The capability gate (CAPT-06, CAPT-07, D-32-06, D-32-07, D-32-10): the only daemon-side code that touches the keyring and
 // the token modules. The daemon builds it when the policy mode is enforce and calls it from two places: attach, which mints a
 // token for an admitted session and writes its audit line, and check, which verifies the token of a tool request before the
-// dispatcher runs. Everything here fails closed. A refusal carries an internal class for the daemon log and nothing else:
-// the wire answer is POLICY_DENIED with no cause and no detail, and the class never reaches a client.
+// dispatcher runs. Everything here fails closed. A refusal carries an internal class for the daemon log: the wire answer
+// is POLICY_DENIED with no detail, and the class never reaches a client. The one exception is a token that verified but
+// is no longer a current session token, which carries the cause code CAPABILITY_SESSION_STALE so its holder can attach
+// again.
 //
 // Two policy choices shape the gate (rcap2 program, capabilityTokens.format / .auth): the wire format (rcap1 HMAC tokens
 // or rcap2 Ed25519 UCAN tokens; a token of the other format never verifies) and the attach proof. Under label auth an
@@ -11,10 +13,10 @@
 // under the address key, pinned for that host (identity-registry.ts, first use pins, a changed key refuses), is minted
 // a token whose audience is the host's did:key. Challenges are daemon-memory only, single-use and short-lived.
 //
-// The verified session (Anda programme n2-2, session.ts): attach establishes the gate's one live record for
-// the (session, host) pair and a re-attach rekeys it, superseding the previous token at once; check consults the
-// record after the token verifies, so a token authorises only while it (or its delegation lineage) is the
-// session's current one. A valid token with no record is refused: the record is daemon memory, so a
+// The verified session (Anda programme n2-2, session.ts): attach establishes a record for the client instance
+// of the (session, host) pair and that client's re-attach rekeys it, superseding its previous token at once; check
+// consults the records after the token verifies, so a token authorises only while it (or its delegation lineage) is
+// a client's current one. A valid token with no record is refused: the record is daemon memory, so a
 // daemon restart ends every verified session until a fresh attach establishes it again (the daemon
 // client's reconnect performs that attach). Adoption on first check was tried and rejected: a restart
 // voids closed and superseded records alike, so adoption would resurrect exactly the sessions the
@@ -29,7 +31,7 @@ import { Buffer } from "node:buffer";
 import { randomBytes as cryptoRandomBytes } from "node:crypto";
 import { appendAudit as defaultAppendAudit } from "../audit/log.js";
 import type { Policy } from "../contract/validate.js";
-import { makeRealmError } from "../core/errors.js";
+import { makeRealmError, type ErrorCode } from "../core/errors.js";
 import { HOST_IDS, type HostId } from "../host/types.js";
 import type { Logger } from "../observe/logger.js";
 import { capabilityPolicyOf, profileFor, requiredCapability } from "./admit.js";
@@ -42,7 +44,7 @@ import {
   type KeyringOptions,
   type KeyringSnapshot,
 } from "./keyring.js";
-import { createLimiter } from "./limiter.js";
+import { createKeyedLimiter } from "./limiter.js";
 import { createVerifiedSessionRegistry, lineageFingerprintOfToken } from "./session.js";
 import { buildSiwsMessage, nonceFromBytes, verifySiwsSignature, type SiwsFields } from "./siws.js";
 import { mintToken, verifyToken, type RefusalClass, type TokenPrincipal, type VerifyResult } from "./token.js";
@@ -81,7 +83,7 @@ export interface CapabilityPrincipal extends TokenPrincipal {
 
 export type CapabilityVerdict =
   | { readonly ok: true; readonly principal: CapabilityPrincipal }
-  | { readonly ok: false; readonly tool: string };
+  | { readonly ok: false; readonly tool: string; readonly causeCode?: ErrorCode };
 
 // One attach under siws auth: first the address alone (a challenge comes back), then the address with the
 // challenge's request id and the base64url signature over its exact message bytes (a token comes back).
@@ -102,6 +104,8 @@ export interface CapabilityGate {
   attach(input: {
     readonly sessionId: string;
     readonly host: string;
+    // The attaching client instance. Attaches that name none share one session record per (session, host).
+    readonly client?: string;
     readonly siws?: SiwsAttachStep;
   }): CapabilityAttachResult;
   // Verifies the token of one tool request. Never throws.
@@ -114,7 +118,7 @@ export interface CapabilityGate {
 // A SIWS challenge lives five minutes, matching the daemon's bounded memory for it.
 const SIWS_CHALLENGE_TTL_SECONDS = 300;
 const SIWS_CLOCK_SKEW_SECONDS = 60;
-// At most this many challenges are outstanding at once; one per (session, host) replaces its predecessor.
+// At most this many challenges are outstanding at once; one per (session, host, client) replaces its predecessor.
 const MAX_PENDING_CHALLENGES = 64;
 const NONCE_BYTES = 16;
 
@@ -130,9 +134,10 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
   const keyringOptions: KeyringOptions = { now: () => Math.floor(now() / 1000), ...options.keyring };
   const registryOptions: HostIdentityRegistryOptions = { now: () => Math.floor(now() / 1000), ...options.registry };
   const random = options.randomBytes ?? ((size: number): Uint8Array => cryptoRandomBytes(size));
-  const limiter = createLimiter(now);
+  // Audit line bounds, one bucket per purpose, session and host, so refused calls never spend an attach's credit.
+  const limiter = createKeyedLimiter(now);
   const held: { snapshot: KeyringSnapshot | undefined; dropped: number } = { snapshot: undefined, dropped: 0 };
-  // Outstanding SIWS challenges, one per (session, host). Memory only: a daemon restart voids them all.
+  // Outstanding SIWS challenges, one per (session, host, client). Memory only: a daemon restart voids them all.
   const pending = new Map<string, { readonly fields: SiwsFields; readonly message: string }>();
   // The verified sessions (n2-2). Memory only, like the SIWS challenges: a daemon restart voids them all, and
   // a pair with no record refuses until an attach establishes it (see the module header).
@@ -174,7 +179,7 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
   // One capability audit line within the bound. A line over the bound is not written and counted; a line that cannot be
   // written is logged and dropped, because a refusal is never turned into a different answer by its own audit failure.
   const auditRefusal = (sessionId: string, tool: string, principal: CapabilityPrincipal | undefined): void => {
-    if (!limiter.take()) {
+    if (!limiter.take(`refusal\u0000${sessionId}\u0000${principal?.host ?? ""}`)) {
       drop();
       return;
     }
@@ -200,7 +205,7 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
   ): CapabilityVerdict => {
     logger.warn("capability.refused", { refusal, tool, sessionId });
     auditRefusal(sessionId, tool, principal);
-    return { ok: false, tool };
+    return refusal === "session" ? { ok: false, tool, causeCode: "CAPABILITY_SESSION_STALE" } : { ok: false, tool };
   };
 
   // Under enforce the keyring is created when the gate is built (the daemon start), once, so the first attach finds it
@@ -219,10 +224,11 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
     sessionId: string,
     hostId: HostId,
     audienceDid: string | undefined,
+    clientId: string,
   ): { readonly token: string; readonly expiresAt: number } => {
     // An attach over the bound is refused: the attach line is the detection trail for a process that attaches as a host
     // it is not, so an attach that would leave no line is not granted.
-    if (!limiter.take()) {
+    if (!limiter.take(`attach\u0000${sessionId}\u0000${hostId}`)) {
       drop();
       throw makeRealmError("POLICY_DENIED");
     }
@@ -263,6 +269,7 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
     const record = sessions.establish({
       sessionId,
       host: hostId,
+      clientId,
       fingerprint: lineageFingerprintOfToken(token),
       kid: snapshot.active,
       ...(audienceDid === undefined ? {} : { did: audienceDid }),
@@ -281,14 +288,14 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
 
   // One SIWS step. Every failure is the same POLICY_DENIED on the wire; the internal class names the step that
   // failed for the daemon log and never reaches the client.
-  const siwsStep = (sessionId: string, hostId: HostId, siws: SiwsAttachStep | undefined): CapabilityAttachResult => {
+  const siwsStep = (sessionId: string, hostId: HostId, clientId: string, siws: SiwsAttachStep | undefined): CapabilityAttachResult => {
     const deny = (refusal: string): never => {
       logger.warn("capability.siws_refused", { refusal, host: hostId, sessionId });
       throw makeRealmError("POLICY_DENIED");
     };
     const step: SiwsAttachStep = siws ?? deny("siws-missing");
     const verifiedKey: Uint8Array = publicKeyOfSolanaAddress(step.address) ?? deny("siws-address");
-    const pendingKey = `${sessionId}\u0000${hostId}`;
+    const pendingKey = `${sessionId}\u0000${hostId}\u0000${clientId}`;
     const nowSeconds = Math.floor(now() / 1000);
     if (step.requestId === undefined) {
       if (step.signature !== undefined) {
@@ -339,16 +346,16 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
     } catch {
       deny("siws-pin");
     }
-    return issue(sessionId, hostId, did);
+    return issue(sessionId, hostId, did, clientId);
   };
 
   return {
-    attach: ({ sessionId, host, siws }) => {
+    attach: ({ sessionId, host, client = "", siws }) => {
       const hostId: HostId | undefined = HOST_IDS.find((known) => known === host);
       if (hostId === undefined) {
         throw makeRealmError("POLICY_DENIED");
       }
-      return settings.auth === "siws" ? siwsStep(sessionId, hostId, siws) : issue(sessionId, hostId, undefined);
+      return settings.auth === "siws" ? siwsStep(sessionId, hostId, client, siws) : issue(sessionId, hostId, undefined, client);
     },
 
     check: ({ tool, token, sessionId }) => {
@@ -356,7 +363,7 @@ export function createCapabilityGate(options: CapabilityGateOptions): Capability
       const needed = requiredCapability(tool);
       const neededCap = needed === "none" || needed === "unmapped" ? null : needed;
       const nowSeconds = Math.floor(now() / 1000);
-      // The verified session (n2-2): a verified token authorises only while its lineage is the session's current
+      // The verified session (n2-2): a verified token authorises only while its lineage is a client's current
       // one. No record, a superseded record and an expired record all refuse with the internal class "session"
       // (see the module header for why no record refuses rather than adopts). The consultation is uniform
       // across tools, so mutations are gated on the live session exactly as reads are. Runs only on a token

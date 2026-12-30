@@ -18,6 +18,12 @@ interface EventSpoolFinding {
   readonly fix: string;
 }
 
+const UNINSPECTABLE: EventSpoolFinding = {
+  status: "warn",
+  detail: "event spool: the events directory cannot be inspected",
+  fix: "repair the permissions of the events directory under the state directory",
+};
+
 function lstatOrUndefined(path: string): Stats | undefined {
   return lstatSync(path, { throwIfNoEntry: false });
 }
@@ -29,7 +35,7 @@ export function eventSpoolFinding(stateDir: string): EventSpoolFinding | undefin
   try {
     directory = lstatOrUndefined(dir);
   } catch {
-    return { status: "warn", detail: "event spool: the events directory cannot be inspected", fix: "repair the permissions of the events directory under the state directory" };
+    return UNINSPECTABLE;
   }
   if (directory === undefined) {
     return undefined;
@@ -49,10 +55,16 @@ export function eventSpoolFinding(stateDir: string): EventSpoolFinding | undefin
       fix: "check free space and ownership of the events directory under the state directory; deliveries resume on their own once it is writable",
     };
   }
-  const open = [dir, ...[SPOOL_FILE, SPOOL_ROTATED_FILE, SEQ_FILE, HEALTH_FILE].map((name) => join(dir, name))].filter((path) => {
-    const info = lstatOrUndefined(path);
-    return info !== undefined && (info.mode & 0o077) !== 0;
-  });
+  let open: readonly string[];
+  try {
+    open = [dir, ...[SPOOL_FILE, SPOOL_ROTATED_FILE, SEQ_FILE, HEALTH_FILE].map((name) => join(dir, name))].filter((path) => {
+      const info = lstatOrUndefined(path);
+      return info !== undefined && (info.mode & 0o077) !== 0;
+    });
+  } catch {
+    // An events directory that cannot be searched refuses every entry's stat.
+    return UNINSPECTABLE;
+  }
   if (open.length > 0) {
     return {
       status: "warn",

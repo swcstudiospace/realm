@@ -3,10 +3,12 @@
 // pipe closes, so the driver's exit ends every supervisor it started. Its stdout and stderr are appended to the sandbox's
 // supervisor.log in its secret directory, opened at spawn, so a supervisor's exit leaves a record. Each spawn first writes one
 // separator line naming its time and sandbox. The log is private like the others there, and it survives supervisor exits and respawns.
+// It is bounded: a log over MAX_SUPERVISOR_LOG_BYTES is emptied at the next spawn or size check. The descriptor appends, so
+// later output continues from the new start.
 
 import { createHash } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { closeSync, constants, openSync, readFileSync, writeSync } from "node:fs";
+import { closeSync, constants, fstatSync, ftruncateSync, openSync, readFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { makeRealmError, RealmError } from "../../core/errors.js";
 import { withTimeout } from "../../core/timeout.js";
@@ -21,6 +23,9 @@ const STOP_GRACE_MS = 5000;
 const KILL_WAIT_MS = 5000;
 // The mode of the supervisor's log: private, like the other files in a secret directory.
 const SUPERVISOR_LOG_MODE = 0o600;
+// The size the log is emptied above, and how often a running supervisor's log is checked.
+const MAX_SUPERVISOR_LOG_BYTES = 10 * 1024 * 1024;
+const LOG_CHECK_INTERVAL_MS = 60_000;
 
 export interface SupervisorSpawn {
   // The absolute path of the supervisor executable.
@@ -77,15 +82,41 @@ function openSupervisorLog(options: SupervisorSpawn): number | "ignore" {
   let fd: number | undefined;
   try {
     fd = openSync(options.logPath, flags, SUPERVISOR_LOG_MODE);
+    emptyIfOversize(fd);
     writeSync(fd, spawnSeparatorOf(options.sandboxName, new Date()));
     return fd;
   } catch (error: unknown) {
     if (fd !== undefined) {
       closeSync(fd);
     }
-    const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "unknown";
-    logSupervisorLogUnavailable(options.sandboxName, code);
+    logSupervisorLogUnavailable(options.sandboxName, systemCodeOf(error));
     return "ignore";
+  }
+}
+
+function systemCodeOf(error: unknown): string {
+  return error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "unknown";
+}
+
+function emptyIfOversize(fd: number): void {
+  if (fstatSync(fd).size > MAX_SUPERVISOR_LOG_BYTES) {
+    ftruncateSync(fd, 0);
+  }
+}
+
+// Empties the log at logPath when it has outgrown its bound. It never follows a symbolic link, and a log that cannot be
+// opened is logged on one line.
+function capSupervisorLog(logPath: string, sandboxName?: string): void {
+  let fd: number | undefined;
+  try {
+    fd = openSync(logPath, constants.O_WRONLY | constants.O_NOFOLLOW);
+    emptyIfOversize(fd);
+  } catch (error: unknown) {
+    logSupervisorLogUnavailable(sandboxName, systemCodeOf(error));
+  } finally {
+    if (fd !== undefined) {
+      closeSync(fd);
+    }
   }
 }
 
@@ -125,15 +156,26 @@ export function spawnSupervisor(options: SupervisorSpawn): Promise<SupervisorHan
       }
     }
     let exitedNow = false;
+    const { logPath } = options;
+    const logCheck =
+      logPath === undefined || output === "ignore"
+        ? undefined
+        : setInterval(() => {
+            capSupervisorLog(logPath, options.sandboxName);
+          }, LOG_CHECK_INTERVAL_MS).unref();
     const exited = new Promise<void>((resolveExit) => {
       child.once("exit", (code, signal) => {
         exitedNow = true;
+        clearInterval(logCheck);
         logSupervisorExited(options.sandboxName, child.pid, code, signal);
         resolveExit();
       });
     });
     let spawnedNow = false;
     child.on("error", () => {
+      if (!spawnedNow) {
+        clearInterval(logCheck);
+      }
       const failure = makeRealmError("OPENSHELL_START_FAILED");
       // An error after the spawn leaves the start resolved, so it is not a spawn failure and is not logged as one.
       if (!spawnedNow) {

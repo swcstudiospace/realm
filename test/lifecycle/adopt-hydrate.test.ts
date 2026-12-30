@@ -269,6 +269,34 @@ void test("a start still in flight when the budget expires settles before the su
   assert.equal(f.store.load(SESSION)?.containerId, null);
 });
 
+void test("a create that begins while a failed survivor is still being removed waits for the removal", async (t) => {
+  const f = fixture(t, { startupBudgetMs: 1000 });
+  const survivor = await adoptSurvivor(f);
+  const releaseStart = f.exec.holdNext("start");
+  const hydrations: Promise<unknown>[] = [];
+  await hydrateAdopted(
+    [{ sessionId: SESSION, containerId: survivor }],
+    (_sessionId, containerId) => {
+      const hydrating = f.controller.hydrate(containerId);
+      hydrations.push(hydrating);
+      return hydrating;
+    },
+    1000,
+    new Set([SESSION]),
+  );
+  assert.equal(f.controller.snapshot().state, "error");
+
+  const creating = f.controller.create(f.workspace);
+  releaseStart();
+  const [created] = await Promise.all([creating, ...hydrations]);
+
+  assert.equal(created.state, "active");
+  assert.deepEqual(
+    f.exec.resources().map((resource) => resource.containerId),
+    [f.store.load(SESSION)?.containerId],
+  );
+});
+
 void test("a stop that begins during hydration keeps the session out of active, and the stale result writes nothing", async (t) => {
   const f = fixture(t);
   const survivor = await adoptSurvivor(f);

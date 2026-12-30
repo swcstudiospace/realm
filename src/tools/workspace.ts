@@ -31,12 +31,11 @@
 
 import { Buffer } from "node:buffer";
 import { createHash } from "node:crypto";
-import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import type { AuditEntryInput } from "../audit/log.js";
-import type { EditParams, ListParams, ReadParams, WriteParams } from "../contract/validate.js";
+import type { DirectoryGrantScope, EditParams, ListParams, ReadParams, WriteParams } from "../contract/validate.js";
 import { RealmError, makeRealmError } from "../core/errors.js";
-import { canonicalize } from "../fs/canonicalize.js";
+import { canonicalize, lstatIfPresent } from "../fs/canonicalize.js";
 import { assertCredentialAccess, relPathOf } from "../fs/credentials.js";
 import { listDir, type ListResult } from "../fs/list.js";
 import type { LockTable } from "../fs/locks.js";
@@ -47,24 +46,28 @@ import { sha256Hex } from "../fs/atomic-write.js";
 import type { GateOutcome } from "../lifecycle/mutation-gate.js";
 import { ROLLBACK_FILE_MAX_BYTES } from "../rollback/store.js";
 
-// Reads the target's current bytes for the pre-write hook: null when the write
-// would create the file, or when the file exceeds the capture cap (tooLarge).
-// Runs after the lock probe and credential check, so the path is verified.
-// Returns null when the target is unreadable, so the caller captures nothing.
-function readPreWrite(target: string): Omit<PreWriteObservation, "path"> | null {
+// Reads the target's current bytes for the pre-write hook, through the same verified open as a
+// read: null preImage when the write would create the file, or when the file exceeds the capture
+// cap (tooLarge). Returns null when the target is unreadable, so the caller captures nothing.
+function readPreWrite(deps: WorkspaceDeps, relPath: string, target: string): Omit<PreWriteObservation, "path"> | null {
   try {
-    const stat = statSync(target, { throwIfNoEntry: false });
-    if (stat === undefined) {
+    // A target that is not a regular file, or is already over the cap, is recorded as tooLarge without a read.
+    const stats = lstatIfPresent(target);
+    if (stats !== null && (!stats.isFile() || stats.size > ROLLBACK_FILE_MAX_BYTES)) {
+      return { preImage: null, existed: true, tooLarge: true };
+    }
+    const read = readFileCapped(deps.boundRoot, relPath, {
+      maxBytes: ROLLBACK_FILE_MAX_BYTES,
+      credentialAllow: deps.credentialAllow,
+    });
+    if (read.status === "absent") {
       return { preImage: null, existed: false, tooLarge: false };
     }
-    if (!stat.isFile() || stat.size > ROLLBACK_FILE_MAX_BYTES) {
+    if (read.truncated) {
       return { preImage: null, existed: true, tooLarge: true };
     }
-    const preImage = readFileSync(target);
-    if (preImage.length > ROLLBACK_FILE_MAX_BYTES) {
-      return { preImage: null, existed: true, tooLarge: true };
-    }
-    return { preImage, existed: true, tooLarge: false };
+    const { buffer, byteOffset, byteLength } = read.content;
+    return { preImage: Buffer.from(buffer, byteOffset, byteLength), existed: true, tooLarge: false };
   } catch {
     // An unreadable target captures nothing: the step replays as unrestorable
     // (no pre-image) instead of blocking the write.
@@ -104,7 +107,17 @@ export interface WorkspaceDeps {
   readonly checkWrite?: (bytes: number) => void;
   // The confinement phase's path scope (Realm 20, FF-C-5): asked with the call's workspace-relative path before the call runs, and throws
   // POLICY_DENIED when the phase in force does not admit the target. A refusal leaves no audit line, like the mutation gate's.
+  // For a call the dispatcher routed to a directory grant, the dispatcher binds it to the grant's root.
   readonly admitPath?: (relPath: string) => void;
+  // The effective scope of a canonical path in the directory grant this call was routed to
+  // (Realm for AI Surfaces), set by the dispatcher beside the grant's pinned root. A
+  // mutating call on a read-only path is refused POLICY_DENIED after canonicalize (so an escaping path still reports
+  // PATH_ESCAPE first) and before the admission line, like the mutation gate's refusals.
+  // Absent: the call runs against the bound workspace root, at its own scope.
+  readonly grantScopeAt?: (target: string) => DirectoryGrantScope;
+  // The audit root fact of this call: the grant's id when routed to a grant. Absent: the
+  // call's lines carry no root fact, the pre-grant shape.
+  readonly rootFact?: string;
 }
 
 // D-98: the byte count and sha256 of the write, and the advisory warning when the gate allowed
@@ -137,10 +150,16 @@ export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): Wr
   }
   deps.admitPath?.(params.path);
   const target = writeTargetOf(deps, params.path);
+  // A write to a read-only grant is refused here — after canonicalize, so an escaping path
+  // reports PATH_ESCAPE before any scope question, and before the admission line, so the
+  // refusal leaves no audit line (the dispatcher's refusal logger carries it instead).
+  if (deps.grantScopeAt?.(target) === "read-only") {
+    throw makeRealmError("POLICY_DENIED");
+  }
   precheckLock(deps.locks, target, deps.sessionId);
   const bytes = Buffer.byteLength(params.content, "utf8");
   deps.checkWrite?.(bytes);
-  const pre = readPreWrite(target);
+  const pre = deps.preWrite === undefined ? null : readPreWrite(deps, params.path, target);
   if (pre !== null) {
     try {
       deps.preWrite?.({ path: params.path, ...pre });
@@ -173,6 +192,12 @@ export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): Wr
   };
 }
 
+// The digest of the file a write would replace, or null when it would create it. The same credential and root checks as a read.
+export function currentSha256(deps: WorkspaceDeps, path: string): string | null {
+  const read = readFileCapped(deps.boundRoot, path, { maxBytes: 1, credentialAllow: deps.credentialAllow });
+  return read.status === "found" ? read.sha256 : null;
+}
+
 export function readWorkspaceFile(deps: WorkspaceDeps, params: ReadParams): ReadResult {
   deps.admitPath?.(params.path);
   return audited(
@@ -189,13 +214,20 @@ export function readWorkspaceFile(deps: WorkspaceDeps, params: ReadParams): Read
   );
 }
 
-export function listWorkspaceDir(deps: WorkspaceDeps, params: Pick<ListParams, "path">): ListResult {
+export function listWorkspaceDir(
+  deps: WorkspaceDeps,
+  params: Pick<ListParams, "path"> & Partial<Pick<ListParams, "depth">>,
+): ListResult {
   deps.admitPath?.(params.path);
   return audited(
     deps,
     "list",
     params.path,
-    () => listDir(deps.boundRoot, params.path, { credentialAllow: deps.credentialAllow }),
+    () =>
+      listDir(deps.boundRoot, params.path, {
+        credentialAllow: deps.credentialAllow,
+        ...(params.depth === undefined ? {} : { depth: params.depth }),
+      }),
     () => ({}),
   );
 }
@@ -213,6 +245,11 @@ const EDIT_MAX_BYTES = 1_048_576;
 // overwritten by the stale splice. A target that is absent, binary, or does not hold find exactly once is
 // SCHEMA_INVALID; a target past the read cap is POLICY_DENIED.
 export function editWorkspaceFile(deps: WorkspaceDeps, params: EditParams): WriteOutcome {
+  return writeWorkspaceFile(deps, planEdit(deps, params));
+}
+
+// The write an edit resolves to, computed from the bytes on disk: its content and the digest they must still have.
+export function planEdit(deps: WorkspaceDeps, params: EditParams): WriteParams {
   const gate = deps.mutationGate();
   if (gate.outcome === "refused") {
     throw makeRealmError(gate.code);
@@ -241,11 +278,7 @@ export function editWorkspaceFile(deps: WorkspaceDeps, params: EditParams): Writ
     throw makeRealmError("SCHEMA_INVALID");
   }
   const edited = content.slice(0, first) + params.replace + content.slice(first + params.find.length);
-  return writeWorkspaceFile(deps, {
-    path: params.path,
-    content: edited,
-    ifMatchSha256: sha256,
-  });
+  return { path: params.path, content: edited, ifMatchSha256: sha256 };
 }
 
 // Runs one file call between its admission and result lines. The admission line is written
@@ -260,7 +293,7 @@ function audited<T>(
   factsOf: (value: T) => AuditFacts,
   admissionFacts: AuditFacts = {},
 ): T {
-  const line = { sessionId: deps.sessionId, tool, path };
+  const line = { sessionId: deps.sessionId, tool, path, ...(deps.rootFact === undefined ? {} : { root: deps.rootFact }) };
   deps.audit({ ...line, outcome: "ok", phase: "admission", ...admissionFacts });
   let value: T;
   try {
@@ -284,7 +317,12 @@ function writeTargetOf(deps: WorkspaceDeps, relPath: string): string {
   if (resolved.status === "absent" && resolved.missing.length !== 1) {
     throw makeRealmError("PATH_ESCAPE");
   }
-  assertCredentialAccess(relPathOf(deps.boundRoot, resolved), deps.credentialAllow);
+  const relTarget = relPathOf(deps.boundRoot, resolved);
+  assertCredentialAccess(relTarget, deps.credentialAllow);
+  // Repository metadata steers the host-side git tool, so no file tool writes a `.git` entry or below one.
+  if (relTarget.split("/").includes(".git")) {
+    throw makeRealmError("POLICY_DENIED");
+  }
   return resolved.status === "found"
     ? resolved.realPath
     : join(resolved.nearest, ...resolved.missing);

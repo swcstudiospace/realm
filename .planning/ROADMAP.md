@@ -40,6 +40,7 @@ Coverage: 46/46 v1 requirements mapped, each to exactly one phase. v2.0 adds 8 r
 - ✅ **v16.0 Dev tools inside Realm** — Phase 99 (shipped 2026-12-14 with accepted limitations, release line 0.16.x; audit `.planning/v16.0-MILESTONE-AUDIT.md`)
 - ✅ **v17.0 Sandbox home access** — Phase 100 (shipped 2026-12-15, release line 0.17.x; audit `.planning/v17.0-MILESTONE-AUDIT.md`)
 - 🚧 **v18.0 Remote Muse connector** — Phases 101-106 (in progress from 2026-12-15; release line 0.18.x)
+- 🚀 **v19.0 Multi-agent Realm fabric** — Phases 119 to 125 (planned 2026-12-28; release line 0.19.x)
 
 ## Phases
 
@@ -388,6 +389,25 @@ Post-phase follow-ons on the 0.18.x line (landed after the phase records above; 
 - [ ] **Phase 114: Snapshots, lineage, determinism and reset** - Realm 20 E2+E8 (#417, SPE-51398, SPE-51399): phase-boundary snapshots and the hash-chained checkpoint lineage graph (realm checkpoint boundary|lineage|verify); E17 (#416, SPE-51400): deterministic sandbox image manifests, the two-build comparator and check:image-determinism; E18 (#425, SPE-51402): journaled single-session Great-Reset with a digest-bound confirm, preservation inventory, rollback and receipt (hermetic fake-driver proof only; a full-estate reset stays an owner operation). Code merged on main, CI reported green by the merging sessions (unverified here); not deployed, no live proof; all reviewed partial (SPE-52494, SPE-52493, SPE-52497, SPE-52502 High).
 - [ ] **Phase 115: Capacity, health, clean rooms, events and crews** - Realm 20 E7+E11+E12+E14 (#425, SPE-51404, SPE-52110, SPE-52107, SPE-51412): warm sandbox pool inside the unchanged cap, env-parity drift sentinel, SLO health monitor with bounded self-healing, clean-room verification sandboxes (realm verify-clean); E15+E19 (#419, SPE-51414, SPE-51416): per-sandbox budgets and the versioned event spool (realm events tail); E13 (#428, SPE-52108): multi-sandbox loop crews with fenced checkpoint handoff (realm crew; no crash-recovery journal in v1). Code merged on main, CI reported green by the merging sessions (unverified here); not deployed, no live proof; reviewed partial (SPE-52508, SPE-52517, SPE-52518, SPE-52521, SPE-52526 High).
 - [ ] **Phase 116: Realm 20 review and fix-forward** - Deliverable B (SPE-51418) delivered as 116-DELIVERABLE-B.md: 20 additional Bot/Agent same-directory features, 66 fix-forward findings (15 High, 35 Medium, 16 Low; a split rating counts at its higher band), reported filed as Linear SPE-52462 to SPE-52527 under SPE-51386 (tracker state not verifiable from this repository), and the accounting for E1-E20 (SPE-52109): 1 landed / 16 partial / 0 not-landed with E13, E16 and E20 in flight when written (E16+E20 merged afterwards in #427, E13 merged afterwards in #428, squash b12b7bb8). The review itself changed no code; the fix-forward then landed on main in PRs #430-#445 (all 66 findings addressed, every PR merged on green CI, Muse Code Review waived by the owner; nine remain partial with reasons in 116-SUMMARY.md, still In Progress in Linear; deploy and live proof owed). v18.0 milestone audit written as a DRAFT (v18.0-MILESTONE-AUDIT-DRAFT.md); the milestone is NOT completed or archived, which awaits owner approval.
+- [x] **Phase 117: Omp subagents work under Realm** - Subagent sessions keep `yield` and `task`, run `bash` in the realm, accept absolute workspace paths, and get native tools when the sandbox is off; merged as #470 and deployed, with live checks in both sandbox modes.
+- [ ] **Phase 118: Realm hardening pull requests to 5/5** - Land the open hardening pull requests (#386, #461, #463-#466, #469, #475-#479, #481, #482) with the review at 5/5 or a recorded owner decision.
+
+### 🚀 v19.0 Multi-agent Realm fabric (planned 2026-12-28, release line 0.19.x)
+
+**Milestone Goal:** A project folder on the Dedicated Server is one Realm many agents share through delta
+threads (worktrees). Agents connect over SSH or to https://realm.swcstudio.space/mcp, edit only through Realm
+tools, are steered (never rejected) when another thread edits the same file, and run at the policy's isolation
+tier (`standard`: the air-gapped Dedicated Server with the Substrate MCP as the only door; `workspace`: today's
+pinned-root confinement). Sandboxes are Kata guests scheduled by Nomad inside the HashiCorp suite.
+
+- [ ] **Phase 119: Isolation tiers** - Isolation tiers: standard (host-wide, air-gapped) and workspace
+- [ ] **Phase 120: Delta threads** - Delta threads: one Realm, many worktrees
+- [ ] **Phase 121: Continuum reconciliation** - Continuum reconciliation: combine concurrent edits, never reject
+- [ ] **Phase 122: Live steering notices** - Live steering notices through Substrate (awareness, not rejection)
+- [ ] **Phase 123: Nomad/Kata project runtime** - Nomad/Kata project runtime: one Kata guest per project folder
+- [ ] **Phase 124: Public MCP gateway** - Public MCP gateway at realm.swcstudio.space/mcp
+- [ ] **Phase 125: HashiCorp deployment and live multi-agent proof** - HashiCorp deployment and live multi-agent proof
+
 
 
 
@@ -1603,4 +1623,112 @@ Plans:
   1. The kit exists at a version (floors + mutation + drills + receipts + agent adoption guide).
   2. The conformance check passes here and fails on a fixture repo with floors present-but-unenforced.
   3. One other stack repo's adoption is at least fixture-proven.
+**Plans**: TBD
+
+### Phase 117: Omp subagents work under Realm
+
+**Goal:** Omp subagent sessions work under Realm: they return results, run commands in the realm or natively when the sandbox is off, and reach workspace files by relative or absolute path. Complete: merged as #470 and deployed.
+**Requirements**: TBD
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 117 to break down)
+
+### Phase 118: Realm hardening pull requests to 5/5
+
+**Goal:** Every open hardening pull request reaches main through the review gate at 5/5, or the owner records a decision for it.
+**Requirements**: TBD
+**Plans:** 0 plans
+
+Plans:
+- [ ] TBD (run /gsd-plan-phase 118 to break down)
+
+### Phase 119: Isolation tiers
+
+**Goal:** Realm policy names an isolation tier per session: `workspace` keeps today's pinned-root confinement, `standard` grants the sandbox the whole air-gapped Dedicated Server while the Substrate MCP bridge is its only network door. The tier is validated at load, printed by status and doctor, and every refusal is a catalogue code.
+**Depends on:** Nothing (first phase of the fabric milestone)
+**Requirements:** FAB-01, FAB-02, FAB-03
+**Success Criteria** (what must be TRUE):
+  1. `policy.json` accepts `isolation.tier` of `workspace` or `standard`; an unknown value fails closed with SCHEMA_INVALID and a missing key resolves to `workspace`.
+  2. A `standard` session records its tier on the session record, `realm status` prints it, and `realm doctor` names the tier in effect; egress stays default-deny except the operator-configured loopback Substrate MCP bridge, so `standard` never implies public network access.
+  3. A test shows `standard` admits the configured server roots and refuses a path outside them with PATH_ESCAPE, and a test shows `workspace` still refuses a root outside the pinned workspace.
+**PRD:** `.planning/phases/119-isolation-tiers/119-PRD.md`
+**Plans**: TBD
+
+
+### Phase 120: Delta threads
+
+**Goal:** One Realm sandbox per project folder serves several concurrent agents, each working in its own git worktree (a delta thread): a thread registry entry binds worktree to graph, session and sandbox; the one-live-sandbox-per-pinned-root refusal is lifted for threads in a shared project; each Realm file write is attributed to the thread that made it.
+**Depends on:** Phase 119
+**Requirements:** FAB-04, FAB-05, FAB-06
+**Success Criteria** (what must be TRUE):
+  1. With `threads.mode` set to `shared`, two sessions attached to two worktrees under one project open two threads against the one project Realm; with the default (`exclusive`) the existing one-live-sandbox-per-pinned-root refusal is unchanged.
+  2. `realm thread list` and `realm thread status` print each thread's worktree id, graph id, session id and state from the worktree registry, and the claim lock still allows one live claimant per worktree.
+  3. Every file write on a shared-project Realm is audited with the thread id that made it, and a write from a thread whose claim was taken over is refused with LOCK_CONFLICT.
+**PRD:** `.planning/phases/120-delta-threads/120-PRD.md`
+**Plans**: TBD
+
+
+### Phase 121: Continuum reconciliation
+
+**Goal:** When two delta threads edit the same file, Realm's Continuum reconciles the edits: disjoint edits all land, overlapping edits combine (each thread's codeblock is added to the source in arrival order), and every reconciliation emits one notice record on the ledger. A concurrent edit is never refused.
+**Depends on:** Phase 120
+**Requirements:** FAB-07, FAB-08, FAB-09
+**Success Criteria** (what must be TRUE):
+  1. A pure `reconcileDeltas(base, edits)` core returns the merged text, the applied edits and the notices for disjoint edits, overlapping edits, two inserts at one point and malformed input (SCHEMA_INVALID); it is deterministic and lossless (every edit's text is present in the result).
+  2. The dispatcher's write path reconciles overlapping thread edits on a shared-project Realm instead of refusing the second writer, and appends one continuum notice for each reconciliation.
+  3. A two-thread test against a real workspace writes the same file through Realm twice, sees both codeblocks in the result and one notice in the ledger; a property test over random edits holds the lossless and determinism invariants.
+**PRD:** `.planning/phases/121-continuum-reconcile/121-PRD.md`
+**Plans**: TBD
+
+
+### Phase 122: Live steering notices
+
+**Goal:** When a reconciliation changed a file another thread is working on, Realm sends that thread's session a live steering notice through Substrate's Live Session Steering (Anda Brain): the agent learns it will see other agents' updates, without its write being refused.
+**Depends on:** Phase 121
+**Requirements:** FAB-10, FAB-11
+**Success Criteria** (what must be TRUE):
+  1. An opt-in daemon-side Substrate steering client (loopback URL + bearer + explicit acknowledgement, the v15 knowledge-bridge configuration shape) posts a steering notice naming the file and the editing thread; failures are degraded and never fail the write.
+  2. Each notice is audited (`thread.reconcile.notice`), delivered once per affected session, and a session with no steering configuration receives no network call.
+  3. A two-session test against a fake Substrate endpoint shows the other thread's session receives the steering notice for the changed file.
+**PRD:** `.planning/phases/122-live-steering/122-PRD.md`
+**Plans**: TBD
+
+
+### Phase 123: Nomad/Kata project runtime
+
+**Goal:** Realm can run a project's sandbox as a Kata guest scheduled by the Nomad cluster instead of rootless Podman/OpenShell: `runtime.backend: nomad-kata` dispatches one job per project folder, the project folder is the guest's only workspace, and the existing controller lifecycle (create, start, stop, destroy, status) is preserved with fail-closed refusals and no silent fallback.
+**Depends on:** Phase 119
+**Requirements:** FAB-12, FAB-13, FAB-14
+**Success Criteria** (what must be TRUE):
+  1. A Nomad/Kata backend implements the controller lifecycle against the Nomad HTTP API (TLS + ACL token from the state dir), with a job spec for one Kata guest whose only mount is the project folder and no bridge networking; `runtime.backend` defaults to today's `podman`.
+  2. Backend unavailable (no Nomad, no token, no Kata runtime) refuses with a catalogue code and never falls back to Podman; destroy/reap removes the guest job and its alloc.
+  3. Unit tests pass against a fake Nomad HTTP server for create/start/status/stop/destroy and refusal paths; deploy assets live under `deploy/nomad/` and the live proof is Phase 125.
+**PRD:** `.planning/phases/123-nomad-kata-runtime/123-PRD.md`
+**Plans**: TBD
+
+
+### Phase 124: Public MCP gateway
+
+**Goal:** A public, authenticated MCP endpoint at https://realm.swcstudio.space/mcp lets bots connect from outside, lists the Realm tools for the projects they may use, and hands each bot a short-lived, workspace-scoped credential (a binding receipt) to connect to those Realms; every refusal is audited and the gateway never logs a credential.
+**Depends on:** Phase 120
+**Requirements:** FAB-15, FAB-16, FAB-17
+**Success Criteria** (what must be TRUE):
+  1. An HTTPS streamable-HTTP MCP listener serves initialize, tools/list and tools/call behind a per-bot token; a missing or unknown token is 401 with no tool detail, and a bot's token grants only the workspaces (projects) assigned to it.
+  2. On connect the gateway returns the Realm tool list and issues one binding receipt scoped to the bot's workspace and session (reusing the binding-receipt contract), never a raw daemon admin token; receipt expiry and tampering are refused.
+  3. Every issuance and refusal is an audit line with no token or receipt content, per-bot rate limits apply, and a test proves bot A cannot reach bot B's project (structured refusal).
+**PRD:** `.planning/phases/124-public-mcp-gateway/124-PRD.md`
+**Plans**: TBD
+
+
+### Phase 125: HashiCorp deployment and live multi-agent proof
+
+**Goal:** The Dedicated Server runs the supported HashiCorp set for Realm (Nomad, Consul, Vault, Terraform, Packer; Boundary and Waypoint pinned, private, never the only way in), deployed from checked-in assets, and a live proof shows two agents on the same project editing one file through Realm with both edits landing, a steering notice observed and dated receipts recorded.
+**Depends on:** Phases 121, 122, 123 and 124
+**Requirements:** FAB-18, FAB-19, FAB-20
+**Success Criteria** (what must be TRUE):
+  1. Terraform, Packer and job/policy assets under `deploy/hashicorp/` deploy the Realm pieces idempotently (Nomad jobs and namespace, Vault policies and credential paths, Consul service registration, guest image build); the installer refuses without owner approval and never exposes Nomad, Consul, Vault, Boundary or Waypoint publicly.
+  2. A dated live receipt shows two agents connected to one project (one over SSH, one over the public MCP gateway) editing the same file through Realm on the Nomad/Kata backend: both codeblocks present, the steering notice observed, the continuum notice on the ledger, and the gateway receipt verified.
+  3. `realm doctor` reports the suite's health (Nomad, Vault, Consul reachability and token validity) and fails closed when one is unreachable; docs and the verification record are updated with the receipts referenced outside the repository.
+**PRD:** `.planning/phases/125-hashicorp-live-proof/125-PRD.md`
 **Plans**: TBD
