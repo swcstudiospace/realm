@@ -59,6 +59,7 @@ absolute path.
 - RW PATH — read, write, execute, create and remove inside PATH.
 - RO PATH — read, list and execute PATH; nothing written there.
 - REFER PATH — traverse PATH and link or rename files into or out of it; no read or write.
+- DEV PATH — read, write and device ioctl on the one exact device file at PATH.
 - CONNECT PATH — connect to the unix socket at PATH (needs Landlock ABI 9 or later). PATH
   must be a socket. A rules file with any CONNECT line denies connecting to every other
   unix socket created outside the confined tree, by path.
@@ -69,17 +70,21 @@ absolute path.
 
 Blank lines are skipped. Any other line shape is a hard error.
 
-No kind grants device ioctl. On Landlock ABI 5 or later the launcher handles
-`LANDLOCK_ACCESS_FS_IOCTL_DEV`, so a device file opened inside the confinement (`/dev/tty`
-included) refuses device ioctls such as `TIOCSTI`. Descriptors inherited across exec, and every
-descriptor below ABI 5, are not covered.
+Only `DEV` grants device ioctl, on the one file it names. On Landlock ABI 5 or later the
+launcher handles `LANDLOCK_ACCESS_FS_IOCTL_DEV`, so every other device file opened inside the
+confinement refuses device ioctls. Descriptors inherited across exec, and every descriptor
+below ABI 5, are not covered by Landlock.
+
+Whatever the rules say, the launcher installs a seccomp filter that refuses `TIOCSTI` and
+`TIOCLINUX` with EPERM on every descriptor, inherited ones included, so a confined program
+cannot queue input for the terminal it runs on.
 
 ## Write-deny profile (muse-ssh)
 
 The muse-ssh session (`realm ssh-session`) uses one shape from this vocabulary: a single
 `RO /` line (READ_FILE | READ_DIR | EXECUTE on the whole filesystem), with `RW` lines only on
 the workspace root, the session's private temporary directory, `/dev/null` (exact file),
-`/dev/tty` (exact file; the rule is skipped at launch when no terminal device can be opened —
+`/dev/tty` (a `DEV` line, exact file; the rule is skipped at launch when no terminal device can be opened —
 see the failure contract), the agent state dir and the `hosts/muse-ssh-active` marker dir. Per-path read grants (system dirs, `/proc`, install trees,
 startup files) are covered by `RO /` and dropped by the rules builder. Overlapping rules union
 in Landlock, so writes under the `RW` subtrees still succeed beneath `RO /` (probe-verified

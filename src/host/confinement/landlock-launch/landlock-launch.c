@@ -11,13 +11,18 @@
  * Reads rules from RULES_FILE, or with --rules-fd from the inherited descriptor
  * FD (above stderr, closed before exec; every line must be newline-terminated),
  * one per line: a kind token (RW, RO, REFER,
- * LIST, FILE_RO or CONNECT), a space, then an absolute path. It creates a Landlock ruleset
+ * LIST, FILE_RO, CONNECT or DEV), a space, then an absolute path. It creates a Landlock ruleset
  * (deny-by-default for every handled filesystem right; when CONNECT lines are
  * present, also for connecting to unix sockets by path), scopes signals and
  * abstract unix sockets to the confined tree on Landlock ABI 6 or later,
  * adds one rule per line, sets no_new_privs, calls landlock_restrict_self, and
  * execs the remaining arguments. The restrictions are inherited by every
  * descendant of the wrapped command.
+ *
+ * Every command also runs under a seccomp filter that refuses the TIOCSTI and
+ * TIOCLINUX ioctls (EPERM) on every descriptor, inherited ones included: both
+ * push input into a terminal, which the user's shell would then run outside the
+ * confinement. Landlock cannot refuse them on a descriptor opened before it.
  *
  * With --no-exec a seccomp filter also lets COMMAND start and then refuses
  * every further execve(2) and execveat(2) (EPERM), so neither it nor anything
@@ -51,6 +56,7 @@
 #include "stdio.h"
 #include "stdlib.h"
 #include "string.h"
+#include "sys/ioctl.h"
 #include "sys/prctl.h"
 #include "sys/stat.h"
 #include "sys/syscall.h"
@@ -67,6 +73,7 @@
 #define KIND_CONNECT 3
 #define KIND_LIST 4
 #define KIND_FILE_RO 5
+#define KIND_DEV 6
 
 /* enum landlock_rule_type value, spelled as a literal so older headers work. */
 #define REALM_RULE_PATH_BENEATH 1
@@ -151,6 +158,9 @@ static int kind_from_token(const char *token) {
 	}
 	if (strcmp(token, "CONNECT") == 0) {
 		return KIND_CONNECT;
+	}
+	if (strcmp(token, "DEV") == 0) {
+		return KIND_DEV;
 	}
 	return -1;
 }
@@ -283,6 +293,19 @@ static uint64_t fs_access_for(const struct realm_rule *rule, int abi, bool is_di
 			fail("FILE_RO rule names a directory; FILE_RO grants one exact file");
 		}
 		return LANDLOCK_ACCESS_FS_READ_FILE;
+	case KIND_DEV: {
+		if (is_dir) {
+			fail("DEV rule names a directory; DEV grants one exact device file");
+		}
+		uint64_t access = LANDLOCK_ACCESS_FS_READ_FILE | LANDLOCK_ACCESS_FS_WRITE_FILE;
+		if (abi > 2) {
+			access |= LANDLOCK_ACCESS_FS_TRUNCATE;
+		}
+		if (abi > 4) {
+			access |= LANDLOCK_ACCESS_FS_IOCTL_DEV;
+		}
+		return access;
+	}
 	default:
 		fail("internal error: bad rule kind");
 	}
@@ -292,8 +315,9 @@ static uint64_t fs_access_for(const struct realm_rule *rule, int abi, bool is_di
  * Every filesystem right this kernel's ABI knows, as the handled set:
  * deny-by-default for all of them, then re-grant per path through rules.
  * REFER is omitted on ABI 1, where the kernel handles it implicitly anyway.
- * IOCTL_DEV (ABI 5) is handled and no rule kind ever grants it: a device file
- * opened inside the confinement, /dev/tty included, takes no device ioctl
+ * IOCTL_DEV (ABI 5) is handled and granted only by the DEV kind, which names
+ * one exact device file (the session rules grant it on /dev/tty alone): every
+ * other device file opened inside the confinement takes no device ioctl
  * (TIOCSTI among them). Descriptors inherited across exec are not covered.
  */
 static uint64_t handled_fs_access(int abi) {
@@ -324,7 +348,7 @@ static void add_path_rule(int ruleset_fd, const struct realm_rule *rule, int abi
 			return;
 		}
 		if (
-			rule->kind == KIND_RW && strcmp(rule->path, "/dev/tty") == 0 &&
+			(rule->kind == KIND_RW || rule->kind == KIND_DEV) && strcmp(rule->path, "/dev/tty") == 0 &&
 			(errno == ENOENT || errno == ENXIO)
 		) {
 			/* Optional terminal device: no device node (ENOENT) or no controlling
@@ -420,6 +444,59 @@ static int probe_connect_unix(void) {
 #elif defined(__aarch64__)
 #define REALM_AUDIT_ARCH AUDIT_ARCH_AARCH64
 #endif
+
+/* Offset of the low 32 bits of a 64-bit syscall argument. */
+#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
+#define REALM_ARG_LOW 4U
+#else
+#define REALM_ARG_LOW 0U
+#endif
+
+/*
+ * Refuses the two ioctls that push input into a terminal, on every descriptor:
+ * TIOCSTI queues bytes as if typed, and TIOCLINUX pastes a selection on a Linux
+ * virtual console. The ioctl number depends on the calling ABI, not on how this
+ * launcher was built, so the filter keys on the caller's audit arch: x86_64 with
+ * its x32 numbers, aarch64, i386, 32-bit ARM, and the native number for anything
+ * else (the generic, powerpc and s390 tables share it with their 32-bit form).
+ * The kernel reads the request as 32 bits, so only the low word is compared.
+ * Everything but those two requests is allowed.
+ */
+static void refuse_terminal_injection(void) {
+	struct sock_filter filter[] = {
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_X86_64, 0, 5),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 16U, 15, 0),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x40000000U | 16U, 14, 0),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x40000000U | 514U, 13, 0),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_AARCH64, 0, 3),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 29U, 9, 0),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_I386, 1, 0),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, AUDIT_ARCH_ARM, 0, 3),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 54U, 4, 0),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)SYS_ioctl, 1, 0),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+		BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1]) + REALM_ARG_LOW),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)TIOCSTI, 2, 0),
+		BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, (uint32_t)TIOCLINUX, 1, 0),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+		BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+	};
+	struct sock_fprog program = {
+		.len = (unsigned short)(sizeof(filter) / sizeof(filter[0])),
+		.filter = filter,
+	};
+	if (prctl(PR_SET_SECCOMP, SECCOMP_MODE_FILTER, &program) == -1) {
+		fail_with_errno("cannot install the terminal filter");
+	}
+}
 
 /* The descriptor number the one permitted exec goes through. */
 #define REALM_EXEC_FD 700
@@ -579,7 +656,7 @@ int main(int argc, char **argv) {
 			add_path_rule(ruleset_fd, &rules[i], abi);
 		}
 	}
-	/* restrict_self and the --no-exec seccomp filter both fail for an
+	/* restrict_self and the seccomp filters all fail for an
 	 * unprivileged caller without no_new_privs, which also stops any confined
 	 * process from gaining privilege through a setuid or file-capability exec. */
 	if (prctl(PR_SET_NO_NEW_PRIVS, 1UL, 0UL, 0UL, 0UL) == -1) {
@@ -589,6 +666,7 @@ int main(int argc, char **argv) {
 		fail_with_errno("landlock_restrict_self failed");
 	}
 	close(ruleset_fd);
+	refuse_terminal_injection();
 	if (no_exec) {
 		exec_once(&argv[command]);
 	}

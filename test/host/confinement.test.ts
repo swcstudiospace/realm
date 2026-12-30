@@ -46,7 +46,8 @@ function isWithinOrEqual(parent: string, child: string): boolean {
 
 void test("confinement rules: exact grants for a well-formed session", () => {
   const rules = rulesOf(BASE_INPUT);
-  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null", "/dev/tty"]);
+  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null"]);
+  assert.deepEqual(rules.devices, ["/dev/tty"]);
   assert.deepEqual(rules.readOnly, ["/usr", "/bin", "/lib", "/lib64", "/etc", "/opt", "/proc", MUSE_CONFIG_DIR]);
   assert.deepEqual(rules.connect, [CONTROL_SOCKET]);
   assert.deepEqual(rules.listOnly, ["/"]);
@@ -232,7 +233,8 @@ void test("confinement rules: Muse config defaults under home when omitted", () 
 
 void test("confinement rules: trailing slashes normalize away", () => {
   const rules = rulesOf({ ...BASE_INPUT, root: `${ROOT}/` });
-  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null", "/dev/tty"]);
+  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null"]);
+  assert.deepEqual(rules.devices, ["/dev/tty"]);
 });
 
 void test("confinement rules file: one KIND path line per grant, newline terminated", () => {
@@ -240,7 +242,7 @@ void test("confinement rules file: one KIND path line per grant, newline termina
   assert.equal(rendered.endsWith("\n"), true);
   const lines = rendered.slice(0, -1).split("\n");
   for (const line of lines) {
-    assert.match(line, /^(RW|RO|REFER|LIST|FILE_RO|CONNECT) \//);
+    assert.match(line, /^(RW|RO|REFER|LIST|FILE_RO|CONNECT|DEV) \//);
   }
   assert.equal(lines.includes(`RW ${ROOT}`), true);
   assert.equal(lines.includes(`RO ${MUSE_CONFIG_DIR}`), true);
@@ -248,6 +250,7 @@ void test("confinement rules file: one KIND path line per grant, newline termina
   assert.equal(lines.includes("REFER /"), true);
   assert.equal(lines.includes("LIST /"), true);
   assert.equal(lines.includes("FILE_RO /home/alice/.claude/CLAUDE.md"), true);
+  assert.equal(lines.includes("DEV /dev/tty"), true);
 });
 
 void test("confinement rules: malformed inputs throw SchemaInvalidError", () => {
@@ -274,7 +277,8 @@ void test("confinement rules: the agent binary dir is granted read-only, never w
 
 void test("confinement rules: the agent state dir joins read-write and nothing else widens", () => {
   const rules = rulesOf({ ...BASE_INPUT, agentBinDir: AGENT_BIN_DIR, agentStateDir: AGENT_STATE_DIR });
-  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null", "/dev/tty", AGENT_STATE_DIR]);
+  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null", AGENT_STATE_DIR]);
+  assert.deepEqual(rules.devices, ["/dev/tty"]);
   assert.deepEqual(rules.readOnly, [
     "/usr",
     "/bin",
@@ -329,7 +333,8 @@ const MUSE_SSH_ACTIVE_DIR = `${STATE_DIR}/hosts/muse-ssh-active`;
 
 void test("confinement rules: the muse-ssh active dir is the only writable stateDir subtree, REFER on ancestors", () => {
   const rules = rulesOf({ ...BASE_INPUT, museSshActiveDir: MUSE_SSH_ACTIVE_DIR });
-  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null", "/dev/tty", MUSE_SSH_ACTIVE_DIR]);
+  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null", MUSE_SSH_ACTIVE_DIR]);
+  assert.deepEqual(rules.devices, ["/dev/tty"]);
   // Ancestors carry REFER only: the stateDir itself stays unwritable.
   assert.equal(rules.refer.includes(STATE_DIR), true);
   assert.equal(rules.refer.includes(`${STATE_DIR}/hosts`), true);
@@ -394,22 +399,27 @@ void test("confinement rules: /dev/null and /dev/tty are the only writable devic
   assert.equal(rules.readWrite.includes("/dev/null"), true);
   // /dev/tty: the agent opens its controlling terminal O_RDWR from startup through
   // teardown; denied, a no-terminal arrival dies with a fatal os error 13 crash at EOF
-  // instead of exiting cleanly (muse-bin 1.5.0, strace + crash-report evidence).
-  assert.equal(rules.readWrite.includes("/dev/tty"), true);
+  // instead of exiting cleanly (muse-bin 1.5.0, strace + crash-report evidence). It is
+  // a DEV grant, not RW: on ABI >= 5 kernels the terminal ioctls must ride with it or
+  // the agent dies at startup (muse-bin 1.5.5, 2026-12-29 gate diagnosis).
+  assert.equal(rules.readWrite.includes("/dev/tty"), false);
+  assert.deepEqual(rules.devices, ["/dev/tty"]);
   assert.equal(rules.readWrite.includes("/dev"), false);
   // /dev needs REFER (traversal) so Landlock can reach the device files.
   assert.equal(rules.refer.includes("/dev"), true);
   assert.deepEqual(
     rules.readWrite.filter((writable) => writable.startsWith("/dev")),
-    ["/dev/null", "/dev/tty"],
+    ["/dev/null"],
   );
   // Every existing grant is unchanged alongside the device file.
-  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null", "/dev/tty", AGENT_STATE_DIR, MUSE_SSH_ACTIVE_DIR]);
+  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null", AGENT_STATE_DIR, MUSE_SSH_ACTIVE_DIR]);
+  assert.deepEqual(rules.devices, ["/dev/tty"]);
   assert.equal(rules.readOnly.includes(AGENT_BIN_DIR), true);
   assert.equal(rules.readWrite.includes(AGENT_BIN_DIR), false);
   const rendered = renderConfinementRulesFile(rules);
   assert.equal(rendered.includes("RW /dev/null\n"), true);
-  assert.equal(rendered.includes("RW /dev/tty\n"), true);
+  assert.equal(rendered.includes("RW /dev/tty\n"), false);
+  assert.equal(rendered.includes("DEV /dev/tty\n"), true);
   assert.equal(rendered.includes("RW /dev\n"), false);
   assert.equal(rendered.includes("REFER /dev\n"), true);
 });
@@ -615,7 +625,8 @@ void test("confinement rules: write-deny model grants RO / and drops every cover
   assert.deepEqual(rules.fileReadOnly, []);
   assert.deepEqual(rules.listOnly, []);
   // The write set is exactly the pre-model RW set: the model widens reads only.
-  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null", "/dev/tty", AGENT_STATE_DIR, MUSE_SSH_ACTIVE_DIR]);
+  assert.deepEqual(rules.readWrite, [ROOT, TMP_DIR, "/dev/null", AGENT_STATE_DIR, MUSE_SSH_ACTIVE_DIR]);
+  assert.deepEqual(rules.devices, ["/dev/tty"]);
   assert.deepEqual(rules.connect, [CONTROL_SOCKET]);
   assert.equal(rules.refer.includes("/"), true);
   assert.equal(rules.refer.includes(STATE_DIR), true);
@@ -954,7 +965,7 @@ void test("confined launcher: write-deny RO / reads everywhere, writes union ont
   }
 });
 
-void test("confined launcher: RW /dev/tty restores the tolerated ENXIO path without a controlling terminal", (t) => {
+void test("confined launcher: DEV /dev/tty restores the tolerated ENXIO path without a controlling terminal", (t) => {
   const compiler = spawnSync("cc", ["--version"], { encoding: "utf8" });
   if (compiler.status !== 0) {
     t.skip("no C compiler for the real-artifact launcher probe");
@@ -1017,7 +1028,7 @@ void test("confined launcher: RW /dev/tty restores the tolerated ENXIO path with
       );
     };
     const granting = renderConfinementRulesFile(rulesOf(baseInput));
-    const denied = runOpeningTty(granting.replace("RW /dev/tty\n", ""));
+    const denied = runOpeningTty(granting.replace("DEV /dev/tty\n", ""));
     assert.notEqual(denied.status, 0);
     assert.notEqual(denied.status, 97, denied.stderr);
     assert.match(denied.stderr, /Permission denied/);
@@ -1060,6 +1071,94 @@ void test("confined launcher: a /dev/tty opened under confinement takes no devic
     assert.notEqual(run.status, 0, run.stdout);
     assert.notEqual(run.status, 97, run.stdout);
     assert.match(run.stdout, /Permission denied/);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+void test("confined launcher: a /dev/tty opened under a DEV rule takes device ioctls", (t) => {
+  if (spawnSync("cc", ["--version"]).status !== 0 || spawnSync("script", ["-qec", "true", "/dev/null"]).status !== 0) {
+    t.skip("needs a C compiler and util-linux script for a controlling terminal");
+    return;
+  }
+  const home = mkdtempSync(join(process.cwd(), ".confinement-devprobe-"));
+  try {
+    const launcher = join(home, "landlock-launch");
+    const source = join(process.cwd(), "src/host/confinement/landlock-launch/landlock-launch.c");
+    const build = spawnSync("cc", ["-O2", "-Wall", "-Wextra", "-o", launcher, source], { encoding: "utf8" });
+    if (build.status !== 0) {
+      t.skip(`launcher compile failed: ${build.stderr.slice(0, 200)}`);
+      return;
+    }
+    const probe = spawnSync(launcher, ["--probe-abi"], { encoding: "utf8" });
+    if (probe.status !== 0 || !(Number.parseInt(probe.stdout.trim(), 10) >= 5)) {
+      t.skip("device ioctl confinement needs Landlock ABI 5");
+      return;
+    }
+    const rulesPath = join(home, "rules.txt");
+    writeFileSync(rulesPath, "RO /\nDEV /dev/tty\n");
+    // The same stty probe the RW rule refuses: under DEV the ioctl is granted on
+    // the exact terminal file, so stty reads the attributes and exits cleanly.
+    const run = spawnSync("script", ["-qec", `'${launcher}' '${rulesPath}' stty -F /dev/tty`, "/dev/null"], {
+      encoding: "utf8",
+    });
+    assert.equal(run.status, 0, run.stdout);
+    assert.equal(run.stdout.includes("Permission denied"), false, run.stdout);
+  } finally {
+    rmSync(home, { recursive: true, force: true });
+  }
+});
+
+// Asks for each injecting ioctl on inherited stdin, once more with a high bit set in the
+// request word (the kernel reads 32 bits, so the filter must too), then for a harmless one.
+const INJECTION_PROBE = `#include <errno.h>
+#include <stdio.h>
+#include <sys/ioctl.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+static void ask(unsigned long request) {
+  char byte = 'x';
+  errno = 0;
+  long answer = syscall(SYS_ioctl, 0, request, &byte);
+  printf("%ld %d\\n", answer, errno);
+}
+int main(void) {
+  int waiting = 0;
+  ask(TIOCSTI);
+  ask(TIOCLINUX);
+  ask((1UL << 32) | TIOCSTI);
+  printf("%d\\n", ioctl(0, FIONREAD, &waiting));
+  return 0;
+}
+`;
+
+void test("confined launcher: terminal input injection is refused on an inherited descriptor", (t) => {
+  if (spawnSync("cc", ["--version"]).status !== 0) {
+    t.skip("no C compiler for the real-artifact launcher probe");
+    return;
+  }
+  const home = mkdtempSync(join(process.cwd(), ".confinement-stiprobe-"));
+  try {
+    const launcher = join(home, "landlock-launch");
+    const probe = join(home, "probe");
+    const source = join(process.cwd(), "src/host/confinement/landlock-launch/landlock-launch.c");
+    writeFileSync(join(home, "probe.c"), INJECTION_PROBE);
+    const build = spawnSync("cc", ["-O2", "-Wall", "-Wextra", "-o", launcher, source], { encoding: "utf8" });
+    const probeBuild = spawnSync("cc", ["-O2", "-o", probe, join(home, "probe.c")], { encoding: "utf8" });
+    if (build.status !== 0 || probeBuild.status !== 0) {
+      t.skip(`probe compile failed: ${(build.stderr + probeBuild.stderr).slice(0, 200)}`);
+      return;
+    }
+    if (spawnSync(launcher, ["--probe-abi"]).status !== 0) {
+      t.skip("no Landlock on this kernel");
+      return;
+    }
+    const rulesPath = join(home, "rules.txt");
+    writeFileSync(rulesPath, "RO /\n");
+    const run = spawnSync(launcher, [rulesPath, probe], { encoding: "utf8", input: "" });
+    assert.equal(run.status, 0, run.stderr);
+    // EPERM (1) from the filter; without it a pipe answers ENOTTY (25).
+    assert.equal(run.stdout, "-1 1\n-1 1\n-1 1\n0\n");
   } finally {
     rmSync(home, { recursive: true, force: true });
   }

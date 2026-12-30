@@ -46,15 +46,24 @@
 // included). Confinement protects WRITES outside the read-write set only; it is not a
 // read-discretion boundary. This ends the per-file grant rounds the narrow shape required.
 //
-// TERMINAL DEVICE (user-approved waiver, 2026-12-16): read-write on the exact /dev/tty device
-// file, never the /dev directory and never a /dev/pts subtree — opening /dev/tty reaches the
-// session's own pts slave through the kernel tty layer. The native launcher skips that one
-// rule when the device cannot be opened (ENOENT/ENXIO) instead of exiting 97. The grant is
-// read and write only, never device ioctl: from Landlock ABI 5 the launcher handles
-// IOCTL_DEV and grants it nowhere. Residual risk: a confined agent can write arbitrary bytes
-// (escape sequences included) to the user's terminal; and Landlock does not cover the
-// terminal descriptors inherited from the session (nor any ioctl below ABI 5), so TIOCSTI
-// there is refused only by the kernel's own policy (dev.tty.legacy_tiocsti=0).
+// TERMINAL DEVICE (user-approved waiver, 2026-12-16; DEV grant added by the 2026-12-29
+// gate fix): read-write on the exact /dev/tty device file, never the /dev directory and
+// never a /dev/pts subtree — opening /dev/tty reaches the session's own pts slave through
+// the kernel tty layer. The native launcher skips that one rule when the device cannot be
+// opened (ENOENT/ENXIO) instead of exiting 97. The grant is the launcher's DEV kind:
+// read-write plus LANDLOCK_ACCESS_FS_IOCTL_DEV on that exact file. The 2026-12-16 shape
+// granted no ioctl anywhere, and on Landlock ABI >= 5 kernels that leaves the agent's
+// terminal ioctls (TCGETS and friends, on a freshly opened /dev/tty) refused with EACCES;
+// muse 1.5.5 then dies seconds after start with a fatal "Resource temporarily
+// unavailable (os error 11)", so the designated session could not stay live at all
+// (2026-12-29 gate diagnosis on the Texas kernel, ABI 8; bisection over the handled set
+// isolates IOCTL_DEV handling as the trigger). The ioctl grant reaches no other device:
+// /dev/null stays a plain RW grant, and an RW grant on /dev/tty itself still takes no
+// ioctl (the launcher tests pin both). Keystroke injection is refused separately: the
+// launcher's seccomp filter answers TIOCSTI and TIOCLINUX with EPERM on every descriptor,
+// the ones inherited from the session included (Landlock never covered those), whatever
+// dev.tty.legacy_tiocsti says. Residual risk: a confined agent can write arbitrary bytes
+// (escape sequences included) to the user's terminal and issue its other terminal ioctls.
 //
 // Two caller-supplied agent directories extend the shape without widening it. agentBinDir is
 // the directory holding the agent command the session will exec: agent installs live outside
@@ -120,6 +129,11 @@ export interface ConfinementRules {
   // Single exact files granted READ_FILE only (the launcher's FILE_RO kind): never a
   // directory, never a subtree. The personal rules file and the caller's startup sources.
   readonly fileReadOnly: readonly string[];
+  // Exact device files granted read-write plus device ioctl (the launcher's DEV kind):
+  // exactly the session's controlling terminal, /dev/tty. See the TERMINAL DEVICE note
+  // in the header: on ABI >= 5 kernels an RW grant alone leaves the agent's terminal
+  // ioctls refused, and the agent dies at startup.
+  readonly devices: readonly string[];
 }
 
 // Inputs to buildConfinementRules. landlockAbi is the highest Landlock ABI the host kernel reports
@@ -249,6 +263,10 @@ function isStartupReadSource(home: string, path: string): boolean {
 // writable. Both are non-directories, so the launcher gives them file-only rights.
 // (Same precedent as the openshell sandbox profile's SANDBOX_WRITABLE_DEVICE_PATHS.)
 const WRITABLE_DEVICE_PATHS: readonly string[] = Object.freeze(["/dev/null", "/dev/tty"]);
+
+// The one writable device that renders as a DEV rule (read-write plus device ioctl)
+// instead of RW: the controlling terminal. /dev/null needs no ioctl and stays RW.
+const TERMINAL_DEVICE_PATH = "/dev/tty";
 
 // Validates and normalizes one absolute path input. Newlines and NUL are rejected because the
 // rules file is line-based: a path containing one would inject extra rules.
@@ -585,7 +603,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
   const readWriteGrants = freezeDeduped([
     root,
     tmpDir,
-    ...WRITABLE_DEVICE_PATHS,
+    ...WRITABLE_DEVICE_PATHS.filter((path) => path !== TERMINAL_DEVICE_PATH),
     ...(agentStateDir === undefined ? [] : [agentStateDir]),
     ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
     ...grantedReadWrite,
@@ -653,16 +671,20 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
     // Under write-deny RO / already grants the listing.
     listOnly: writeDenyRootRead ? Object.freeze([]) : Object.freeze(["/"]),
     fileReadOnly: fileGrants,
+    devices: Object.freeze([TERMINAL_DEVICE_PATH]),
   };
   return { available: true, rules, landlockAbi: input.landlockAbi, connect };
 }
 
 // Renders rules in the line format the native launcher reads: one "KIND absolute-path" line per
-// grant, kinds RW, RO, REFER, LIST, FILE_RO and CONNECT, each line newline-terminated.
+// grant, kinds RW, RO, REFER, LIST, FILE_RO, CONNECT and DEV, each line newline-terminated.
 export function renderConfinementRulesFile(rules: ConfinementRules): string {
   const lines: string[] = [];
   for (const path of rules.readWrite) {
     lines.push(`RW ${path}`);
+  }
+  for (const path of rules.devices) {
+    lines.push(`DEV ${path}`);
   }
   for (const path of rules.readOnly) {
     lines.push(`RO ${path}`);
