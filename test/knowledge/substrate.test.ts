@@ -208,6 +208,18 @@ void test("V15-KNOW: resolveSubstrateConfig requires a loopback http(s) URL, a t
   );
 });
 
+void test("CDP-158-05: tool receipts are off unless REALM_SUBSTRATE_RECEIPTS is exactly 1", () => {
+  const env = { REALM_SUBSTRATE_MCP_URL: "http://127.0.0.1:7410/mcp", REALM_SUBSTRATE_TOKEN: TOKEN, REALM_SUBSTRATE_ALLOW_LOOPBACK_BEARER: "1" };
+  assert.equal(resolveSubstrateConfig({ ...env, REALM_SUBSTRATE_RECEIPTS: "0" })?.receipts, undefined);
+  assert.equal(resolveSubstrateConfig({ ...env, REALM_SUBSTRATE_RECEIPTS: "1" })?.receipts, true);
+  assert.deepEqual(resolveSubstrateConfig({ ...env, REALM_SUBSTRATE_RECEIPTS: "1", REALM_SUBSTRATE_DATAPLANE: "1" }), {
+    url: env.REALM_SUBSTRATE_MCP_URL,
+    token: TOKEN,
+    receipts: true,
+    dataplane: true,
+  });
+});
+
 void test("V15-KNOW: an unconfigured bridge refuses POLICY_DENIED before any request", async () => {
   await expectRefusal(searchSubstrateLessons(undefined, "lock race"), "POLICY_DENIED");
   await expectRefusal(searchSubstrateLessons({ url: "" }, "lock race"), "POLICY_DENIED");

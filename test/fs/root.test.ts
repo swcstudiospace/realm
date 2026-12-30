@@ -1,10 +1,10 @@
 import { test, type TestContext } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { RealmError } from "../../src/core/errors.js";
-import { bindRoot, bindWorkspaceUnderPolicy, verifyPinnedAt } from "../../src/fs/root.js";
+import { bindRoot, bindWorkspaceUnderPolicy, spellThroughAnchor, verifyPinnedAt } from "../../src/fs/root.js";
 import { sessionIdOfWorkspace } from "../../src/session/paths.js";
 
 // Real directories under a temporary base. Nothing is mocked: the directories and the
@@ -184,4 +184,47 @@ void test("verifyPinnedAt throws POLICY_DENIED after a bound project is renamed 
 void test("bindWorkspaceUnderPolicy refuses a relative request that names a directory inside the root with POLICY_DENIED (MULTI-02)", (t) => {
   const { ws, inner } = fixture(t);
   assertDenied(() => bindWorkspaceUnderPolicy([ws], relative(process.cwd(), inner)));
+});
+
+// A bind mount needs privileges a test does not have, so the two reads are described: `alias` is a second mount of `ws`'s
+// parent, with the same device and inode behind every path under it.
+function boundProbe(t: TestContext) {
+  const { base, ws, outside, inner } = fixture(t);
+  const alias = join(base, "alias");
+  const through = (path: string): string => (path === alias || path.startsWith(`${alias}/`) ? `${base}${path.slice(alias.length)}` : path);
+  const probe = {
+    realpath: (path: string): string => (realpathSync(through(path)), path),
+    stat: (path: string) => statSync(through(path)),
+  };
+  return { base, ws, outside, inner, alias, probe };
+}
+
+void test("spellThroughAnchor spells an alias of the anchor through the anchor, so both spellings are one session", (t) => {
+  const { ws, inner, alias, probe } = boundProbe(t);
+  const aliasOfInner = join(alias, "ws", "inner");
+  assert.equal(spellThroughAnchor(ws, aliasOfInner, probe), inner);
+  assert.equal(spellThroughAnchor(ws, join(alias, "ws"), probe), ws);
+  assert.equal(sessionIdOfWorkspace(spellThroughAnchor(ws, aliasOfInner, probe)), sessionIdOfWorkspace(inner));
+});
+
+void test("spellThroughAnchor leaves every other path as it was given", (t) => {
+  const { base, ws, outside, inner, alias, probe } = boundProbe(t);
+  assert.equal(spellThroughAnchor(ws, inner, probe), inner);
+  assert.equal(spellThroughAnchor(ws, outside, probe), outside);
+  assert.equal(spellThroughAnchor(ws, join(alias, "outside"), probe), join(alias, "outside"));
+  assert.equal(spellThroughAnchor(ws, "ws/inner", probe), "ws/inner");
+  assert.equal(spellThroughAnchor(join(base, "absent"), inner), inner);
+  assert.equal(spellThroughAnchor(ws, join(base, "absent")), join(base, "absent"));
+  // Without a mount, a real directory is judged by its own path.
+  assert.equal(spellThroughAnchor(ws, outside), outside);
+});
+
+void test("spellThroughAnchor keeps the caller's spelling when a mount under the alias makes the two differ", (t) => {
+  const { ws, outside, alias, probe } = boundProbe(t);
+  const aliasOfInner = join(alias, "ws", "inner");
+  const mounted = {
+    realpath: probe.realpath,
+    stat: (path: string) => (path === aliasOfInner ? statSync(outside) : probe.stat(path)),
+  };
+  assert.equal(spellThroughAnchor(ws, aliasOfInner, mounted), aliasOfInner);
 });

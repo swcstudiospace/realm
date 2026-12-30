@@ -71,9 +71,11 @@ import {
 import { startAnchorDrain } from "./anchor-drain.js";
 import { runSnapshotBoundary } from "./boundary.js";
 import { createControlServer, type KnownControlRequest } from "./control-server.js";
-import { METHOD_RULES, SessionAccessLocks } from "./method-locks.js";
+import { METHOD_RULES, SessionAccessLocks, lockWaitMs } from "./method-locks.js";
 import { startDaemonBudgetMonitor, type DaemonBudgetOptions } from "./budget-wiring.js";
 import { runSessionBudgets } from "./session-budgets.js";
+import { runDataplaneControl } from "./dataplane-control.js";
+import { startDaemonDataplane } from "./dataplane-ops.js";
 import { desktopAttachReply } from "./desktop-attach-control.js";
 import { createEventFabric, emitReapCompleted } from "../events/fabric.js";
 import { startBreakGlass, type BreakGlassOptions } from "./break-glass.js";
@@ -119,7 +121,7 @@ import {
   type StatusResult,
   type AnchorCadenceSources,
 } from "./seams.js";
-import { stopSessions } from "./teardown.js";
+import { closeDataplane, stopSessions } from "./teardown.js";
 import {
   catalogueCode,
   catalogueCauseOf,
@@ -138,6 +140,9 @@ import {
   type ResolvedSelection,
   type SessionEntry,
 } from "./sessions.js";
+import { SWARM_ANNOUNCE_MS, swarmReceiverFor } from "./swarm-receiver.js";
+import { releaseCrewClaims } from "../knowledge/dataplane.js";
+import { createDataplaneClient } from "../knowledge/dataplane-client.js";
 import {
   adoptionVerdictOver,
   runStartupMaintenance,
@@ -268,6 +273,8 @@ export function buildDaemonHandle(options: BuildDaemonHandleOptions): RealmHandl
     sessionId: options.sessionId,
     exec,
     ...(egress === undefined ? {} : { egress }),
+    // The rules a live policy set starts from: the phase in force and any live break-glass grant.
+    egressBase: () => egress?.effective() ?? options.breakGlass?.widenEgress(options.sessionId, policy.egressAllow) ?? policy.egressAllow,
     clock,
     runOpenShell,
     env: options.env ?? {},
@@ -362,6 +369,16 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
     evictWarm: (claimantId) => warm.evictFor(claimantId),
   });
   const registry = new SessionRegistry();
+  // The receiving side of the swarm's foreign dispatch, when the operator configured a realm and its key.
+  const swarm = swarmReceiverFor(options.env ?? {});
+  const announceSwarm = (): void => {
+    swarm?.announce().catch(() => {
+      options.logger?.warn("swarm.announce_failed");
+    });
+  };
+  announceSwarm();
+  const swarmTimer = swarm === undefined ? undefined : setInterval(announceSwarm, SWARM_ANNOUNCE_MS);
+  swarmTimer?.unref();
   // The correlation id of the up that last reached the create of each session. Its tool calls and its lifecycle transitions
   // name it; the transitions of a create fire before the create settles, so the id is set before create runs.
   const upIds = new Map<string, string>();
@@ -598,6 +615,16 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
   };
 
   const crews = createDaemonCrews({ stateDir, policy, clock, ...(options.leaseMonotonic === undefined ? {} : { leaseMonotonic: options.leaseMonotonic }), logger, events, quota: resolveQuotaLimits(config), registry, access, ledger, store: crewStore, resolveTarget });
+  // Tells the data plane who formed a crew: the recorder is the only one that may revoke a member's path claim
+  // (CF-REALM-07). A substrate that cannot be told leaves revocation to an operator.
+  const crewLedger = options.substrate?.dataplane === true ? createDataplaneClient(options.substrate) : undefined;
+  const announceCrew = async (crewId: string, sessionId: string): Promise<void> => {
+    try {
+      await crewLedger?.emit(sessionId, "note", "crew formed", { action: "realm.crew.formed", crewId });
+    } catch {
+      logger.warn("crew.formed_unreported", { crewId });
+    }
+  };
   // The reconcile backoffs in progress. A stop ends them all, so no flight outlives the daemon asleep.
   const backoffs = new Set<() => void>();
   const backoff = (ms: number): Promise<void> =>
@@ -891,6 +918,7 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
       ledger.markUnproven(sessionId);
       throw error;
     }
+    await closeDataplane(entry.handle);
     discardSession(sessionId, entry);
   };
 
@@ -931,6 +959,39 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
     return withUsage(selectedResult(unboundSnapshot(clock), pinned, sessionId), sessionId);
   };
 
+  // The substrate data plane's own work (opt-in): its periodic pass, and the fork and export ops. A fork's sandbox is
+  // admitted and destroyed exactly as an up and a down of its workspace are.
+  const dataplaneOps = startDaemonDataplane({
+    substrate: options.substrate,
+    stateDir,
+    credentialAllow: policy.credentialAllow,
+    logger,
+    now: clock,
+    sessions: () => registry.values(),
+    host: {
+      entry: (sessionId) => registry.get(sessionId),
+      up: async (workspaceRoot) => {
+        const realPath = bindRoot(workspaceRoot).realPath;
+        const sessionId = sessionIdOfWorkspace(realPath);
+        const result = await withSessionLock(sessionId, () => admitUp(realPath, sessionId, newCorrelationId(), false, performance.now()), upWaitMs);
+        if (result.snapshot.state !== "active") {
+          throw makeRealmError("REALM_NOT_ACTIVE");
+        }
+      },
+      down: (sessionId) =>
+        withSessionLock(
+          sessionId,
+          async () => {
+            const entry = registry.get(sessionId);
+            if (entry !== undefined) {
+              await destroyEntry(entry, sessionId);
+            }
+          },
+          downWaitMs,
+        ),
+    },
+  });
+
   // The one stop path: a signal, a failed listening server, or the stop a down arms once no session remains. Every admitted
   // session is stopped (controller.stop keeps its record, so the next start's reap clears it), its health loop is disposed,
   // the server closes and the socket file is removed. Nothing is written to a socket. Resolves with the teardown's failure
@@ -946,11 +1007,14 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
     warm.pool.stop();
     breakGlass.dispose();
     directoryGrants.dispose();
+    if (swarmTimer !== undefined) {
+      clearInterval(swarmTimer);
+    }
     downRequested = true;
     for (const wake of backoffs) {
       wake();
     }
-    await control.drain();
+    await Promise.all([control.drain(), dataplaneOps?.stop()]);
     const { failure, causeCode, failedTeardowns } = await stopSessions(registry.values(), teardownBoundMs);
     // The startup report of a start still settling its reconcile seeds is written before the logs close.
     const reportDeadline = Date.now() + timeoutMs;
@@ -1131,8 +1195,20 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
           result: await cleanRoomGuard.run(bound.sessionId, params, () => runVerifyClean({ ...cleanRoomDeps, workspace: bound.pinned, workspaceSessionId: bound.sessionId }, params)),
         };
       }
-      case "crew":
-        return { id, result: await runCrewRequest(crews, params) };
+      case "crew": {
+        const result = await runCrewRequest(crews, params);
+        if (result.op === "create") {
+          await announceCrew(result.crew.crewId, result.crew.holder.sessionId);
+        } else if (result.op === "handoff" && crewLedger !== undefined) {
+          try {
+            await releaseCrewClaims(crewLedger, result.receipt.crewId, result.receipt.fromSessionId);
+          } catch {
+            // The claims still lapse on their own deadlines.
+            logger.warn("crew.claims_unreleased", { crewId: result.receipt.crewId });
+          }
+        }
+        return { id, result };
+      }
       case "snapshot-boundary": {
         const target = resolveTarget(requireSelection(selection));
         controlAdmission.admit({ method: "snapshot-boundary", sessionId: target.sessionId, params });
@@ -1213,6 +1289,29 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
         const resolved = resolveTarget(requireSelection(selection));
         return runSessionBudgets(id, { stateDir }, resolved.sessionId, resolved.entry?.handle, params);
       }
+      case "dataplane": {
+        const resolved = resolveTarget(requireSelection(selection));
+        const entry = resolved.entry;
+        if (entry === null) {
+          throw makeRealmError("REALM_NOT_ACTIVE");
+        }
+        // Listing changes nothing, so it needs no fence; every other op does.
+        const op = isRecord(params) ? params["op"] : undefined;
+        if (op !== "exec-list" && op !== "service-list") {
+          controlAdmission.admit({ method: "dataplane", sessionId: resolved.sessionId, params });
+        }
+        return runDataplaneControl(
+          id,
+          {
+            sessionId: resolved.sessionId,
+            workspaceRoot: entry.pinned.realPath,
+            handle: entry.handle,
+            swarm,
+            ...(dataplaneOps === undefined ? {} : { daemonOps: (frame: unknown) => dataplaneOps.control(entry, frame) }),
+          },
+          params,
+        );
+      }
       case "egress-phase": {
         const resolved = resolveTarget(requireSelection(selection));
         if (resolved.entry === null) { throw makeRealmError("REALM_NOT_ACTIVE"); }
@@ -1243,7 +1342,7 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
       if (lock === "none" || method === "down" || parsed.selection === null) {
         return await run();
       }
-      const waitMs = Math.max(CONTROL_TIMEOUT_MS[method] - replyAllowanceMs, CONTROL_TIMEOUT_MS[method] / 2);
+      const waitMs = lockWaitMs(method, CONTROL_TIMEOUT_MS[method], replyAllowanceMs);
       return await access.run(parsed.selection.sessionId, lock, waitMs, run);
     } catch (error: unknown) {
       reportInternal(method, error);

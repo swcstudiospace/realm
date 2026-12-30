@@ -22,8 +22,12 @@ const ALLOW_ACTION = "SCMP_ACT_ALLOW";
 const CLONE_SYSCALL = "clone";
 const MASKED_EQ = "SCMP_CMP_MASKED_EQ";
 const EQUAL = "SCMP_CMP_EQ";
+const NOT_EQUAL = "SCMP_CMP_NE";
 // AF_UNIX, AF_INET, AF_INET6 and AF_NETLINK, the families the vendored profile allows.
 const SOCKET_FAMILIES: readonly unknown[] = [1, 2, 10, 16];
+// An AF_NETLINK rule must also leave out the audit protocol (9), named on argument 2.
+const AF_NETLINK = 16;
+const NETLINK_AUDIT = 9;
 // CLONE_NEWNS, NEWCGROUP, NEWUTS, NEWIPC, NEWUSER, NEWPID and NEWNET.
 const CLONE_NAMESPACE_MASK = 2114060288;
 
@@ -167,11 +171,13 @@ function socketFamiliesConfined(spec: unknown): boolean {
     if (!names.includes("socket")) {
       return true;
     }
-    const families = (Array.isArray(rule.args) ? (rule.args as readonly unknown[]) : []).filter(
-      (arg): arg is Readonly<Record<string, unknown>> => isRecord(arg) && arg.index === 0,
-    );
+    const args = (Array.isArray(rule.args) ? (rule.args as readonly unknown[]) : []).filter(isRecord);
+    const families = args.filter((arg) => arg.index === 0);
     const [family] = families;
-    return families.length === 1 && family?.op === EQUAL && SOCKET_FAMILIES.includes(family.value);
+    if (families.length !== 1 || family?.op !== EQUAL || !SOCKET_FAMILIES.includes(family.value)) {
+      return false;
+    }
+    return family.value !== AF_NETLINK || args.some((arg) => arg.index === 2 && arg.op === NOT_EQUAL && arg.value === NETLINK_AUDIT);
   });
 }
 

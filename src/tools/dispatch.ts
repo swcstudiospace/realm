@@ -80,16 +80,21 @@ import {
   type SkillsListValue,
 } from "../knowledge/local.js";
 import { searchSubstrateLessons, type SubstrateConfig } from "../knowledge/substrate.js";
+import type { EffectOutcome } from "../knowledge/compensation.js";
+import type { DataplaneGate, ExternalEffect } from "../knowledge/dataplane.js";
+import type { DataplaneRuntime } from "../knowledge/dataplane-runtime.js";
+import { observeCall, type ReceiptSink } from "../knowledge/receipts.js";
 import {
-  editWorkspaceFile,
+  currentSha256,
   listWorkspaceDir,
+  planEdit,
   readWorkspaceFile,
   writeWorkspaceFile,
   type WorkspaceDeps,
   type WriteOutcome,
 } from "./workspace.js";
-import { executeGitCall, type GitRunner, type GitValue } from "./git.js";
-import { admitUnder, grantRouteOf, routedWorkspaceOf, routeGitCall, type GrantRoute } from "./grant-route.js";
+import { executeGitCall, type GitRunner, type GitToolDeps, type GitValue } from "./git.js";
+import { admitUnder, dataplaneNameOf, grantRouteOf, routedWorkspaceOf, routeGitCall, runtimeUnder, type GrantRoute } from "./grant-route.js";
 import { execRefusalCode, waitLeavingConnecting } from "./state-wait.js";
 import { isPrincipal, isTenancy, SAFE_GRAPH_ID, type CallPrincipal } from "./call-context.js";
 import { admitGitCall, admitsPath } from "./phase-admit.js";
@@ -154,6 +159,12 @@ export interface ToolDispatcherDeps {
   // POLICY_DENIED (substrate not configured); the local source is unaffected. The config's
   // token never reaches an audit line: the knowledge calls audit no parameter summary.
   readonly substrate?: SubstrateConfig;
+  // The substrate data plane gates of writes, pushes and rollbacks. Absent unless the operator opted in.
+  readonly dataplane?: DataplaneGate;
+  // The live data plane of the session (epoch confinement and exec steering). Absent unless the operator opted in.
+  readonly runtime?: DataplaneRuntime;
+  // Told of every validated call, under a call_id that starts with its correlation id (CDP-158-05). Absent unless the operator opted in.
+  readonly receipts?: ReceiptSink;
   // The daemon-side git runner (P-SPE-26, ruling B): one constructed git argv in the bound
   // workspace, run host-side. Absent, the git tool refuses POLICY_DENIED (not configured).
   readonly runGit?: GitRunner;
@@ -201,8 +212,9 @@ export interface CheckpointListValue {
 // What a rollback call reports: the plan alone for a dry run, the receipt for an executed replay. A blocked
 // replay is a receipt (done, blockedAt, pending), never a refusal, exactly as executeRollback reports it.
 export type RollbackToolValue =
-  | { readonly dryRun: true; readonly plan: RollbackPlan }
-  | { readonly dryRun: false; readonly receipt: RollbackReceipt };
+  | { readonly dryRun: true; readonly plan: RollbackPlan; readonly externalEffects?: readonly ExternalEffect[] }
+  // compensated is null when substrate could not be asked: the effects stay journalled and uncompensated.
+  | { readonly dryRun: false; readonly receipt: RollbackReceipt; readonly externalEffects?: readonly ExternalEffect[]; readonly compensated?: readonly EffectOutcome[] | null };
 export type ToolOutcome =
   | { readonly outcome: "done"; readonly tool: "exec"; readonly value: OpenShellRunOutcome }
   | { readonly outcome: "done"; readonly tool: "run_code"; readonly value: OpenShellRunOutcome }
@@ -370,8 +382,9 @@ export class ToolDispatcher {
     const markAudited = (): void => {
       seen.audited = true;
     };
+    const receipt = observeCall(this.deps.receipts, this.deps.sessionId, tool, parsed.value, scope.correlationId);
     try {
-      return await this.#run(parsed.value, scope, markAudited, context?.lease);
+      return receipt.done(await this.#run(parsed.value, scope, markAudited, context?.lease));
     } catch (error: unknown) {
       if (error instanceof RealmError) {
         if (!seen.audited) {
@@ -393,8 +406,9 @@ export class ToolDispatcher {
             retryable: error.retryable,
           });
         }
-        return refused(tool, error.code, error.causeCode);
+        return receipt.done(refused(tool, error.code, error.causeCode));
       }
+      receipt.failed();
       throw error;
     }
   }
@@ -529,8 +543,35 @@ export class ToolDispatcher {
     if (this.deps.controller.snapshot().state === "connecting") {
       await waitLeavingConnecting(this.deps.controller.events, this.deps.policy.toolQueueMs);
     }
+    const runtime = this.deps.runtime;
+    const write = (): Promise<WriteOutcome> => this.#gatedWrite(params, workspace, lease);
+    const value = runtime === undefined ? await write() : await runtime.write(dataplaneNameOf(workspace.rootFact, params.path), write);
+    return { outcome: "done", tool: "write", value };
+  }
+
+  // A write through the data plane gate, when there is one. The state and phase refusals come first, as without it, so
+  // a refused call never reaches substrate. The call's lease is asked again immediately before the file changes.
+  async #gatedWrite(params: WriteParams, workspace: WorkspaceDeps, lease?: CallLease): Promise<WriteOutcome> {
+    const dataplane = this.deps.dataplane;
+    if (dataplane === undefined) {
+      lease?.recheck();
+      return writeWorkspaceFile(workspace, params);
+    }
+    const state = workspace.mutationGate();
+    if (state.outcome === "refused") {
+      throw makeRealmError(state.code);
+    }
+    workspace.admitPath?.(params.path);
+    lease?.recheck(); // A fenced-out caller is not admitted to substrate either.
+    const admitted = await dataplane.admitWrite(dataplaneNameOf(workspace.rootFact, params.path), currentSha256(workspace, params.path), params.content);
     lease?.recheck();
-    return { outcome: "done", tool: "write", value: writeWorkspaceFile(workspace, params) };
+    const written = writeWorkspaceFile(
+      workspace,
+      admitted.ifMatchSha256 === undefined || params.ifMatchSha256 !== undefined ? params : { ...params, ifMatchSha256: admitted.ifMatchSha256 },
+    );
+    const late = await admitted.committed();
+    const warnings = [written.warning, admitted.warning, late].filter((warning) => warning !== null);
+    return warnings.length === 0 ? written : { ...written, warning: warnings.join("; ") };
   }
 
   // An edit in connecting waits like a write (D-91). The outer pair names the edit call; the workspace
@@ -546,8 +587,9 @@ export class ToolDispatcher {
       null,
       workspace.rootFact === undefined ? scope : { ...scope, root: workspace.rootFact },
       () => {
-        lease?.recheck();
-        return Promise.resolve(editWorkspaceFile(workspace, params));
+        const runtime = this.deps.runtime;
+        const edit = (): Promise<WriteOutcome> => this.#gatedWrite(planEdit(workspace, params), workspace, lease);
+        return runtime === undefined ? edit() : runtime.write(dataplaneNameOf(workspace.rootFact, params.path), edit);
       },
       markAudited,
       params.path,
@@ -775,8 +817,10 @@ export class ToolDispatcher {
       async (): Promise<RollbackToolValue> => {
         const toSeq = this.#resolveRollbackToSeq(params);
         const plan = planRollback({ stateDir: this.deps.stateDir, sessionId: this.deps.sessionId, toSeq });
+        // Effects outside the workspace are listed before anything runs; the replay never undoes them.
+        const external = this.deps.dataplane === undefined ? {} : { externalEffects: await this.deps.dataplane.externalEffects(toSeq) };
         if (params.dryRun === true) {
-          return { dryRun: true, plan };
+          return { dryRun: true, plan, ...external };
         }
         lease?.recheck();
         const receipt = await executeRollback({
@@ -786,7 +830,8 @@ export class ToolDispatcher {
           planDigest: plan.digest,
           deps: this.#replayDeps(scope, markAudited, lease),
         });
-        return { dryRun: false, receipt };
+        const compensated = this.deps.dataplane === undefined ? {} : { compensated: await this.deps.dataplane.compensateEffects(toSeq).catch(() => null) };
+        return { dryRun: false, receipt, ...external, ...compensated };
       },
       markAudited,
     );
@@ -834,6 +879,7 @@ export class ToolDispatcher {
       admitGitCall(admitPath, routed.params);
     }
     const runGit = this.deps.runGit;
+    const runtime = this.deps.runtime;
     const value = await executeGitCall(
       {
         boundRoot: route?.root ?? this.deps.boundRoot,
@@ -848,12 +894,28 @@ export class ToolDispatcher {
               },
             }),
         ...(admitPath === undefined ? {} : { admitPath }),
+        ...(runtime === undefined ? {} : { runtime: route === undefined ? runtime : runtimeUnder(runtime, route.grant.id) }),
+        ...this.#pushJournal(),
         audited: (path, execute) =>
           this.#audited("git", null, route === undefined ? scope : { ...scope, root: route.grant.id }, execute, markAudited, path),
       },
       routed.params,
     );
     return { outcome: "done", tool: "git", value };
+  }
+
+  // The data plane's journal of a push, numbered after the newest checkpoint so a rollback past it meets it.
+  #pushJournal(): Pick<GitToolDeps, "journalPush"> {
+    const dataplane = this.deps.dataplane;
+    if (dataplane === undefined) {
+      return {};
+    }
+    return {
+      journalPush: (push) => {
+        const last = readCheckpointRecords(this.deps.stateDir, this.deps.sessionId).at(-1);
+        return dataplane.journalPush((last?.seq ?? 0) + 1, push);
+      },
+    };
   }
 
   // exec runs only while active, in both modes (D-89, D-109). The argv form and the shell form both
@@ -884,9 +946,10 @@ export class ToolDispatcher {
     }
     // The queue wait above may have outlived the lease the call was admitted under: ask again before anything runs.
     lease?.recheck();
-    return this.#audited(tool, summary, scope, () =>
-      withTimeout(this.#runBudgeted(workload, lease), TOOL_CALL_TIMEOUT_MS, "TOOL_TIMEOUT")
-    , markAudited);
+    const runtime = this.deps.runtime;
+    const run = (): Promise<OpenShellRunOutcome> =>
+      runtime === undefined ? this.#runBudgeted(workload, lease) : runtime.exec(workload, (marked) => this.#runBudgeted(marked, lease));
+    return this.#audited(tool, summary, scope, () => withTimeout(run(), TOOL_CALL_TIMEOUT_MS, "TOOL_TIMEOUT"), markAudited);
   }
 
   // One exec under the session's exec wall-clock budget, when the policy sets one (E15): the runner deadline, and so the

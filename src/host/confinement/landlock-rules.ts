@@ -59,11 +59,11 @@
 // (2026-12-29 gate diagnosis on the Texas kernel, ABI 8; bisection over the handled set
 // isolates IOCTL_DEV handling as the trigger). The ioctl grant reaches no other device:
 // /dev/null stays a plain RW grant, and an RW grant on /dev/tty itself still takes no
-// ioctl (the launcher tests pin both). Residual risk: a confined agent can write
-// arbitrary bytes (escape sequences included) to the user's terminal and issue terminal
-// ioctls on its own controlling terminal; TIOCSTI there is refused by the kernel's own
-// policy on this host (dev.tty.legacy_tiocsti=0), and Landlock does not cover the
-// terminal descriptors inherited from the session in any case.
+// ioctl (the launcher tests pin both). Keystroke injection is refused separately: the
+// launcher's seccomp filter answers TIOCSTI and TIOCLINUX with EPERM on every descriptor,
+// the ones inherited from the session included (Landlock never covered those), whatever
+// dev.tty.legacy_tiocsti says. Residual risk: a confined agent can write arbitrary bytes
+// (escape sequences included) to the user's terminal and issue its other terminal ioctls.
 //
 // Two caller-supplied agent directories extend the shape without widening it. agentBinDir is
 // the directory holding the agent command the session will exec: agent installs live outside
@@ -603,7 +603,7 @@ export function buildConfinementRules(input: ConfinementInput): ConfinementAvail
   const readWriteGrants = freezeDeduped([
     root,
     tmpDir,
-    "/dev/null",
+    ...WRITABLE_DEVICE_PATHS.filter((path) => path !== TERMINAL_DEVICE_PATH),
     ...(agentStateDir === undefined ? [] : [agentStateDir]),
     ...(museSshActiveDir === undefined ? [] : [museSshActiveDir]),
     ...grantedReadWrite,

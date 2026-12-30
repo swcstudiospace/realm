@@ -32,18 +32,23 @@ export function reporterFlags({ tapFile, annotate }) {
   return flags;
 }
 
-// Why a TAP report does not show that every test ran, or null when it does.
-/** @param {string} tap */
-export function notAllRun(tap) {
+// Why a TAP report does not show that every test ran, or null when it does. patterns are the files the run was given.
+/**
+ * @param {string} tap
+ * @param {string[]} patterns
+ */
+export function notAllRun(tap, patterns) {
   const directive = /^ *(?:not )?ok \d+ - (?:\\.|[^#\\\n])*# (?:SKIP|TODO)\b.*$/m.exec(tap);
   if (directive !== null) {
     return `a test or suite did not run: ${directive[0].trim()}`;
   }
   // node:test reports a file that registered no test as one passing test named after the file. A test that is only
-  // named like one is told apart by the file not existing.
-  const empty = [...tap.matchAll(/^ok \d+ - ((?:\\.|[^#\\\n])*\.test\.[cm]?js)$/gm)].find(([, name = ""]) =>
-    existsSync(name.replace(/\\(.)/g, "$1")),
-  );
+  // named like one is told apart by not being an existing file under the fixed part of any pattern of the run.
+  const roots = patterns.map((pattern) => resolve(pattern.split(/[*?{[]/)[0] ?? ""));
+  const empty = [...tap.matchAll(/^ok \d+ - ((?:\\.|[^#\\\n])*\.test\.[cm]?js)$/gm)].find(([, name = ""]) => {
+    const file = name.replace(/\\(.)/g, "$1");
+    return roots.some((root) => resolve(file).startsWith(root)) && existsSync(file);
+  });
   if (empty !== undefined) {
     return `a file ran no test: ${empty[0]}`;
   }
@@ -92,7 +97,10 @@ export function main(argv) {
       console.error(`run-tests: could not read the TAP report: ${error instanceof Error ? error.message : String(error)}`);
       return 1;
     }
-    const reason = notAllRun(tap);
+    const reason = notAllRun(
+      tap,
+      rest.filter((entry) => !entry.startsWith("--")),
+    );
     if (reason === null) {
       return 0;
     }

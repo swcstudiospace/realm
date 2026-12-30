@@ -54,7 +54,7 @@ export const ROLLBACK_FILE_MAX_BYTES = 8 * 1024 * 1024;
 
 // The quota of stored pre-image bytes per session. Past it, the oldest captures
 // evict first (metadata kept, bytes dropped, step unrestorable).
-const ROLLBACK_STORE_MAX_BYTES = 64 * 1024 * 1024;
+export const ROLLBACK_STORE_MAX_BYTES = 64 * 1024 * 1024;
 
 // The most captures kept per session, stored or not, so the per-write scan stays bounded. It stays well above the
 // replay's 100-step cap: only the newest captures can be replay steps, and a longer range must still refuse.
@@ -302,7 +302,8 @@ export function readPreImageBytes(stateDir: string, sessionId: string, correlati
   }
   assertNotSymlink(file);
   try {
-    return readFileSync(file);
+    // A file over the per-file cap is not one this store captured, so it is never read into memory.
+    return statSync(file).size > ROLLBACK_FILE_MAX_BYTES ? null : readFileSync(file);
   } catch {
     return null;
   }

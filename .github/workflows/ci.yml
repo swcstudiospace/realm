@@ -180,6 +180,12 @@ jobs:
           set -euo pipefail
           npm audit --prefix site --audit-level=high
 
+      # The reviewer CLI that muse-review.yml installs from its own lockfile.
+      - name: Audit the reviewer CLI lockfile
+        run: |
+          set -euo pipefail
+          npm audit --prefix .github/tools/qwen-cli --package-lock-only --audit-level=high
+
   # Fails a pull request that adds a dependency with a known high or critical advisory, in any manifest.
   dependency-review:
     name: Dependency review

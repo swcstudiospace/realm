@@ -108,7 +108,8 @@ function harness(t: TestContext, ceiling: DirectoryGrantCeilingPolicy = CEILING)
         },
         newId: () => {
           nextId += 1;
-          return `dg-${String(nextId).padStart(12, "0")}`;
+          // The counter leads, so the ids differ inside the 8 characters a path names a grant by.
+          return `dg-${String(nextId).padStart(5, "0")}0000000`;
         },
         correlationId: () => `corr-${String(audits.length)}`,
         ...overrides,
@@ -175,6 +176,22 @@ void test("add refuses the protected lattice, a duplicate, the ceiling, a standi
   // Every refusal is an audit pair whose end line carries the refusal code.
   const ends = h.audits.filter((line) => line.phase === "result");
   assert.ok(ends.some((line) => line.tool === "grant-dir.grant.end" && line.outcome === "POLICY_DENIED"));
+});
+
+void test("an id whose first 8 characters another grant already has is drawn again", (t) => {
+  const h = harness(t);
+  const ids = ["dg-aaaaa1111111", "dg-aaaaa2222222", "dg-bbbbb3333333"];
+  const service = h.make({ newId: () => ids.shift() ?? "" });
+  const first = service.add(SESSION, h.workspace, { path: h.other, reason: "r" });
+  const second = service.add(SESSION, h.workspace, { path: h.third, reason: "r" });
+  assert.deepEqual([first.id, second.id], ["dg-aaaaa1111111", "dg-bbbbb3333333"]);
+});
+
+void test("a newId that keeps repeating a prefix fails instead of spinning", (t) => {
+  const h = harness(t);
+  const service = h.make({ newId: () => "dg-aaaaa1111111" });
+  service.add(SESSION, h.workspace, { path: h.other, reason: "r" });
+  assert.equal(codeOf(() => service.add(SESSION, h.workspace, { path: h.third, reason: "r" })), "INTERNAL_ERROR");
 });
 
 void test("the ceiling count refuses the grant past maxGrantsPerSession", (t) => {
@@ -293,6 +310,80 @@ void test("a failed undo write is contained and logged, and never masks the audi
     restarted.activeFor(SESSION, h.workspace).map((record) => record.path),
     [h.other],
     "a restart does not bring the refused grant back",
+  );
+});
+
+void test("a revocation whose write replaces the file and then fails still ends the grant in memory", (t) => {
+  const h = harness(t);
+  const record = add(h, h.other);
+  const originalSave = h.store.save.bind(h.store);
+  h.store.save = (sessionId: string, records: readonly DirectoryGrant[]): void => {
+    originalSave(sessionId, records);
+    throw new Error("directory not synced");
+  };
+  t.after(() => {
+    h.store.save = originalSave;
+  });
+  assert.throws(() => h.service.revoke(SESSION, record.id), (error: unknown) => error instanceof Error && error.message === "directory not synced");
+  assert.deepEqual(h.service.activeFor(SESSION, h.workspace), []);
+});
+
+void test("a revocation whose write fails before the file is replaced leaves the grant live, and a retry ends it", (t) => {
+  const h = harness(t);
+  const record = add(h, h.other);
+  const originalSave = h.store.save.bind(h.store);
+  h.store.save = (): void => {
+    throw new Error("disk full");
+  };
+  t.after(() => {
+    h.store.save = originalSave;
+  });
+  assert.throws(() => h.service.revoke(SESSION, record.id), (error: unknown) => error instanceof Error && error.message === "disk full");
+  assert.deepEqual(
+    h.service.activeFor(SESSION, h.workspace).map((entry) => entry.id),
+    [record.id],
+  );
+  h.store.save = originalSave;
+  h.service.revoke(SESSION, record.id);
+  assert.deepEqual(h.service.activeFor(SESSION, h.workspace), []);
+});
+
+void test("a TTL above the ceiling is refused with its audit pair", (t) => {
+  const h = harness(t);
+  assert.equal(codeOf(() => add(h, h.other, { lifetime: { kind: "ttl", ttlSeconds: 86_401 } })), "POLICY_DENIED");
+  assert.deepEqual(
+    h.audits.map((line) => [line.tool, line.outcome]),
+    [
+      ["grant-dir.grant.begin", "ok"],
+      ["grant-dir.grant.end", "POLICY_DENIED"],
+    ],
+  );
+});
+
+void test("a grant left active on disk by a failed write and a failed undo is shown, so the owner can revoke it", (t) => {
+  const h = harness(t);
+  const originalSave = h.store.save.bind(h.store);
+  let saves = 0;
+  h.store.save = (sessionId: string, records: readonly DirectoryGrant[]): void => {
+    saves += 1;
+    // The expired form is written, the activating write lands and then fails, and the undo write fails.
+    if (saves === 2) {
+      originalSave(sessionId, records);
+      throw new Error("directory not synced");
+    }
+    if (saves > 2) {
+      throw new Error("disk full");
+    }
+    originalSave(sessionId, records);
+  };
+  t.after(() => {
+    h.store.save = originalSave;
+  });
+  assert.throws(() => add(h, h.other), (error: unknown) => error instanceof Error && error.message === "directory not synced");
+  h.store.save = originalSave;
+  assert.deepEqual(
+    h.service.list(SESSION).map((record) => [record.path, record.state]),
+    [[h.other, "active"]],
   );
 });
 

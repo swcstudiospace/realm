@@ -11,12 +11,16 @@ const SCRIPT = fileURLToPath(new URL("./run-tests.mjs", import.meta.url));
 /**
  * @param {string} body
  * @param {string[]} flags
+ * @param {string} [beside] a file written next to the suite that the run is not given
  */
-function runSuite(body, flags) {
+function runSuite(body, flags, beside) {
   const dir = mkdtempSync(join(tmpdir(), "run-tests-test-"));
   try {
     const file = join(dir, "sample.test.mjs");
     writeFileSync(file, `import { describe, test } from "node:test";\n${body}\n`);
+    if (beside !== undefined) {
+      writeFileSync(join(dir, beside), "");
+    }
     const env = { ...process.env, GITHUB_ACTIONS: "true", REALM_TEST_RESULTS_DIR: join(dir, "results") };
     const result = spawnSync(process.execPath, [SCRIPT, ...flags, "sample", file], { cwd: dir, env, encoding: "utf8" });
     const tapFile = join(dir, "results", "sample.tap");
@@ -50,6 +54,11 @@ test("--require-all-run passes when every test ran, and a skip is allowed withou
   assert.equal(runSuite('test("mentions # SKIP in its name", () => {});', ["--require-all-run"]).status, 0);
   assert.equal(runSuite('test("handles report.test.js", () => {});', ["--require-all-run"]).status, 0);
   assert.equal(runSuite('test("gated", { skip: "no runtime" }, () => {});', []).status, 0);
+});
+
+test("--require-all-run does not take a test named after another existing file for an empty file", () => {
+  const result = runSuite('test("other.test.mjs", () => {});', ["--require-all-run"], "other.test.mjs");
+  assert.equal(result.status, 0, result.stderr);
 });
 
 test("--require-all-run exits 1 without a stack trace when the TAP report cannot be read", () => {

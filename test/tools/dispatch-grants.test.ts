@@ -15,6 +15,7 @@ import { readPreImage } from "../../src/rollback/store.js";
 import type { ToolOutcome } from "../../src/tools/dispatch.js";
 import { makeRealmError } from "../../src/core/errors.js";
 import type { PinnedRoot } from "../../src/fs/root.js";
+import { dataplaneNameOf, runtimeUnder } from "../../src/tools/grant-route.js";
 import { makeHarness, SESSION, type Harness } from "../support/fake-tools.js";
 
 const RO_ID = "dg-111111111111";
@@ -251,4 +252,16 @@ void test("a write through a grant captures no pre-image, so rollback cannot tak
     .map((line) => readPreImage(h.stateDir, SESSION, String(line.correlationId))?.path);
   assert.deepEqual(captured, [undefined, "own.txt"]);
   assert.equal(readFileSync(join(rwDir, "shared.txt"), "utf8"), "changed through the grant");
+});
+
+void test("the data plane knows a granted file by its grants/<id> name, never as the workspace file of the same path", async () => {
+  assert.equal(dataplaneNameOf(undefined, "src/a.ts"), "src/a.ts");
+  assert.equal(dataplaneNameOf(RW_ID, "src/a.ts"), `${RW_PREFIX}/src/a.ts`);
+  const listed: string[] = [];
+  const runtime = runtimeUnder(
+    { mutate: (run) => run(async (changes) => { listed.push(...(await changes())); }) },
+    RW_ID,
+  );
+  await runtime.mutate((rewrite) => rewrite(() => Promise.resolve(["src/a.ts", "b.txt"])));
+  assert.deepEqual(listed, [`${RW_PREFIX}/src/a.ts`, `${RW_PREFIX}/b.txt`]);
 });

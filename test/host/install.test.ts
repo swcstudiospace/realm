@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, 
 import { join } from "node:path";
 import { appendAudit, type AuditEntryInput } from "../../src/audit/log.js";
 import { checkAuditFile } from "../../src/audit/chain.js";
-import { RealmError } from "../../src/core/errors.js";
+import { makeRealmError, RealmError } from "../../src/core/errors.js";
 import type { HostAuditFn } from "../../src/host/host-audit.js";
 import {
   applyHostOperation,
@@ -324,6 +324,29 @@ void test("an upgrade that changes nothing puts the earlier receipt back", async
   });
   await assert.rejects(run(r, "install", UPGRADED_VALUE, false, failing), (error: unknown) => code(error) === "WRITE_NOT_ATOMIC");
   assert.equal(readFileSync(receiptPath(r.host.stateDir, "claude"), "utf8"), installed);
+});
+
+void test("a receipt that cannot be put back keeps the upgrade's own failure", async (t) => {
+  const r = rig(t);
+  await run(r, "install", fixtureRecipe("json-merge"));
+  const failing = makeCtx(r.host, r.log, {
+    stageHook: (stage) => {
+      if (stage === "after-pending-receipt") {
+        writeFileSync(receiptPath(r.host.stateDir, "claude"), "{}");
+        throw makeRealmError("PATH_ESCAPE");
+      }
+    },
+  });
+  await assert.rejects(run(r, "install", UPGRADED_VALUE, false, failing), (error: unknown) => code(error) === "PATH_ESCAPE");
+});
+
+void test("a trimmed copy of a value Realm never wrote is refused, although a receipt names another", async (t) => {
+  const r = rig(t);
+  await run(r, "install", fixtureRecipe("json-merge"));
+  const trimmed = `${JSON.stringify({ mcpServers: { realm: { command: "realm", args: ["mcp", "--upgraded"] } } })}\n`;
+  writeFileSync(join(r.host.configHome, "settings.json"), trimmed);
+  await assert.rejects(run(r, "install", UPGRADED_VALUE), refusedWith("foreign-content", "POLICY_DENIED"));
+  assert.equal(readFileSync(join(r.host.configHome, "settings.json"), "utf8"), trimmed);
 });
 
 void test("a target that can no longer be observed keeps the upgrade's own failure", async (t) => {

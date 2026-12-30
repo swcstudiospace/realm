@@ -44,10 +44,10 @@ import type { GateOutcome } from "../lifecycle/mutation-gate.js";
 import { withTimeout } from "../core/timeout.js";
 import { newCorrelationId } from "../observe/ids.js";
 import type { ToolOutcome } from "../tools/dispatch.js";
-import { readPreImage, readPreImageBytes, ROLLBACK_FILE_MAX_BYTES } from "./store.js";
+import { readPreImage, readPreImageBytes, ROLLBACK_FILE_MAX_BYTES, ROLLBACK_STORE_MAX_BYTES } from "./store.js";
 
 // call bound; this is the replay's backstop so a wedged step cannot stall the run.
-const REPLAY_STEP_TIMEOUT_MS = 60_000;
+export const REPLAY_STEP_TIMEOUT_MS = 60_000;
 
 // The most executable steps one confirmed replay runs. Past it the plan refuses
 // with ROLLBACK_REFUSED and names the cap, so the operator narrows toSeq: an
@@ -452,8 +452,10 @@ export async function executeRollback(input: ExecuteInput): Promise<RollbackRece
     reason: "pre-image unreadable at execute time",
   });
   // Every restore's bytes are read before the first mutation: each restore captures its own pre-image, and a store at
-  // quota evicts the oldest captures first, which newest-first replay needs last. The store quota bounds the memory.
+  // quota evicts the oldest captures first, which newest-first replay needs last. What is held is capped at the store
+  // quota, so a store that was filled from outside cannot make the daemon hold more.
   const preImages = new Map<number, Buffer>();
+  let heldBytes = 0;
   for (const step of plan.steps) {
     if (step.kind !== "restore") {
       continue;
@@ -462,6 +464,10 @@ export async function executeRollback(input: ExecuteInput): Promise<RollbackRece
       const bytes = readPreImageBytes(input.stateDir, input.sessionId, step.correlationId);
       if (bytes === null) {
         return fail(unreadable(step));
+      }
+      heldBytes += bytes.length;
+      if (heldBytes > ROLLBACK_STORE_MAX_BYTES) {
+        return fail({ ...unreadable(step), reason: "pre-images exceed the store quota" });
       }
       preImages.set(step.seq, bytes);
     } catch (error: unknown) {

@@ -354,7 +354,7 @@ async function runIsolated(argv: readonly string[], workspaceDir: string, source
     const hostConfigPath = join(repository.commonDir, "host-config");
     await writeFile(hostConfigPath, host.text, { mode: 0o600 });
     const gitEnv = { ...repositoryEnv, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: hostConfigPath, GIT_NO_LAZY_FETCH: "1" };
-    const network = argv[0] === "fetch" || argv[0] === "push";
+    const network = argv[0] === "fetch" || argv[0] === "push" || argv[0] === "ls-remote";
     const grants = { network, writable: repository.writable, hostFiles: host.files };
     // commit-graph files are one more workspace-held parser fetch and push would feed with those grants.
     const args = [...SAFE_GIT_CONFIG, ...(network ? ["-c", "core.commitGraph=false"] : []), ...argv];

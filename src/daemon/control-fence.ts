@@ -30,7 +30,7 @@ import type { LeaseService } from "./lease-service.js";
 import type { SwitchReceiptCheck } from "./switch-receipt.js";
 
 // The control methods this module guards.
-export type GuardedControlMethod = "egress-phase" | "snapshot-boundary" | "verify-clean";
+export type GuardedControlMethod = "egress-phase" | "snapshot-boundary" | "verify-clean" | "dataplane";
 
 export interface ControlAdmissionDeps {
   readonly stateDir: string;
@@ -60,6 +60,9 @@ function standInTool(method: GuardedControlMethod): Readonly<Record<string, obje
       return { checkpoint_create: {} };
     case "verify-clean":
       return { run_code: {} };
+    // It steers a running command or declares one to run.
+    case "dataplane":
+      return { exec: {} };
   }
 }
 

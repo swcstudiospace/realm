@@ -42,6 +42,7 @@ import {
   assertGrantable,
   directoryGrantCeilingOf,
   directoryGrantDigest,
+  grantIdPrefix,
   grantStatusAt,
   parseDirectoryGrantScope,
   parseGrantReason,
@@ -114,6 +115,9 @@ export interface DirectoryGrantStatusView {
   readonly finished: number;
 }
 
+// How often a grant id is drawn before a repeating source is reported.
+const ID_DRAWS = 32;
+
 export class DirectoryGrants {
   readonly #options: DirectoryGrantsOptions;
   readonly #store: DirectoryGrantStore;
@@ -129,6 +133,20 @@ export class DirectoryGrants {
     this.#timer = options.timer ?? systemTimer;
     this.#newId = options.newId ?? ((): string => `dg-${randomBytes(6).toString("hex")}`);
     this.#correlationId = options.correlationId ?? newCorrelationId;
+  }
+
+  // A path names a grant by the first characters of its id (grantIdPrefix), so no two records of a session share them:
+  // a shared prefix would route to neither grant and give both the same mount destination.
+  #freshId(records: readonly DirectoryGrant[]): string {
+    const taken = new Set(records.map((record) => grantIdPrefix(record.id)));
+    // Bounded, so a source that keeps repeating itself is an error and not a hang.
+    for (let attempt = 0; attempt < ID_DRAWS; attempt += 1) {
+      const id = this.#newId();
+      if (!taken.has(grantIdPrefix(id))) {
+        return id;
+      }
+    }
+    throw makeRealmError("INTERNAL_ERROR");
   }
 
   // The ceiling in force (the policy's directoryGrantCeiling key, as read at daemon start).
@@ -208,16 +226,18 @@ export class DirectoryGrants {
     // Redaction can lengthen a text, so the stored reason is cut back to the bound a stored record must keep.
     const reason = redactString(parseGrantReason(input.reason)).slice(0, MAX_REASON_CHARS);
     const nowMs = this.#nowMs();
+    // Only the shape of a TTL is judged here: assertGrantable below judges the ceiling, so that refusal has its audit pair.
+    const unbounded = { ...this.#options.ceiling, maxTtlSeconds: Number.MAX_SAFE_INTEGER };
     const lifetime: DirectoryGrantLifetime =
       input.lifetime === undefined || input.lifetime.kind === "session"
         ? { kind: "session", expiresAt: nowMs + this.#options.ceiling.maxTtlSeconds * 1000 }
         : input.lifetime.kind === "standing"
           ? { kind: "standing" }
-          : { kind: "ttl", expiresAt: nowMs + parseGrantTtlSeconds(input.lifetime.ttlSeconds, this.#options.ceiling) * 1000 };
+          : { kind: "ttl", expiresAt: nowMs + parseGrantTtlSeconds(input.lifetime.ttlSeconds, unbounded) * 1000 };
     this.sweep(sessionId);
     const previous = this.#records(sessionId);
     const record: DirectoryGrant = {
-      id: this.#newId(),
+      id: this.#freshId(previous),
       sessionId,
       path: pinned.realPath,
       dev: pinned.dev,
@@ -425,7 +445,16 @@ export class DirectoryGrants {
     previous: readonly DirectoryGrant[],
   ): void {
     const apply = (): void => {
-      this.#store.save(sessionId, next);
+      try {
+        this.#store.save(sessionId, next);
+      } catch (error: unknown) {
+        // A failed revocation may or may not have replaced the file: the list is forgotten, so the next read takes what
+        // the disk holds and a retry sees it. An expiry is judged by the clock at every use, so it needs no such step.
+        if (event === "revoke") {
+          this.#cache.delete(sessionId);
+        }
+        throw error;
+      }
       this.#cache.set(sessionId, next);
     };
     this.#pair(
@@ -441,10 +470,12 @@ export class DirectoryGrants {
         try {
           this.#store.save(sessionId, previous);
         } catch (error: unknown) {
-          // Disk still holds the new list. A refused grant is on disk as expired and memory keeps
-          // the previous list (the next write drops it from disk); a revocation or expiry
-          // narrows, so memory keeps it. #pair logs the undo failure.
-          if (event !== "grant") {
+          // Disk still holds the new list, and the sandbox binding and ssh-session read it from there. A revocation or
+          // expiry narrows, so memory keeps it. A refused grant may be on disk as expired or as active, so memory forgets
+          // the list and the next read shows the owner what the disk holds, to revoke. #pair logs the undo failure.
+          if (event === "grant") {
+            this.#cache.delete(sessionId);
+          } else {
             this.#cache.set(sessionId, next);
           }
           throw error;

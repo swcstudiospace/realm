@@ -117,6 +117,13 @@ A policy that has no `mode` key, or no policy file at all, used to load as `advi
   parent of the approved workspace is refused, because the sandbox would reach
   sibling directories the policy never approved: pin the project directory,
   not its parent. A path that cannot be resolved is refused the same way.
+- **Bind-mounted aliases:** when a path the `realm` CLI is given (`--workspace`
+  or its working directory) lies under a second mount of `config.json`'s
+  `workspaceRoot`, the CLI spells it through `workspaceRoot` before it does
+  anything else (`spellThroughAnchor`, `src/fs/root.ts`): the same directory by
+  device and inode is one workspace with one session. This renames a path and
+  widens nothing; `realm ssh-session`, `checkpoint` and `reset`, and the Omp
+  extension, still take the path as given.
 - **Breadth (residual R7):** the loader accepts any absolute directory, including the filesystem root `/`. A root of `/` places every host path inside a policy root, so the bind check no longer narrows the workspace. Keep each root as narrow as the project needs. No breadth refusal is implemented; the Phase 7 security review records R7 as an open residual (`.planning/milestones/v1.0-phases/07-policy-reference-and-security-review/07-SECURITY-REVIEW.md`, section 6).
 - **Enforced by:**
   - Startup bind: `createRealmHandle` (`src/realm/compose.ts`) calls
@@ -413,6 +420,9 @@ These are constants, not policy keys.
   the call once more (nothing had run). Under `auth: "siws"` a session holds
   one record per host instead: a signed attach supersedes every client's
   earlier token, so re-attaching revokes a token that leaked.
+- **A leaked token under label auth:** a re-attach by another client leaves it valid until it expires (`ttlSeconds`,
+  an hour by default). `realm host token rotate --revoke-previous` revokes every token at once; restart running hosts
+  afterwards.
 - **Renewal:** the client renews 120 seconds before expiry and keeps using the
   held token, for as long as it is valid, if the renewal fails.
 - **Audit bound:** attach lines and refusal lines are bounded separately per

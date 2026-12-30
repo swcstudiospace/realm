@@ -482,6 +482,26 @@ function lookup(doc: Record<string, unknown>, keyPath: readonly string[]): PathL
 }
 
 
+// The members a host rewrite is known to drop from an entry Realm wrote. A missing member of any other name (an `env`,
+// say) changes what the entry does, so such a copy is the owner's.
+const TRIMMED_DROPPABLE_KEYS: readonly string[] = ["type", "required"];
+
+// True when `found` is an entry Realm wrote with such members taken out: the same command and arguments, and nothing
+// Realm would not have written. A host or another tool can rewrite its settings file and drop `required`, which leaves
+// the entry weaker and, without this, beyond repair: rewriting it loses nothing of the owner's.
+function isTrimmedCopy(found: unknown, value: unknown): boolean {
+  if (!isPlainObject(found) || !isPlainObject(value)) {
+    return false;
+  }
+  const same = (key: string): boolean => Object.hasOwn(value, key) && canonicalJson(found[key]) === canonicalJson(value[key]);
+  return (
+    Object.hasOwn(found, "command") &&
+    Object.hasOwn(found, "args") &&
+    Object.keys(found).every(same) &&
+    Object.keys(value).every((key) => Object.hasOwn(found, key) || TRIMMED_DROPPABLE_KEYS.includes(key))
+  );
+}
+
 function planJsonInstall(recipe: JsonMergeShape, state: PlanState): RecipePlan {
   const file = requireRelPath(recipe.file);
   validateKeyPath(recipe.keyPath);
@@ -531,7 +551,8 @@ function planJsonInstall(recipe: JsonMergeShape, state: PlanState): RecipePlan {
         entries: prior !== undefined && owned(existing) ? [prior] : [],
       };
     }
-    if (!owned(existing)) {
+    // A trimmed copy is only Realm's when the receipt shows it wrote this very value in full.
+    if (!owned(existing) && !(prior?.ownedSha256 === desiredHash && isTrimmedCopy(cursor[last], recipe.value))) {
       return refuse("foreign-content");
     }
   }
