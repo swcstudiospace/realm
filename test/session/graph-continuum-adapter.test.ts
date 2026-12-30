@@ -158,6 +158,7 @@ void test("the adapter is inert unless REALM_CONTINUUM_ADAPTER is exactly '1'", 
 });
 
 void test("an adapter nobody initialised: mirrorGraphTransition is a no-op refusal and never throws", () => {
+  assert.equal(initContinuumAdapter({}), false);
   const results = mirrorGraphTransition({
     seq: 1,
     graphId: "g-disabled",

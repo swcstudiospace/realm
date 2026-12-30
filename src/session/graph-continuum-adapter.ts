@@ -161,6 +161,8 @@ const esc = (value: string): string => value.replace(/\\/g, "\\\\").replace(/'/g
 let environment: EnvironmentLike = {};
 
 // The only inherited variables bendsql and the publisher receive: what they need to start and find their own files.
+// PYTHONPATH and VIRTUAL_ENV point Python at packages installed outside the system path, so they decide what the
+// publisher runs. They are passed because the environment comes from the operator who switched the mirror on.
 const CHILD_ENV_NAMES = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "XDG_CONFIG_HOME", "PYTHONPATH", "VIRTUAL_ENV", "CONTINUUM_NATS_TOKEN_FILE"];
 
 function childEnv(extra: Readonly<Record<string, string>>): Record<string, string> {
