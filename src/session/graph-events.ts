@@ -162,10 +162,9 @@ export function appendEvent(stateDir: string, graphId: string, input: GraphEvent
     throw makeRealmError("SCHEMA_INVALID");
   }
   appendLine(file, text, prior);
-  // Continuum mirror (Graph Phase Continuum Wave 5, strangler seam). Note:
-  // the env flag is read inside the adapter module (REALM_CONTINUUM_ADAPTER),
-  // which preserves this module's own no-env property as far as the hook
-  // allows. Mirror failures never throw into the log.
+  // Continuum mirror (Graph Phase Continuum Wave 5, strangler seam). The
+  // adapter is off until a caller hands it an environment that enables it
+  // (initContinuumAdapter). Mirror failures never throw into the log.
   try {
     mirrorGraphTransition(event);
   } catch {

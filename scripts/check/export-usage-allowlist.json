@@ -1548,9 +1548,84 @@
       "reason": "The continuum node API (docs/continuum.md): the Realm flows that call it are wired separately; referenced by the ledger tests and scripts/continuum until then"
     },
     {
-      "file": "src/session/graph-states.ts",
-      "name": "isLegalTransition",
-      "reason": "D-1306 test-only seam: the worktree transition table, checked by the graph-states and conformance tests"
+      "file": "src/session/graph-continuum-adapter.ts",
+      "name": "ContinuumEvent",
+      "reason": "D-1306 seam of the opt-in continuum mirror (PR 487): the kernel event vocabulary the proof driver and tests speak"
+    },
+    {
+      "file": "src/session/graph-continuum-adapter.ts",
+      "name": "MirrorResult",
+      "reason": "D-1306 seam of the opt-in continuum mirror (PR 487): the mirror's result shape, read by the proof driver"
+    },
+    {
+      "file": "src/session/graph-continuum-adapter.ts",
+      "name": "kernelStateFor",
+      "reason": "D-1306 seam of the opt-in continuum mirror (PR 487): the adapter-spec state map, pinned by tests"
+    },
+    {
+      "file": "src/session/graph-continuum-adapter.ts",
+      "name": "sanitiseSegment",
+      "reason": "D-1306 seam of the opt-in continuum mirror (PR 487): node identity rule, pinned by tests"
+    },
+    {
+      "file": "src/session/graph-continuum-adapter.ts",
+      "name": "deriveNodeId",
+      "reason": "D-1306 seam of the opt-in continuum mirror (PR 487): node identity, used by the proof driver and tests"
+    },
+    {
+      "file": "src/session/graph-continuum-adapter.ts",
+      "name": "isEnabled",
+      "reason": "D-1306 seam of the opt-in continuum mirror (PR 487): the strangler seam switch, checked by the proof driver and tests"
+    },
+    {
+      "file": "src/session/graph-continuum-adapter.ts",
+      "name": "MappingPlan",
+      "reason": "D-1306 seam of the opt-in continuum mirror (PR 487): the pure planner's result, pinned by tests"
+    },
+    {
+      "file": "src/session/graph-continuum-adapter.ts",
+      "name": "planKernelEvents",
+      "reason": "D-1306 seam of the opt-in continuum mirror (PR 487): the pure planner, proved over every legal transition by tests"
+    },
+    {
+      "file": "src/session/graph-continuum-adapter.ts",
+      "name": "initContinuumAdapter",
+      "reason": "D-1306 seam of the opt-in continuum mirror (PR 487): where a caller hands over its environment; only the proof driver does so today"
+    },
+    {
+      "file": "src/session/graph-continuum-adapter.ts",
+      "name": "mirrorEvent",
+      "reason": "D-1306 seam of the opt-in continuum mirror (PR 487): the per-node driver, exercised end to end by tests"
+    },
+    {
+      "file": "src/session/graph-continuum-adapter.ts",
+      "name": "driveEvent",
+      "reason": "D-1306 seam of the opt-in continuum mirror (PR 487): raw kernel events for the proof driver"
+    },
+    {
+      "file": "src/session/graph-continuum-adapter.ts",
+      "name": "nodeState",
+      "reason": "D-1306 seam of the opt-in continuum mirror (PR 487): node snapshot read by the proof driver"
+    },
+    {
+      "file": "src/session/graph-continuum-adapter.ts",
+      "name": "board",
+      "reason": "D-1306 seam of the opt-in continuum mirror (PR 487): operator view of held and gated nodes; no caller yet"
+    },
+    {
+      "file": "src/session/graph-continuum-adapter.ts",
+      "name": "flushOutbox",
+      "reason": "D-1306 seam of the opt-in continuum mirror (PR 487): operator retry of queued mirror writes; no caller yet"
+    },
+    {
+      "file": "src/session/graph-events.ts",
+      "name": "appendEvent",
+      "reason": "D-1306 seam (PR 487): the worktree event log's writer; only the proof driver and tests call it today"
+    },
+    {
+      "file": "src/session/graph-events.ts",
+      "name": "readLoopContext",
+      "reason": "D-1306 seam (PR 487): the read model of the worktree event log; no caller yet"
     },
     {
       "file": "src/audit/anchor-publish.ts",

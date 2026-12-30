@@ -34,8 +34,11 @@
  *     detail citing graphId, worktreeId, per-worktree seq and cause) first
  *     and LANDs with `ledger://receipts/<id>`.
  *
- * Strangler seam: everything is inert unless env
- * `REALM_CONTINUUM_ADAPTER` is exactly "1" (see {@link isEnabled}). Mirror
+ * Strangler seam: everything is inert until a caller hands an environment to
+ * {@link initContinuumAdapter} in which `REALM_CONTINUUM_ADAPTER` is exactly
+ * "1" (see {@link isEnabled}). This module never reads the process
+ * environment itself, and the programs it runs (bendsql and the publisher)
+ * get only the variables named in CHILD_ENV_NAMES. Mirror
  * failures NEVER throw into callers: they are appended to the
  * store-and-forward outbox (env `CONTINUUM_OUTBOX`, or a temp-dir default)
  * and warned on the console; `flushOutbox()` retries them.
@@ -50,6 +53,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
+import type { EnvironmentLike } from "./paths.js";
 import type { GraphEvent } from "./graph-events.js";
 import type { GraphState } from "./graph-states.js";
 
@@ -124,7 +128,7 @@ export const GRAPH_STATES: readonly GraphState[] = [
 ];
 
 /** The adapter-spec state map (kernel/adapters/realm.md): Realm -> kernel. */
-export const STATE_MAP: Readonly<Record<GraphState, string>> = Object.freeze({
+const STATE_MAP: Readonly<Record<GraphState, string>> = Object.freeze({
   queued: "proposed",
   running: "active",
   waiting: "held",
@@ -153,9 +157,24 @@ export function deriveNodeId(graphId: string, worktreeId: string): string {
 const now = (): string => new Date().toISOString();
 const esc = (value: string): string => value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
 
+// The environment the caller of initContinuumAdapter handed over; empty until then, so the adapter is off.
+let environment: EnvironmentLike = {};
+
+// The only inherited variables bendsql and the publisher receive: what they need to start and find their own files.
+const CHILD_ENV_NAMES = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "XDG_CONFIG_HOME", "PYTHONPATH", "VIRTUAL_ENV", "CONTINUUM_NATS_TOKEN_FILE"];
+
+function childEnv(extra: Readonly<Record<string, string>>): Record<string, string> {
+  const selected: Record<string, string> = {};
+  for (const name of CHILD_ENV_NAMES) {
+    const value = environment[name];
+    if (value !== undefined) selected[name] = value;
+  }
+  return { ...selected, ...extra };
+}
+
 /** Whether the adapter is switched on by env (strangler seam): exactly "1". */
-export function isEnabled(env: Record<string, string | undefined> = process.env): boolean {
-  return env.REALM_CONTINUUM_ADAPTER === "1";
+export function isEnabled(env: EnvironmentLike = environment): boolean {
+  return env["REALM_CONTINUUM_ADAPTER"] === "1";
 }
 
 // ---------------------------------------------------------------------------
@@ -285,34 +304,41 @@ function siblingFile(name: string): string {
 }
 
 function defaultConfig(): AdapterConfig {
-  const env = process.env;
-  const home = homedir();
+  const env = environment;
+  const home = env["HOME"] ?? homedir();
   return {
     // Under the user's own directory: a fixed name in the shared temp directory could be pre-planted by another user.
-    outboxPath: env.CONTINUUM_OUTBOX ?? join(home, ".continuum", "realm-continuum-outbox.jsonl"),
-    bendsql: env.CONTINUUM_BENDSQL ?? "bendsql",
-    passFile: env.CONTINUUM_PASS_FILE ?? join(home, ".continuum/databend-omega.pass"),
-    python: env.CONTINUUM_PYTHON ?? "python3",
-    natsUrl: env.CONTINUUM_NATS_URL ?? "nats://127.0.0.1:4422",
+    outboxPath: env["CONTINUUM_OUTBOX"] ?? join(home, ".continuum", "realm-continuum-outbox.jsonl"),
+    bendsql: env["CONTINUUM_BENDSQL"] ?? "bendsql",
+    passFile: env["CONTINUUM_PASS_FILE"] ?? join(home, ".continuum/databend-omega.pass"),
+    python: env["CONTINUUM_PYTHON"] ?? "python3",
+    natsUrl: env["CONTINUUM_NATS_URL"] ?? "nats://127.0.0.1:4422",
     publishScript: siblingFile("graph-continuum-publish.py"),
     schemaFile: siblingFile("graph-continuum-schema.sql"),
   };
 }
 
 /**
- * Initialise the adapter (idempotent). Safe to call when disabled: it then
- * stays a no-op. Applies the vendored ledger schema idempotently on first
- * successful init.
+ * Take the caller's environment and initialise the adapter (idempotent). Safe
+ * to call when disabled: it then stays a no-op. Applies the vendored ledger
+ * schema idempotently on first successful init.
  */
-export function initContinuumAdapter(): boolean {
-  if (!isEnabled()) return false;
-  config = defaultConfig();
-  guarded("ensureSchema", {}, () => ensureSchema(config as AdapterConfig));
+export function initContinuumAdapter(env: EnvironmentLike): boolean {
+  environment = env;
+  if (!isEnabled()) {
+    config = undefined;
+    return false;
+  }
+  const ready = defaultConfig();
+  config = ready;
+  guarded("ensureSchema", {}, () => {
+    ensureSchema(ready);
+  });
   return true;
 }
 
 /** Whether init has run with the adapter enabled. */
-export function continuumReady(): boolean {
+function continuumReady(): boolean {
   return config !== undefined && isEnabled();
 }
 
@@ -333,7 +359,7 @@ function loadKernel(): KernelModule {
     return kernel;
   } catch (error) {
     kernelLoadError = `continuum kernel load failed: ${error instanceof Error ? error.message : String(error)}`;
-    throw new Error(kernelLoadError);
+    throw new Error(kernelLoadError, { cause: error });
   }
 }
 
@@ -346,7 +372,7 @@ function dsn(cfg: AdapterConfig): string {
 function sql(cfg: AdapterConfig, query: string): string {
   return execFileSync(cfg.bendsql, [`--query=SET ROLE omega_plane; USE kanbanos_bridge; ${query}`], {
     encoding: "utf8",
-    env: { ...process.env, BENDSQL_DSN: dsn(cfg) },
+    env: childEnv({ BENDSQL_DSN: dsn(cfg) }),
   });
 }
 
@@ -367,7 +393,7 @@ function publish(cfg: AdapterConfig, subject: string, payload: unknown): string 
     writeFileSync(file, JSON.stringify(payload));
     return execFileSync(cfg.python, [cfg.publishScript, subject, file], {
       encoding: "utf8",
-      env: { ...process.env, CONTINUUM_NATS_URL: cfg.natsUrl },
+      env: childEnv({ CONTINUUM_NATS_URL: cfg.natsUrl }),
     }).trim();
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -402,7 +428,7 @@ function guarded<T>(op: string, args: unknown, run: () => T): T | undefined {
 }
 
 /** Apply the vendored ledger schema (idempotent; CREATE TABLE IF NOT EXISTS). */
-export function ensureSchema(cfg: AdapterConfig = config ?? defaultConfig()): void {
+function ensureSchema(cfg: AdapterConfig = config ?? defaultConfig()): void {
   if (schemaApplied) return;
   const raw = readFileSync(cfg.schemaFile, "utf8");
   const stmts = raw
@@ -469,8 +495,8 @@ function resolveEvidence(cfg: AdapterConfig, ref: string | undefined): boolean {
   return rows.length > 0;
 }
 
-/** Seed (replace) one evidence receipt row. Exported for scenario/proof drivers. */
-export function seedReceipt(id: string, tool: string, outcome: string, detail: string, correlationId = ""): void {
+/** Seed (replace) one evidence receipt row. */
+function seedReceipt(id: string, tool: string, outcome: string, detail: string, correlationId = ""): void {
   if (!continuumReady()) return;
   const cfg = config as AdapterConfig;
   guarded("seedReceipt", { id, tool, outcome, detail }, () => {
@@ -513,7 +539,7 @@ export function mirrorEvent(nodeId: string, event: ContinuumEvent, title?: strin
     const evidenceRef = rec.event === "LAND" && event.type === "LAND" ? event.evidenceRef : "";
     sql(
       cfg,
-      `INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) VALUES ('${esc(nodeId)}', '${esc(nodeId.split("/")[0] as string)}', ${history.length}, '${esc(rec.from)}', '${esc(rec.to)}', '${esc(rec.event)}', ${origin ? `'${esc(origin)}'` : "NULL"}, ${evidenceRef ? `'${esc(evidenceRef)}'` : "NULL"}, '${esc(rec.at)}', '${esc(rec.note ?? "")}')`,
+      `INSERT INTO continuum_transitions (node_id, graph_id, seq, from_state, to_state, event, origin_state, evidence_ref, at, note) VALUES ('${esc(nodeId)}', '${esc(nodeId.split("/")[0] as string)}', ${String(history.length)}, '${esc(rec.from)}', '${esc(rec.to)}', '${esc(rec.event)}', ${origin ? `'${esc(origin)}'` : "NULL"}, ${evidenceRef ? `'${esc(evidenceRef)}'` : "NULL"}, '${esc(rec.at)}', '${esc(rec.note ?? "")}')`,
     );
     publish(cfg, `continuum.machine.${nodeId}`, { node_id: nodeId, seq: history.length, ...rec });
     persistSnapshot(cfg, actor, nodeId);
@@ -523,8 +549,8 @@ export function mirrorEvent(nodeId: string, event: ContinuumEvent, title?: strin
 }
 
 /** Receipt id seeded for a worktree node's completion LAND. */
-export function completionReceiptId(graphId: string, worktreeId: string, seq: number): string {
-  return `rcpt-realm-${sanitiseSegment(graphId)}-${sanitiseSegment(worktreeId)}-${seq}`;
+function completionReceiptId(graphId: string, worktreeId: string, seq: number): string {
+  return `rcpt-realm-${sanitiseSegment(graphId)}-${sanitiseSegment(worktreeId)}-${String(seq)}`;
 }
 
 /**
@@ -535,12 +561,8 @@ export function completionReceiptId(graphId: string, worktreeId: string, seq: nu
  */
 export function mirrorGraphTransition(event: GraphEvent): MirrorResult[] {
   const nodeId = deriveNodeId(event.graphId, event.worktreeId);
-  if (!isEnabled()) {
-    return [{ nodeId, event: "MIRROR", refused: true, why: "realm continuum adapter disabled" }];
-  }
-  if (!continuumReady()) initContinuumAdapter();
   if (!continuumReady()) {
-    return [{ nodeId, event: "MIRROR", refused: true, why: "realm continuum adapter not initialised" }];
+    return [{ nodeId, event: "MIRROR", refused: true, why: "realm continuum adapter disabled or not initialised" }];
   }
   try {
     const plan = planKernelEvents({
@@ -560,7 +582,7 @@ export function mirrorGraphTransition(event: GraphEvent): MirrorResult[] {
         // Guard §4.1: seed the receipt citing the completed graph event
         // BEFORE the LAND, then land behind it.
         const receiptId = completionReceiptId(event.graphId, event.worktreeId, event.seq);
-        const detail = `realm graph completion graphId ${event.graphId} worktreeId ${event.worktreeId} seq ${event.seq} cause ${event.cause ?? ""}`;
+        const detail = `realm graph completion graphId ${event.graphId} worktreeId ${event.worktreeId} seq ${String(event.seq)} cause ${event.cause ?? ""}`;
         seedReceipt(receiptId, "realm-graph-events", "completed", detail, event.graphId);
         results.push(mirrorEvent(nodeId, { ...kernelEvent, evidenceRef: `ledger://receipts/${receiptId}` }));
       } else {
@@ -632,7 +654,7 @@ export function board(prefix: string): Array<Record<string, string>> {
 export function flushOutbox(): { flushed: number; remaining: number } {
   if (!config) return { flushed: 0, remaining: 0 };
   const cfg = config;
-  let lines: string[] = [];
+  let lines: string[];
   try {
     lines = readFileSync(cfg.outboxPath, "utf8").split("\n").filter((line) => line.trim());
   } catch {
