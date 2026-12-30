@@ -49,7 +49,7 @@
 
 import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createRequire } from "node:module";
@@ -155,15 +155,15 @@ export function deriveNodeId(graphId: string, worktreeId: string): string {
 }
 
 const now = (): string => new Date().toISOString();
-const esc = (value: string): string => value.replace(/\\/g, "\\\\").replace(/'/g, "\\'");
+const esc = (value: string): string => value.replace(/\\/g, "\\\\").replace(/'/g, "''");
 
 // The environment the caller of initContinuumAdapter handed over; empty until then, so the adapter is off.
 let environment: EnvironmentLike = {};
 
 // The only inherited variables bendsql and the publisher receive: what they need to start and find their own files.
-// PYTHONPATH and VIRTUAL_ENV point Python at packages installed outside the system path, so they decide what the
-// publisher runs. They are passed because the environment comes from the operator who switched the mirror on.
-const CHILD_ENV_NAMES = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "XDG_CONFIG_HOME", "PYTHONPATH", "VIRTUAL_ENV", "CONTINUUM_NATS_TOKEN_FILE"];
+// PYTHONPATH is left out, so it cannot decide which code the publisher imports: when the nats package lives
+// outside the system path, point CONTINUUM_PYTHON at the interpreter that has it.
+const CHILD_ENV_NAMES = ["PATH", "HOME", "LANG", "LC_ALL", "TMPDIR", "XDG_CONFIG_HOME", "CONTINUUM_NATS_TOKEN_FILE"];
 
 function childEnv(extra: Readonly<Record<string, string>>): Record<string, string> {
   const selected: Record<string, string> = {};
@@ -307,7 +307,8 @@ function siblingFile(name: string): string {
 
 function defaultConfig(): AdapterConfig {
   const env = environment;
-  const home = env["HOME"] ?? homedir();
+  // initContinuumAdapter refuses to start without HOME; nothing is ever written under this stand-in.
+  const home = env["HOME"] ?? "/nonexistent";
   return {
     // Under the user's own directory: a fixed name in the shared temp directory could be pre-planted by another user.
     outboxPath: env["CONTINUUM_OUTBOX"] ?? join(home, ".continuum", "realm-continuum-outbox.jsonl"),
@@ -322,12 +323,13 @@ function defaultConfig(): AdapterConfig {
 
 /**
  * Take the caller's environment and initialise the adapter (idempotent). Safe
- * to call when disabled: it then stays a no-op. Applies the vendored ledger
+ * to call when disabled or without HOME: it then stays a no-op. Applies the vendored ledger
  * schema idempotently on first successful init.
  */
 export function initContinuumAdapter(env: EnvironmentLike): boolean {
-  environment = env;
-  if (!isEnabled()) {
+  // A copy, so a later change to the caller's object cannot change what the mirror does.
+  environment = { ...env };
+  if (!isEnabled() || environment["HOME"] === undefined) {
     config = undefined;
     return false;
   }

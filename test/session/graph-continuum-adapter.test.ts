@@ -158,6 +158,7 @@ void test("the adapter is inert unless REALM_CONTINUUM_ADAPTER is exactly '1'", 
 });
 
 void test("an adapter nobody initialised: mirrorGraphTransition is a no-op refusal and never throws", () => {
+  assert.equal(initContinuumAdapter({ REALM_CONTINUUM_ADAPTER: "1" }), false);
   assert.equal(initContinuumAdapter({}), false);
   const results = mirrorGraphTransition({
     seq: 1,
@@ -188,6 +189,7 @@ void test("enabled: only legal transitions with resolved evidence reach the ledg
     PATH: "/usr/bin:/bin",
     HOME: dir,
     UNRELATED_SECRET: "never-handed-on",
+    PYTHONPATH: join(dir, "poison"),
     CONTINUUM_BENDSQL: script("bendsql", `printf '%s\\n' "$*" >> '${log}'\nenv >> '${seen}'`),
     CONTINUUM_PYTHON: script("python", "echo seq=1"),
     CONTINUUM_PASS_FILE: join(dir, "pass"),
@@ -196,6 +198,8 @@ void test("enabled: only legal transitions with resolved evidence reach the ledg
   try {
     assert.equal(initContinuumAdapter(env), true);
     const node = `test-${String(process.pid)}/wt`;
+    // Changing the caller's object after init changes nothing.
+    env["CONTINUUM_BENDSQL"] = "/nonexistent/bendsql";
     const at = "2026-12-23T00:00:00.000Z";
     assert.equal(mirrorEvent(node, { type: "GATE_APPROVE", at }).refused, true);
     assert.deepEqual({ ...mirrorEvent(node, { type: "ACTIVATE", at }), seq: undefined }, { nodeId: node, event: "ACTIVATE", refused: false, seq: undefined, toState: "active" });
@@ -206,6 +210,7 @@ void test("enabled: only legal transitions with resolved evidence reach the ledg
     const childSaw = readFileSync(seen, "utf8");
     assert.match(childSaw, /^BENDSQL_DSN=/m);
     assert.doesNotMatch(childSaw, /never-handed-on/);
+    assert.doesNotMatch(childSaw, /^PYTHONPATH=/m);
   } finally {
     assert.equal(initContinuumAdapter({}), false);
     rmSync(dir, { recursive: true, force: true });
