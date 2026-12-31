@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { MACHINE_STATES, MACHINE_TRANSITIONS } from "../../src/machine/states.js";
 import { STATES, ALLOWED_TRANSITIONS } from "../../src/core/states.js";
 import { isLegalTransition, type GraphState, type RootState } from "../../src/session/graph-states.js";
@@ -37,8 +37,8 @@ const ROOT_STATES: readonly RootState[] = [
 // so a forbidden combination is never stood. The oracle re-states the
 // prompt's invariants (ready-only-under-active, running-only-under-active)
 // independently of the rule names, so a missing rule breaks the test.
-void test("R4: random legal walks never stand a forbidden combination", () => {
-  fc.assert(
+void test("R4: random legal walks never stand a forbidden combination", async () => {
+  await fc.assert(
     fc.property(
       fc.array(fc.integer({ min: 0, max: 2 ** 31 - 1 }), { minLength: 1, maxLength: 40 }),
       (picks) => {

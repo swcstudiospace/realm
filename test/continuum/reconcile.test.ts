@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { RealmError, type ErrorCode } from "../../src/core/errors.js";
 import { reconcileDeltas, type DeltaEdit } from "../../src/continuum/reconcile.js";
 import { assertProperty } from "../support/property.js";
@@ -153,8 +153,8 @@ const caseArb = fc.tuple(fc.string({ maxLength: 16 }), fc.array(editArb, { maxLe
   }),
 }));
 
-void test("property: reconciliation is deterministic and lossless for any edit set", () => {
-  assertProperty(
+void test("property: reconciliation is deterministic and lossless for any edit set", async () => {
+  await assertProperty(
     fc.property(caseArb, ({ base, edits }) => {
       const result = reconcileDeltas(base, edits);
       // Determinism: the same input, and the same edits listed in another order, give the same answer.
