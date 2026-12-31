@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, s
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import type { TokenCapability } from "../../src/capability/token.js";
 import { SchemaInvalidError, type CapabilityAttachAuth, type CapabilityTokenFormat, type CapabilityTokenMode, type BrokerCapabilityPolicy, type ExecParams, type Policy, type PolicyMode } from "../../src/contract/validate.js";
 import { RealmError } from "../../src/core/errors.js";
@@ -312,17 +312,17 @@ void test("QR-07: the generator covers exactly the keys of the policy schema", (
   assert.deepEqual([...POLICY_KEYS].sort(), Object.keys(schema.properties).sort());
 });
 
-void test("QR-07: a generated valid policy round-trips through a file to an equal policy, whatever the key order", () => {
-  assertProperty(
+void test("QR-07: a generated valid policy round-trips through a file to an equal policy, whatever the key order", async () => {
+  await assertProperty(
     fc.property(policyArb, keyOrder, (policy, order) => {
       assert.deepEqual(loadText(textOf(policy, order)), policy);
     }),
   );
 });
 
-void test("QR-07: a missing policy file and every omitted key take the default from the schema file", () => {
+void test("QR-07: a missing policy file and every omitted key take the default from the schema file", async () => {
   assert.deepEqual(loadPolicyFile(join(base, "pol", "absent.json")), DEFAULTS);
-  assertProperty(
+  await assertProperty(
     fc.property(policyArb, fc.subarray([...POLICY_KEYS]), (policy, given) => {
       const expected = { ...DEFAULTS, ...Object.fromEntries(given.map((key) => [key, policy[key]])) };
       assert.deepEqual(loadText(textOf(policy, given)), expected);
@@ -330,12 +330,12 @@ void test("QR-07: a missing policy file and every omitted key take the default f
   );
 });
 
-void test("QR-07: a policy with an unknown top-level key is rejected, naming the key and never echoing its value", () => {
+void test("QR-07: a policy with an unknown top-level key is rejected, naming the key and never echoing its value", async () => {
   const special = ["__proto__", "constructor", "prototype", "toString", "$schema", "Mode", "mode ", "workspace_roots", "m\u043ede", "\u200bmode"];
   const unknownKey = fc
     .oneof(fc.constantFrom(...special), textArb(8).filter((key) => key !== ""))
     .filter((key) => !Object.hasOwn(schema.properties, key));
-  assertProperty(
+  await assertProperty(
     fc.property(policyArb, unknownKey, fc.stringMatching(/^[a-z0-9]{4,10}$/), (policy, key, token) => {
       const entries = [...POLICY_KEYS.map((name) => [name, policy[name]] as const), [key, SECRET + token] as const];
       const error = assertSchemaInvalid(loadError(JSON.stringify(Object.fromEntries(entries))));
@@ -345,10 +345,10 @@ void test("QR-07: a policy with an unknown top-level key is rejected, naming the
   );
 });
 
-void test("QR-07: an unknown key inside an egressAllow entry is rejected at that entry", () => {
+void test("QR-07: an unknown key inside an egressAllow entry is rejected at that entry", async () => {
   const egress = fc.record({ host: fc.string({ minLength: 1, maxLength: 8 }), port: fc.integer({ min: 1, max: 65535 }) });
   const key = fc.stringMatching(/^[A-Za-z_][A-Za-z0-9_]{0,8}$/).filter((name) => name !== "host" && name !== "port");
-  assertProperty(
+  await assertProperty(
     fc.property(policyArb, fc.array(egress, { minLength: 1, maxLength: 3 }), key, fc.nat(), (policy, rules, extra, pick) => {
       const index = pick % rules.length;
       const polluted = rules.map((rule, at) => (at === index ? { ...rule, [extra]: SECRET } : rule));
@@ -359,7 +359,7 @@ void test("QR-07: an unknown key inside an egressAllow entry is rejected at that
   );
 });
 
-void test("QR-07: a value of the wrong type or outside its range is rejected at its key", () => {
+void test("QR-07: a value of the wrong type or outside its range is rejected at its key", async () => {
   const notAnInteger = fc.oneof(
     fc.integer({ max: 0 }),
     fc.double({ noInteger: true, noNaN: true, min: 1, max: 1e6 }),
@@ -401,7 +401,7 @@ void test("QR-07: a value of the wrong type or outside its range is rejected at 
       )
       .map((value) => ["capabilityTokens", value] as const),
   );
-  assertProperty(
+  await assertProperty(
     fc.property(policyArb, bad, (policy, [key, value]) => {
       const error = assertSchemaInvalid(loadError(JSON.stringify({ ...policy, [key]: value })));
       assert.ok(error.detail.startsWith(`/${key}`), `the detail names ${error.detail}, not ${key}`);
@@ -409,12 +409,12 @@ void test("QR-07: a value of the wrong type or outside its range is rejected at 
   );
 });
 
-void test("QR-07: a relative workspace root is rejected, naming its index and never echoing the value", () => {
+void test("QR-07: a relative workspace root is rejected, naming its index and never echoing the value", async () => {
   const relativeRoot = fc.oneof(
     fc.string({ maxLength: 10 }).filter((value) => !isAbsolute(value)),
     fc.stringMatching(/^[a-z0-9./]{1,8}$/).map((tail) => `${SECRET}${tail}`),
   );
-  assertProperty(
+  await assertProperty(
     fc.property(policyArb, relativeRoot, fc.nat(), (policy, bad, pick) => {
       const roots = [...policy.workspaceRoots];
       const index = pick % (roots.length + 1);
@@ -426,14 +426,14 @@ void test("QR-07: a relative workspace root is rejected, naming its index and ne
   );
 });
 
-void test("QR-07: any file text loads a policy or fails with a RealmError, never a raw exception", () => {
+void test("QR-07: any file text loads a policy or fails with a RealmError, never a raw exception", async () => {
   const valid = policyArb.map((policy) => textOf(policy, POLICY_KEYS));
   const text = fc.oneof(
     textArb(40),
     fc.jsonValue().map((value) => JSON.stringify(value)),
     valid.chain((whole) => fc.nat({ max: whole.length }).map((cut) => whole.slice(0, cut))),
   );
-  assertProperty(
+  await assertProperty(
     fc.property(text, (content) => {
       try {
         const policy = loadPolicyFile(writePolicy(POLICY_DIR, content));
@@ -445,9 +445,9 @@ void test("QR-07: any file text loads a policy or fails with a RealmError, never
   );
 });
 
-void test("QR-07: a policy file at any depth below one of its own roots fails POLICY_DENIED", () => {
+void test("QR-07: a policy file at any depth below one of its own roots fails POLICY_DENIED", async () => {
   const dirs = fc.array(fc.constantFrom("a", "b", "c"), { maxLength: 4 });
-  assertProperty(
+  await assertProperty(
     fc.property(fc.constantFrom(...ROOTS), dirs, fc.subarray(ROOTS), (root, nested, others) => {
       const dir = join(root, ...nested);
       mkdirSync(dir, { recursive: true });
@@ -460,8 +460,8 @@ void test("QR-07: a policy file at any depth below one of its own roots fails PO
   );
 });
 
-void test("QR-07: decideMutation allows an active realm only, or any state under advisory with a warning", () => {
-  assertProperty(
+void test("QR-07: decideMutation allows an active realm only, or any state under advisory with a warning", async () => {
+  await assertProperty(
     fc.property(policyArb, fc.constantFrom(...STATES), (policy, state) => {
       const decision = decideMutation(policy, state);
       assert.deepEqual(decideMutation(policy, state), decision);
@@ -477,12 +477,12 @@ void test("QR-07: decideMutation allows an active realm only, or any state under
   );
 });
 
-void test("QR-07: checkExecPolicy accepts every argv form and refuses the shell form exactly when the shell is disabled", () => {
+void test("QR-07: checkExecPolicy accepts every argv form and refuses the shell form exactly when the shell is disabled", async () => {
   const exec: fc.Arbitrary<ExecParams> = fc.oneof(
     fc.array(fc.string(), { maxLength: 4 }).map((argv) => ({ argv })),
     fc.string().map((script) => ({ shell: true as const, script })),
   );
-  assertProperty(
+  await assertProperty(
     fc.property(policyArb, exec, (policy, params) => {
       if ("argv" in params || policy.shellEnabled) {
         assert.doesNotThrow(() => {
@@ -525,8 +525,8 @@ function directoryOf(path: string): { readonly real: string } | { readonly faile
   }
 }
 
-void test("QR-07: a requested workspace is bound only when it is inside a configured root, and every root must resolve", () => {
-  assertProperty(
+void test("QR-07: a requested workspace is bound only when it is inside a configured root, and every root must resolve", async () => {
+  await assertProperty(
     fc.property(fc.array(fc.constantFrom(...CANDIDATES), { maxLength: 3 }), fc.constantFrom(...CANDIDATES), (roots, requested) => {
       const resolved = roots.map((root) => (isAbsolute(root) ? directoryOf(root) : { failed: "RELATIVE" }));
       const target = isAbsolute(requested) ? directoryOf(requested) : { failed: "RELATIVE" };
