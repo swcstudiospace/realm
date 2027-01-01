@@ -151,12 +151,18 @@ function readAnnounced(stateDir: string, sessionId: string): string[] {
     schema !== ANNOUNCED_SCHEMA ||
     storedSession !== sessionId ||
     !Array.isArray(editKeys) ||
-    editKeys.length > ANNOUNCED_MAX_KEYS ||
-    editKeys.some((key) => typeof key !== "string" || !EDIT_KEY_PATTERN.test(key))
+    editKeys.length > ANNOUNCED_MAX_KEYS
   ) {
     throw makeRealmError("SCHEMA_INVALID");
   }
-  return editKeys;
+  const keys: string[] = [];
+  for (const key of editKeys as readonly unknown[]) {
+    if (typeof key !== "string" || !EDIT_KEY_PATTERN.test(key)) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    keys.push(key);
+  }
+  return keys;
 }
 
 function markAnnounced(stateDir: string, sessionId: string, editKey: string): void {
@@ -179,7 +185,7 @@ function markAnnounced(stateDir: string, sessionId: string, editKey: string): vo
 // Sends one steering_queue call through the existing substrate MCP tool client and treats a
 // tool-level error or a refused status as a catalogue failure. No response text is surfaced.
 async function sendToSubstrate(config: SubstrateConfig, args: SteeringQueueArgs): Promise<void> {
-  const result = await callSubstrateTool(config, "steering_queue", args);
+  const result = await callSubstrateTool(config, "steering_queue", { ...args });
   if (isRecord(result) && result["isError"] === true) {
     throw makeRealmError("REALM_NOT_ACTIVE", "MCP_INPUT_FAILED");
   }
@@ -221,7 +227,7 @@ export async function notifyReconciliation(deps: SteeringDeps, input: Reconcilia
     return [];
   }
   const deliveries: NoticeDelivery[] = [];
-  let affected: ThreadEntry[] = [];
+  let affected: ThreadEntry[];
   try {
     affected = listThreadEntries(input.stateDir).filter(
       (thread) => thread.graphId === input.graphId && thread.threadId !== input.editingThread && thread.state === "active",

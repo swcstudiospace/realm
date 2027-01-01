@@ -116,6 +116,7 @@ void test("two threads editing one file reconcile both codeblocks into the file 
   const secondResult = f.audit
     .filter((entry) => entry.tool === "write" && entry.path === "doc.txt" && entry.phase === "result" && entry.outcome === "ok")
     .at(-1);
+  assert.ok(secondResult !== undefined, "expected a second-result audit line");
   assert.equal(secondResult.threadId, "thread2");
   assert.equal(secondResult.sha256, second.sha256);
 });
@@ -149,6 +150,7 @@ void test("a write from a thread whose claim was taken over is refused LOCK_CONF
   );
   assert.equal(readFileSync(join(f.ws, "doc.txt"), "utf8"), "before takeover");
   const last = f.audit.filter((entry) => entry.tool === "write").at(-1);
+  assert.ok(last !== undefined, "expected a write audit line");
   assert.equal(last.phase, "result");
   assert.equal(last.outcome, "LOCK_CONFLICT");
   assert.equal(last.threadId, threadId);
