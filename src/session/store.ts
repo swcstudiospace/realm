@@ -836,7 +836,15 @@ export class SessionStore {
 
 // Fixed field order, with containerId written as null until the container exists.
 // graphId is written only when bound, after sessionId; tenancy only when bound, after
-// graphId; an unbound record omits both.
+// graphId; an unbound record omits both. isolationTier is written only when present
+// (v19.0, FAB-01..03), so a record written before the field keeps its frozen shape.
+type RecordWithIsolationTier = SessionRecord & { readonly isolationTier?: unknown };
+
+function isolationTierOf(record: SessionRecord): "workspace" | "standard" | undefined {
+  const value = (record as RecordWithIsolationTier).isolationTier;
+  return value === "workspace" || value === "standard" ? value : undefined;
+}
+
 function orderedFields(record: SessionRecord): Record<string, string | number | null | Tenancy> {
   const fields: Record<string, string | number | null | Tenancy> = {
     realmId: record.realmId,
@@ -854,6 +862,10 @@ function orderedFields(record: SessionRecord): Record<string, string | number | 
   fields["containerId"] = record.containerId ?? null;
   if (record.generation !== undefined) {
     fields["generation"] = record.generation;
+  }
+  const isolationTier = isolationTierOf(record);
+  if (isolationTier !== undefined) {
+    fields["isolationTier"] = isolationTier;
   }
   return fields;
 }

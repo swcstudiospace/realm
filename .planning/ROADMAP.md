@@ -400,13 +400,13 @@ tools, are steered (never rejected) when another thread edits the same file, and
 tier (`standard`: the air-gapped Dedicated Server with the Substrate MCP as the only door; `workspace`: today's
 pinned-root confinement). Sandboxes are Kata guests scheduled by Nomad inside the HashiCorp suite.
 
-- [ ] **Phase 119: Isolation tiers** - Isolation tiers: standard (host-wide, air-gapped) and workspace
-- [ ] **Phase 120: Delta threads** - Delta threads: one Realm, many worktrees
-- [ ] **Phase 121: Continuum reconciliation** - Continuum reconciliation: combine concurrent edits, never reject
-- [ ] **Phase 122: Live steering notices** - Live steering notices through Substrate (awareness, not rejection)
-- [ ] **Phase 123: Nomad/Kata project runtime** - Nomad/Kata project runtime: one Kata guest per project folder
-- [ ] **Phase 124: Public MCP gateway** - Public MCP gateway at realm.swcstudio.space/mcp
-- [ ] **Phase 125: HashiCorp deployment and live multi-agent proof** - HashiCorp deployment and live multi-agent proof
+- [x] **Phase 119: Isolation tiers** - Isolation tiers: standard (host-wide, air-gapped) and workspace — `isolation.tier`/`standardRoots`, containment helpers, status/doctor tier, session record; tests; see 119-SUMMARY.md (hermetic)
+- [x] **Phase 120: Delta threads** - Delta threads: one Realm, many worktrees — `threads.mode`, thread registry, claim takeover `LOCK_CONFLICT`, `realm thread list|status`, audit `threadId`; tests; see 120-SUMMARY.md (hermetic)
+- [x] **Phase 121: Continuum reconciliation** - Continuum reconciliation: combine concurrent edits, never reject — `reconcileDeltas` core, shared write path reconciliation, ledger notices, property test; see 121-SUMMARY.md (hermetic)
+- [x] **Phase 122: Live steering notices** - Live steering notices through Substrate (awareness, not rejection) — `notifyReconciliation`, audit `thread.reconcile.notice`, dedupe, degraded delivery; fake-Substrate tests; see 122-SUMMARY.md (hermetic)
+- [x] **Phase 123: Nomad/Kata project runtime** - Nomad/Kata project runtime: one Kata guest per project folder — `runtime.backend`, state-dir TLS/ACL config, NomadKataBackend lifecycle + reap, `deploy/nomad/`, status runtime fragment; fake-Nomad tests; see 123-SUMMARY.md (hermetic)
+- [x] **Phase 124: Public MCP gateway** - Public MCP gateway at realm.swcstudio.space/mcp — HTTPS streamable-HTTP MCP listener, per-bot bearer tokens, workspace scoping, Ed25519 binding receipts, audit, rate limits, `realm gateway serve`; tests; see 124-SUMMARY.md (hermetic; public exposure owner-gated by HITL card `bebe7ec961c4f427`)
+- [ ] **Phase 125: HashiCorp deployment and live multi-agent proof** - HashiCorp deployment and live multi-agent proof — assets under `deploy/hashicorp/` and the fail-closed `hashicorp-suite` doctor item landed and tested; FAB-19 live multi-agent proof NOT run (owner approval gate; HITL card `b8f478b6ccfe7345` `assets-only`); see 125-SUMMARY.md
 
 
 

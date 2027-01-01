@@ -114,6 +114,11 @@
       "owner": "SPE-47110",
       "expires": "2027-06-30"
     },
+    "src/gateway": {
+      "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry",
+      "owner": "SPE-47110",
+      "expires": "2027-06-30"
+    },
     "src/harden": {
       "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry",
       "owner": "SPE-47110",
@@ -170,6 +175,11 @@
       "expires": "2027-06-30"
     },
     "src/status": {
+      "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry",
+      "owner": "SPE-47110",
+      "expires": "2027-06-30"
+    },
+    "src/steering": {
       "reason": "Not floored in the SPE-47110 expansion; re-triage before expiry",
       "owner": "SPE-47110",
       "expires": "2027-06-30"

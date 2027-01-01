@@ -33,6 +33,8 @@ const REGISTERED_IDS: readonly CheckId[] = [
   "env-drift",
   "dev-tools",
   "session-leases",
+  "isolation",
+  "hashicorp-suite",
   "warm-pool",
 ];
 

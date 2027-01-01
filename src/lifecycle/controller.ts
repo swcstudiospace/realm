@@ -17,6 +17,7 @@ import { appendAudit, type AuditOutcome } from "../audit/log.js";
 import type { Policy, Tenancy } from "../contract/validate.js";
 import { type ErrorCode, makeRealmError, RealmError } from "../core/errors.js";
 import { createEventBus } from "../core/events.js";
+import { isolationPolicyOf } from "../core/isolation.js";
 import type { ExecutionService, ProbeResult } from "../core/ports.js";
 import { INITIAL_REASON, RealmStateMachine, type StateSnapshot } from "../core/state-machine.js";
 import { withTimeout } from "../core/timeout.js";
@@ -27,6 +28,7 @@ import { realmSandboxName } from "../runtime/openshell.js";
 import { withStartLock } from "../session/checkpoint-lock.js";
 import { controlSocketPath } from "../session/paths.js";
 import { acquireBinding, tryAcquireBinding, type BindingHandle } from "../session/workspace-binding.js";
+import { sharedThreadOf } from "../session/thread-registry.js";
 import type { SessionStore } from "../session/store.js";
 import { currentBootId } from "../session/proc-identity.js";
 import { groupHasMembers, readRunnerRecord, RUNNER_STOP_GRACE_MS, stopRecordedRunner } from "../session/runner-record.js";
@@ -176,7 +178,10 @@ export class LifecycleController {
     // The pre-create pinned-root verification runs before any lock is taken, so a workspace outside the
     // pin is refused POLICY_DENIED without touching the binding.
     verifyPinnedAt(this.deps.pinnedRoot, workspaceRoot);
-    if (this.binding === null) {
+    // FAB-04: a shared-mode session bound to a registered active worktree thread shares its
+    // project Realm instead of taking the one-live-sandbox-per-pinned-root binding.
+    const sharesRealm = sharedThreadOf(this.deps.store.stateDir, this.deps.policy.threads?.mode ?? "exclusive", this.deps.sessionId, this.deps.pinnedRoot.realPath) !== undefined;
+    if (this.binding === null && !sharesRealm) {
       let stat;
       try {
         stat = statSync(workspaceRoot);
@@ -1368,7 +1373,9 @@ export class LifecycleController {
     const effective = graphId ?? stored?.graphId;
     const effectiveTenancy = tenancy ?? stored?.tenancy;
     const effectiveGeneration = generation ?? stored?.generation;
-    this.deps.store.save({
+    // Every session record carries its isolation tier (v19.0, FAB-01..03); a hand-built policy
+    // without the key resolves to the workspace tier, as a validated policy does.
+    const record = {
       realmId,
       sessionId: this.deps.sessionId,
       ...(effective === undefined ? {} : { graphId: effective }),
@@ -1378,7 +1385,9 @@ export class LifecycleController {
       controlSocketPath: controlSocketPath(this.deps.store.stateDir),
       containerId,
       ...(effectiveGeneration === undefined ? {} : { generation: effectiveGeneration }),
-    }, loaded.sha256);
+      isolationTier: isolationPolicyOf(this.deps.policy).tier,
+    };
+    this.deps.store.save(record, loaded.sha256);
   }
 
   // The audit lines of the session-refresh lifecycle (session-refresh contract):

@@ -66,6 +66,8 @@ import { runEventsCommand } from "./events.js";
 import { runConfinementCommand } from "./confinement.js";
 import { runLeaseCommand } from "./lease.js";
 import { runCrewCommand } from "./crew.js";
+import { runGatewayCli } from "./gateway.js";
+import { runThreadCommand } from "./thread.js";
 import { runPreflightCommand } from "./preflight.js";
 import { runResetCommand } from "./reset.js";
 import { runDriftCommand } from "./drift.js";
@@ -780,6 +782,9 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
   if (parsed.command === "events") {
     return runEventsCommand(parsed.words, () => auditStateDir(deps));
   }
+  if (parsed.command === "thread") {
+    return runThreadCommand(parsed.words, { stateDir: () => auditStateDir(deps) });
+  }
   if (parsed.command === "init") {
     return runInitCommand(parsed.words, deps);
   }
@@ -788,6 +793,9 @@ async function dispatchCli(argv: readonly string[], deps: CliDeps): Promise<CliR
   }
   if (parsed.command === "host") {
     return runHostCommand(parsed.words, deps);
+  }
+  if (parsed.command === "gateway") {
+    return runGatewayCli(parsed.words, {});
   }
   const { command } = parsed;
   let stateDir: string;

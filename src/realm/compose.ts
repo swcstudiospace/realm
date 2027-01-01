@@ -37,6 +37,7 @@ import { createFileTokenResolver } from "../daemon/file-token-source.js";
 import type { GitCredentialResolver } from "../daemon/git-broker.js";
 import type { DirectoryGrants } from "../daemon/directory-grants.js";
 import type { PhaseEgressContracts } from "../runtime/egress-contract.js";
+import { isolationEgressOf, isolationPolicyOf } from "../core/isolation.js";
 import { runHostGit, spawnGitBrokerRelay } from "../daemon/git-broker-host.js";
 import { createGitBrokerRelay, type GitBrokerRelayStatus, type RelaySpawner } from "../daemon/git-broker-relay.js";
 import { createHostCredentialResolver } from "../daemon/git-credential-source.js";
@@ -245,7 +246,13 @@ export function createRealmHandle(options: CreateRealmHandleOptions): RealmHandl
           client: createDataplaneClient(options.substrate),
           state: () => controller.snapshot().state,
           sandbox: (workload, timeoutMs) => runSandboxExec(options.runOpenShell, options.sessionId, workload, timeoutMs),
-          baseEgress: options.egressBase ?? (() => options.egress?.effective() ?? policy.egressAllow),
+          baseEgress:
+            options.egressBase ??
+            (() =>
+              isolationEgressOf(
+                { isolation: isolationPolicyOf(policy), egressAllow: options.egress?.effective() ?? policy.egressAllow },
+                options.substrate,
+              ).egressAllow),
           applyEgress: async (rules) => {
             const path = writePolicyDocument(config.stateDir, options.sessionId, rules, AGENTOS_WORKLOAD_BINARY);
             // A run that fails or times out is the same refusal as a non-zero exit: the policy is not known to be loaded.

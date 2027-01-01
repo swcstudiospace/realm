@@ -23,8 +23,13 @@ import { startDaemonHealth, type DaemonHealthOptions } from "./health-wiring.js"
 import { makeRealmError, RealmError, stackFramesOf, type ErrorCode } from "../core/errors.js";
 import { packageVersion } from "../core/package-version.js";
 import type { Policy } from "../contract/validate.js";
+import { isolationStatusOf } from "../core/isolation.js";
 import { loadPolicyFile } from "../core/policy.js";
 import type { StateSnapshot } from "../core/state-machine.js";
+import { runtimeBackendOf, runtimeStatusOf, type RuntimeStatus } from "../runtime/backend.js";
+import { createNomadKataBackend } from "../runtime/nomad-kata.js";
+import { registerThread, setThreadState, threadForSession } from "../session/thread-registry.js";
+import { acquireWorktreeClaim, type WorktreeClaimHandle } from "../session/worktree-claim.js";
 import { sleep } from "../core/timeout.js";
 import { defaultRunCommand, runChecks, type AgentOsReading, type CheckResult, type DoctorOptions } from "../doctor/checks.js";
 import { bindRoot, type PinnedRoot } from "../fs/root.js";
@@ -344,6 +349,12 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
     throw makeRealmError("SCHEMA_INVALID");
   }
   const store = options.store ?? new SessionStore(stateDir);
+  // The Nomad/Kata backend (v19.0, FAB-12..14): when the policy selects it, the guest reap runs at start and the status
+  // reply names the active guest allocation id. Absent, today's Podman/OpenShell path is unchanged.
+  const nomadBackend =
+    runtimeBackendOf(policy) === "nomad-kata"
+      ? createNomadKataBackend({ config: { image: config.image, stateDir: config.stateDir }, policy })
+      : undefined;
   const probeTimeoutMs = options.probeTimeoutMs ?? SOCKET_TIMEOUT_MS;
   const probe =
     options.probe ??
@@ -389,6 +400,9 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
   // adopted session keeps it across a daemon restart. Its tool calls stamp every audit line with it, and a session with
   // neither stamps nothing.
   const graphIds = new Map<string, string>();
+  // The worktree claim each delta-thread session holds (v19.0, FAB-04): acquired when a shared-mode session registers
+  // its thread and released when the session's entry is disposed.
+  const threadClaims = new Map<string, WorktreeClaimHandle>();
   // The tenancy of each session, kept as graphIds is (R3): the session-create and destroy audit lines stamp it.
   const tenancies = new Map<string, Tenancy>();
   const buildHandle = options.buildHandle ?? buildDaemonHandle;
@@ -569,17 +583,35 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
     ...statusResult(snapshot, policy.mode, startupNotice),
     boundRoot: pinned.realPath,
     sessionId,
+    isolation: isolationStatusOf(policy, pinned.realPath),
     ...leases.statusFragment(sessionId),
     ...heldRelayFragment(registry.get(sessionId)?.handle),
     ...egressStatusFragment(registry.get(sessionId)?.handle.egress),
   });
+  // The runtime fragment of a status reply (v19.0, FAB-12..14): podman names itself; nomad-kata asks the backend for the
+  // active guest allocation id of the session's job, and a backend that cannot answer reports no active allocation.
+  const runtimeFragmentFor = async (sessionId: string): Promise<RuntimeStatus> => {
+    if (nomadBackend === undefined) {
+      return runtimeStatusOf("podman");
+    }
+    const containerId = store.load(sessionId)?.containerId ?? null;
+    if (containerId === null) {
+      return runtimeStatusOf("nomad-kata", null);
+    }
+    try {
+      return await nomadBackend.status(containerId);
+    } catch {
+      return runtimeStatusOf("nomad-kata", null);
+    }
+  };
   // The per-project quota line of a status, up or down reply (Phase 62). Every method
   // reports it the same way for the same session state: best-effort, an unreadable
   // inventory omits the line and never fails the reply, on every surface alike.
   const withUsage = async (base: StatusResult, sessionId: string): Promise<StatusResult> => {
     const usage = await sessionQuotaUsage(stateDir, config, sessionId, Date.now());
     const withQuota = usage === undefined ? base : { ...base, usage };
-    return healthMonitor === undefined ? withQuota : { ...withQuota, ...healthMonitor.summaryOf(sessionId) };
+    const withRuntime: StatusResult = { ...withQuota, runtime: await runtimeFragmentFor(sessionId) };
+    return healthMonitor === undefined ? withRuntime : { ...withRuntime, ...healthMonitor.summaryOf(sessionId) };
   };
   // Adopted sessions not yet hydrated: a request for one is refused at once with REALM_NOT_ACTIVE (retryable).
   const pendingHydration = new Set<string>();
@@ -802,6 +834,17 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
       releaseFresh();
       throw error;
     }
+    // A shared-mode session bound to a graph is a delta thread (v19.0, FAB-04): register its worktree thread and take
+    // the worktree claim lock, so a taken-over claim is detected on every write and attributed to the thread.
+    if ((policy.threads?.mode ?? "exclusive") === "shared") {
+      const threadGraph = graphId ?? store.load(sessionId)?.graphId;
+      if (threadGraph !== undefined) {
+        const thread = registerThread(stateDir, pinned.realPath, threadGraph, "realm");
+        if (!threadClaims.has(thread.threadId)) {
+          threadClaims.set(thread.threadId, await acquireWorktreeClaim(stateDir, thread.threadId));
+        }
+      }
+    }
     let current = entry;
     if (current === null) {
       try {
@@ -848,6 +891,18 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
     upIds.delete(sessionId);
     graphIds.delete(sessionId);
     tenancies.delete(sessionId);
+    // A delta thread's claim and state end with its session (v19.0, FAB-04/FAB-05): the claim is released and the
+    // thread moves to released, which appends its state notice to the continuum ledger.
+    const thread = threadForSession(stateDir, sessionId);
+    if (thread !== null) {
+      threadClaims.get(thread.threadId)?.release();
+      threadClaims.delete(thread.threadId);
+      try {
+        setThreadState(stateDir, thread.threadId, "released");
+      } catch (error: unknown) {
+        logger.warn("thread.release_failed", { code: codeOf(error) });
+      }
+    }
     entry.handle.release();
   };
 
@@ -1474,7 +1529,14 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
     if (record === null) {
       throw makeRealmError("SCHEMA_INVALID");
     }
-    const entry = registry.get(sessionId) ?? newEntry(sessionId, storedPinOf(stateDir, sessionId, record.workspaceRoot));
+    const pinnedRecord = storedPinOf(stateDir, sessionId, record.workspaceRoot);
+    if ((policy.threads?.mode ?? "exclusive") === "shared" && record.graphId !== undefined) {
+      const thread = registerThread(stateDir, pinnedRecord.realPath, record.graphId, "realm");
+      if (!threadClaims.has(thread.threadId)) {
+        threadClaims.set(thread.threadId, await acquireWorktreeClaim(stateDir, thread.threadId));
+      }
+    }
+    const entry = registry.get(sessionId) ?? newEntry(sessionId, pinnedRecord);
     registry.set(sessionId, entry);
     return entry.handle.controller.hydrate(containerId);
   };
@@ -1496,6 +1558,11 @@ async function startOwnedDaemon(options: StartDaemonOptions, releaseOwnership: (
     };
   });
   try {
+    if (nomadBackend !== undefined) {
+      // The guest reap (v19.0, FAB-14): every realm guest job and its allocation left by a previous generation is removed
+      // before the daemon serves; a reap that cannot complete fails the start closed.
+      await nomadBackend.reapGuests();
+    }
     warm.pool.adopt();
     const maintenance = runStartupMaintenance({
       store,

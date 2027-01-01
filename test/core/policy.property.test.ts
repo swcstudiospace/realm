@@ -56,6 +56,9 @@ const POLICY_KEYS = [
   "breakGlass",
   "directoryGrantCeiling",
   "crews",
+  "isolation",
+  "threads",
+  "runtime",
 ] as const satisfies readonly (keyof Policy)[];
 const MODES = schema.properties["mode"]?.enum as readonly PolicyMode[];
 const REFRESH_MODES = schema.properties["sessionRefresh"]?.enum as readonly ("off" | "on")[];
@@ -272,6 +275,15 @@ const policyArb: fc.Arbitrary<Policy> = fc.record(
       },
       PLAIN,
     ),
+    isolation: fc.record(
+      {
+        tier: fc.constantFrom("workspace" as const, "standard" as const),
+        standardRoots: fc.array(fc.constantFrom(...ROOTS), { maxLength: 3 }),
+      },
+      PLAIN,
+    ),
+    threads: fc.record({ mode: fc.constantFrom("exclusive" as const, "shared" as const) }, PLAIN),
+    runtime: fc.record({ backend: fc.constantFrom("podman" as const, "nomad-kata" as const) }, PLAIN),
   },
   PLAIN,
 );

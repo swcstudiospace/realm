@@ -860,3 +860,21 @@ Incident note, not a decision: while reading usage, I ran `state.signal-waiting`
   v18.0 stays as recorded (owner-held, audit DRAFT) and is not re-opened or completed by this kickoff.
 - No phase is claimed complete and no deploy is claimed; the first build slice is Phase 121
   (`src/continuum/reconcile.ts`, pure reconciliation core) on branch `feat/realm-fabric-v19`.
+
+## v19.0 execution — phases 119-125 (2027-01-01)
+
+- Realm outage fixed and live: the stale source-checkout daemon holding the daemon lock was removed, the
+  systemd crash-loop (LOCK_CONFLICT, 6600+ restarts) stopped, and the daemon/driver/CLI were pointed at one
+  consistent 0.18.74 release. Root cause of `realm up` failing `OPENSHELL_START_FAILED`: the sandbox seccomp
+  profile introduced by the socket-family narrowing left `socketcall` unnamed by any rule; crun 1.21/libseccomp
+  rejects that profile (`seccomp_rule_add_array: File exists`). Fixed by an explicit `socketcall` EPERM deny rule
+  (PR #509, merged on green CI), verified live: `realm up` active, container running, `realm doctor` no failures.
+- Phases 119-124 implemented hermetically with tests and wired into status/doctor/CLI/daemon/compose; Phase 125
+  assets (`deploy/hashicorp/`) and the fail-closed `hashicorp-suite` doctor item landed and tested.
+- HITL decision cards (substrate-precedent defaults, `.gsd/runs` run `run-20270101T093000Z-v19fabr`):
+  `bebe7ec961c4f427` gateway public exposure owner-gated; `b8f478b6ccfe7345` HashiCorp live deploy assets-only;
+  `ebf4bcfa051811ae` standard tier falls back to workspaceRoots; `b5ec5aadf839de63` merge on green CI skipping
+  Muse review; `b48f2f0b9158fcc7` shared threads worktree-bound only.
+- Owed: FAB-19 dated live multi-agent proof on the Dedicated Server (owner-approved deploy gate; current host
+  lacks Consul/Vault/Terraform/Packer and realm.swcstudio.space does not resolve). v19.0 is NOT marked complete
+  or archived; `.planning/v19.0-MILESTONE-AUDIT.md` records the status.

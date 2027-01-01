@@ -56,6 +56,9 @@ void test("CORE-03: a missing policy file yields the default policy (fail-closed
         heal: { enabled: false, sustainedEvaluations: 3, maxAttemptsPerWindow: 2, cooldownMs: 600000 },
       },
       warmPool: { size: 0, maxAgeMs: 300000 },
+      isolation: { tier: "workspace", standardRoots: [] },
+      threads: { mode: "exclusive" },
+      runtime: { backend: "podman" },
     });
   });
 });

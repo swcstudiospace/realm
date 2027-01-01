@@ -22,8 +22,8 @@ CONF = Path("/etc/omega-plane-nats/nats-server.conf")
 def extract_token() -> str:
     token_file = os.environ.get("CONTINUUM_NATS_TOKEN_FILE")
     if token_file:
-        return Path(token_file).read_text().strip()
-    text = CONF.read_text()
+        return Path(token_file).read_text(encoding="utf-8").strip()
+    text = CONF.read_text(encoding="utf-8")
     m = re.search(r"authorization\s*\{(.*?)\n\}", text, re.S)
     block = m.group(1) if m else text
     m = re.search(r'token\s*:\s*"([^"]+)"', block) or re.search(r"token\s*:\s*(\S+)", block)

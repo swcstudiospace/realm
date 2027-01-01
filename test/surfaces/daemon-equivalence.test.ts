@@ -297,7 +297,7 @@ void test("two projects: CLI, MCP and Omp observe their selected lifecycle on on
     assert.equal(peer.snapshot.state, "active");
     assert.equal(peer.boundRoot, other);
     assert.notEqual(peer.sessionId, initial.sessionId);
-    assert.deepEqual({ ...initial, sessionId: peer.sessionId, boundRoot: peer.boundRoot }, peer);
+    assert.deepEqual({ ...initial, sessionId: peer.sessionId, boundRoot: peer.boundRoot, isolation: peer.isolation }, peer);
 
     // Each real up path re-establishes a session after CLI down, not merely an already-active attachment.
     for (const upPath of ["cli", "mcp", "omp"] as const) {

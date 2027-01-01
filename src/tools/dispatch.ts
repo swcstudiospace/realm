@@ -98,6 +98,7 @@ import { admitUnder, dataplaneNameOf, grantRouteOf, routedWorkspaceOf, routeGitC
 import { execRefusalCode, waitLeavingConnecting } from "./state-wait.js";
 import { isPrincipal, isTenancy, SAFE_GRAPH_ID, type CallPrincipal } from "./call-context.js";
 import { admitGitCall, admitsPath } from "./phase-admit.js";
+import { threadWriteContextOf } from "../continuum/thread-write.js";
 
 // The controller members the dispatcher reads. Pick keeps the dispatcher off the controller's private
 // state, so it can be composed with any object that offers these members.
@@ -425,8 +426,10 @@ export class ToolDispatcher {
   }
 
   #workspace(scope: CallScope, markAudited: () => void): WorkspaceDeps {
+    const thread = threadWriteContextOf(this.deps.stateDir, this.deps.sessionId, this.deps.policy.threads?.mode === "shared", this.deps.substrate, this.deps.logger);
     return {
       ...this.workspace,
+      ...(thread === undefined ? {} : { thread }),
       audit: (entry) => {
         this.#append({ ...entry, ...scope });
         markAudited();
@@ -1004,13 +1007,15 @@ export class ToolDispatcher {
     markAudited: () => void,
     path?: string,
   ): Promise<T> {
-    const base: AuditEntryInput = {
+    const thread = threadWriteContextOf(this.deps.stateDir, this.deps.sessionId, this.deps.policy.threads?.mode === "shared", this.deps.substrate, this.deps.logger);
+    const base: AuditEntryInput & { readonly threadId?: string } = {
       sessionId: this.deps.sessionId,
       tool,
       outcome: "ok",
       ...scope,
       ...(execSummary === null ? {} : { execSummary }),
       ...(path === undefined ? {} : { path }),
+      ...(thread === undefined ? {} : { threadId: thread.threadId }),
     };
     this.#append({ ...base, phase: "admission" });
     markAudited();
