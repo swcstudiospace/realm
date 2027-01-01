@@ -210,7 +210,7 @@ function post(url: string, payload: unknown, options: PostOptions = {}): Promise
     };
     const request =
       target.protocol === "https:"
-        ? httpsRequest({ ...requestOptions, rejectUnauthorized: false }, onResponse)
+        ? httpsRequest({ ...requestOptions, ca: LOOPBACK_CERT_PEM }, onResponse)
         : httpRequest(requestOptions, onResponse);
     request.on("error", reject);
     request.end(body);
