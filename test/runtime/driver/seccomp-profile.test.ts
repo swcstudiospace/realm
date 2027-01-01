@@ -361,10 +361,12 @@ void test("socket is allowed only for the unix, inet, inet6 and netlink families
   // so the deny rule is required; no allow rule may name it.
   const socketcall = rulesNaming("socketcall");
   assert.equal(socketcall.length, 1);
-  assert.equal(socketcall[0]?.action, "SCMP_ACT_ERRNO");
-  assert.equal(socketcall[0]?.errno, "EPERM");
-  assert.equal(socketcall[0]?.errnoRet, 1);
-  assert.ok(isUnconditional(socketcall[0]!));
+  const only = socketcall[0];
+  assert.ok(only !== undefined);
+  assert.equal(only.action, "SCMP_ACT_ERRNO");
+  assert.equal(only.errno, "EPERM");
+  assert.equal(only.errnoRet, 1);
+  assert.ok(isUnconditional(only));
   const allowed = rulesNaming("socket").filter((rule) => rule.action === "SCMP_ACT_ALLOW");
   const families = allowed.map((rule) => {
     const family = rule.args?.find((argument) => argument.index === 0);
