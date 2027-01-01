@@ -168,6 +168,7 @@ ts_project(
         ":node_modules/@types/node",
         ":node_modules/ajv",
         ":node_modules/fast-check",
+        ":node_modules/xstate",
         # scripts/check/gate-closure.mjs (imported by test/omp) drives the
         # TypeScript compiler API; in the plain runner it resolves from
         # the checkout's node_modules like any other dependency.

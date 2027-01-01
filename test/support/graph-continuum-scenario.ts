@@ -10,7 +10,7 @@
  * post-land attempts are driveEvent steps and are labelled as such).
  *
  * Usage (adapter must be enabled):
- *   REALM_CONTINUUM_ADAPTER=1 node dist/src/session/graph-continuum-scenario.js \
+ *   REALM_CONTINUUM_ADAPTER=1 node dist/test/support/graph-continuum-scenario.js \
  *     <conformance-drive.json> <roles.json> <proof-drive.json>
  *
  * Two graphs are driven, both suffixed with the run's UTC timestamp:
@@ -25,8 +25,8 @@
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { appendEvent } from "./graph-events.js";
-import type { GraphState } from "./graph-states.js";
+import { appendEvent } from "../../src/session/graph-events.js";
+import type { GraphState } from "../../src/session/graph-states.js";
 import {
   deriveNodeId,
   driveEvent,
@@ -35,7 +35,7 @@ import {
   nodeState,
   type ContinuumEvent,
   type MirrorResult,
-} from "./graph-continuum-adapter.js";
+} from "../../src/session/graph-continuum-adapter.js";
 
 const now = (): string => new Date().toISOString();
 const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14) + "Z";
@@ -198,8 +198,8 @@ function runProof(): NodeLog[] {
 }
 
 function main(): void {
-  if (!isEnabled()) throw new Error("REALM_CONTINUUM_ADAPTER must be '1' to run the scenario");
-  initContinuumAdapter();
+  if (!isEnabled(process.env)) throw new Error("REALM_CONTINUUM_ADAPTER must be '1' to run the scenario");
+  initContinuumAdapter(process.env);
   const [drivePath, rolesPath, proofPath] = process.argv.slice(2);
   if (!drivePath || !rolesPath || !proofPath) {
     throw new Error("usage: graph-continuum-scenario.js <drive.json> <roles.json> <proof.json>");

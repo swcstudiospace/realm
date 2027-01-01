@@ -24,6 +24,9 @@ const CHILD_PROCESS_ALLOWED = [
   "src/daemon/swarm-receiver.ts",
   // Runs an operator-installed effect compensator (CF-REALM-09) with no arguments and no shell; it never spawns.
   "src/effects/compensators.ts",
+  // Runs bendsql and the JetStream publisher for the opt-in continuum mirror with argument arrays, no shell and a named
+  // environment; it never spawns (owner decision, PR 487).
+  "src/session/graph-continuum-adapter.ts",
   ...DRIVER_CHILD_PROCESS_ALLOWED,
 ];
 const GATE_MODULES = ["src/core/policy.ts", "src/core/states.ts", "src/core/errors.ts", "src/contract/validate.ts"];
@@ -127,7 +130,7 @@ const GENERIC = [...DYNAMIC, ...SPAWN, "openshellBinary", ...GUARDS];
 const withoutKey = (keys, drop) => keys.filter((key) => key !== drop);
 const childProcessPaths = CHILD_PROCESS_PATHS.map((name) => ({
   name,
-  message: "TOOL-02: only the allowlisted modules (src/daemon/launch.ts, src/doctor/checks.ts, src/runtime/session-execution.ts, src/runtime/agentos-workload.ts, src/cli/ssh-spawn.ts, src/daemon/git-broker-host.ts, src/daemon/swarm-receiver.ts, src/effects/compensators.ts, src/runtime/driver/channel.ts, src/runtime/driver/supervisor.ts) import child_process. The two driver modules are phase 9.5 owner decision 2: channel.ts runs openssl, supervisor.ts starts the host supervisor. agentos-workload.ts starts the AgentOS runner child. ssh-spawn.ts runs the confined ssh-session agent. git-broker-host.ts runs the host git credential command and starts the git credential relay child.",
+  message: "TOOL-02: only the allowlisted modules (src/daemon/launch.ts, src/doctor/checks.ts, src/runtime/session-execution.ts, src/runtime/agentos-workload.ts, src/cli/ssh-spawn.ts, src/daemon/git-broker-host.ts, src/daemon/swarm-receiver.ts, src/effects/compensators.ts, src/session/graph-continuum-adapter.ts, src/runtime/driver/channel.ts, src/runtime/driver/supervisor.ts) import child_process. The two driver modules are phase 9.5 owner decision 2: channel.ts runs openssl, supervisor.ts starts the host supervisor. agentos-workload.ts starts the AgentOS runner child. ssh-spawn.ts runs the confined ssh-session agent. git-broker-host.ts runs the host git credential command and starts the git credential relay child. graph-continuum-adapter.ts runs bendsql and the JetStream publisher when the continuum mirror is switched on.",
 }));
 // Dispatcher internals that host adapters (src/mcp, src/acp, src/omp) must never reference (P5-D11, P5-D12).
 const ADAPTER_INTERNALS = [

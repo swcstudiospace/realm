@@ -63,7 +63,7 @@ function planFor(from: GraphState, to: GraphState, cause?: string): MappingPlan 
   return planKernelEvents({ from, to, ...(cause === undefined ? {} : { cause }) }, AT);
 }
 
-test("planner covers every legal (from, to) pair per the adapter spec", () => {
+void test("planner covers every legal (from, to) pair per the adapter spec", () => {
   let legal = 0;
   for (const from of GRAPH_STATES) {
     for (const to of GRAPH_STATES) {
@@ -88,7 +88,7 @@ test("planner covers every legal (from, to) pair per the adapter spec", () => {
   assert.equal(legal, 23);
 });
 
-test("illegal pairs are refused, never guessed", () => {
+void test("illegal pairs are refused, never guessed", () => {
   for (const [from, to] of [
     ["queued", "completed"],
     ["queued", "waiting"],
@@ -103,49 +103,36 @@ test("illegal pairs are refused, never guessed", () => {
   }
 });
 
-test("hold reasons carry the cause, defaulting to the graph move", () => {
+void test("hold reasons carry the cause, defaulting to the graph move", () => {
   const withCause = planFor("running", "waiting", "waiting on review");
-  assert.equal(withCause.kind, "events");
-  if (withCause.kind === "events") {
-    const hold = withCause.events[0];
-    assert.ok(hold?.type === "HOLD" && hold.reason === "waiting on review");
-  }
+  assert.ok(withCause.kind === "events");
+  assert.ok(withCause.events[0]?.type === "HOLD" && withCause.events[0].reason === "waiting on review");
   const noCause = planFor("running", "paused");
-  assert.equal(noCause.kind, "events");
-  if (noCause.kind === "events") {
-    const hold = noCause.events[0];
-    assert.ok(hold?.type === "HOLD" && hold.reason === "graph running->paused");
-  }
+  assert.ok(noCause.kind === "events");
+  assert.ok(noCause.events[0]?.type === "HOLD" && noCause.events[0].reason === "graph running->paused");
   const block = planFor("reconciling", "conflicted", "digest mismatch");
-  assert.equal(block.kind, "events");
-  if (block.kind === "events") {
-    const b = block.events[0];
-    assert.ok(b?.type === "BLOCK" && b.reason === "digest mismatch");
-  }
+  assert.ok(block.kind === "events");
+  assert.ok(block.events[0]?.type === "BLOCK" && block.events[0].reason === "digest mismatch");
 });
 
-test("failure holds note kind=failure in the reason text", () => {
+void test("failure holds note kind=failure in the reason text", () => {
   for (const from of ["running", "reconciling"] as GraphState[]) {
     const plan = planFor(from, "failed", "worker exited 1");
-    assert.equal(plan.kind, "events");
-    if (plan.kind === "events") {
-      const hold = plan.events[0];
-      assert.ok(hold?.type === "HOLD" && hold.reason.includes("kind=failure"), hold?.type === "HOLD" ? hold.reason : "");
-      assert.ok(hold?.type === "HOLD" && hold.reason.includes("worker exited 1"));
-    }
+    assert.ok(plan.kind === "events");
+    const hold = plan.events[0];
+    assert.ok(hold?.type === "HOLD");
+    assert.ok(hold.reason.includes("kind=failure"), hold.reason);
+    assert.ok(hold.reason.includes("worker exited 1"));
   }
 });
 
-test("LAND is planned with an empty placeholder ref (the mirror seeds the receipt)", () => {
+void test("LAND is planned with an empty placeholder ref (the mirror seeds the receipt)", () => {
   const plan = planFor("running", "completed");
-  assert.equal(plan.kind, "events");
-  if (plan.kind === "events") {
-    const land = plan.events[0];
-    assert.ok(land?.type === "LAND" && land.evidenceRef === "");
-  }
+  assert.ok(plan.kind === "events");
+  assert.ok(plan.events[0]?.type === "LAND" && plan.events[0].evidenceRef === "");
 });
 
-test("state map matches kernel/adapters/realm.md", () => {
+void test("state map matches kernel/adapters/realm.md", () => {
   assert.equal(kernelStateFor("queued"), "proposed");
   assert.equal(kernelStateFor("running"), "active");
   assert.equal(kernelStateFor("reconciling"), "active");
@@ -156,45 +143,40 @@ test("state map matches kernel/adapters/realm.md", () => {
   assert.equal(kernelStateFor("completed"), "landed");
 });
 
-test("node identity is sanitised (no dots or whitespace in either segment)", () => {
+void test("node identity is sanitised (no dots or whitespace in either segment)", () => {
   assert.equal(sanitiseSegment("a.b c\td"), "a-b-c-d");
   assert.equal(deriveNodeId("g.1 x", "wt.2"), "g-1-x/wt-2");
   // Realm ids are already SAFE_ID; sanitising is a no-op for them.
   assert.equal(deriveNodeId("realm-w5-conf-1", "wt-alpha"), "realm-w5-conf-1/wt-alpha");
 });
 
-test("the adapter is inert unless REALM_CONTINUUM_ADAPTER is exactly '1'", () => {
+void test("the adapter is inert unless REALM_CONTINUUM_ADAPTER is exactly '1'", () => {
   assert.equal(isEnabled({}), false);
   assert.equal(isEnabled({ REALM_CONTINUUM_ADAPTER: "0" }), false);
   assert.equal(isEnabled({ REALM_CONTINUUM_ADAPTER: "true" }), false);
   assert.equal(isEnabled({ REALM_CONTINUUM_ADAPTER: "1" }), true);
 });
 
-test("disabled adapter: mirrorGraphTransition is a no-op refusal and never throws", () => {
-  const saved = process.env.REALM_CONTINUUM_ADAPTER;
-  delete process.env.REALM_CONTINUUM_ADAPTER;
-  try {
-    const results = mirrorGraphTransition({
-      seq: 1,
-      graphId: "g-disabled",
-      worktreeId: "wt-a",
-      from: "queued",
-      to: "running",
-      at: AT,
-    });
-    assert.equal(results.length, 1);
-    assert.equal(results[0]?.refused, true);
-    assert.match(results[0]?.why ?? "", /disabled/);
-  } finally {
-    if (saved === undefined) {
-      delete process.env.REALM_CONTINUUM_ADAPTER;
-    } else {
-      process.env.REALM_CONTINUUM_ADAPTER = saved;
-    }
-  }
+void test("an adapter nobody initialised: mirrorGraphTransition is a no-op refusal and never throws", (t) => {
+  const warned = t.mock.method(console, "warn", () => undefined);
+  assert.equal(initContinuumAdapter({ REALM_CONTINUUM_ADAPTER: "1" }), false);
+  assert.match(String(warned.mock.calls[0]?.arguments[0]), /HOME is not set/);
+  assert.equal(initContinuumAdapter({}), false);
+  assert.equal(warned.mock.callCount(), 1);
+  const results = mirrorGraphTransition({
+    seq: 1,
+    graphId: "g-disabled",
+    worktreeId: "wt-a",
+    from: "queued",
+    to: "running",
+    at: AT,
+  });
+  assert.equal(results.length, 1);
+  assert.equal(results[0]?.refused, true);
+  assert.match(results[0].why ?? "", /disabled/);
 });
 
-test("enabled: only legal transitions with resolved evidence reach the ledger, and the password never reaches argv", () => {
+void test("enabled: only legal transitions with resolved evidence reach the ledger, and the password never reaches argv", () => {
   const dir = mkdtempSync(join(tmpdir(), "realm-continuum-test-"));
   const log = join(dir, "argv.log");
   const script = (name: string, body: string): string => {
@@ -204,18 +186,23 @@ test("enabled: only legal transitions with resolved evidence reach the ledger, a
     return path;
   };
   writeFileSync(join(dir, "pass"), "pw-only-in-env");
+  const seen = join(dir, "child-env.log");
   const env: Record<string, string> = {
     REALM_CONTINUUM_ADAPTER: "1",
-    CONTINUUM_BENDSQL: script("bendsql", `printf '%s\\n' "$*" >> '${log}'`),
+    PATH: "/usr/bin:/bin",
+    HOME: dir,
+    UNRELATED_SECRET: "never-handed-on",
+    PYTHONPATH: join(dir, "poison"),
+    CONTINUUM_BENDSQL: script("bendsql", `printf '%s\\n' "$*" >> '${log}'\nenv >> '${seen}'`),
     CONTINUUM_PYTHON: script("python", "echo seq=1"),
     CONTINUUM_PASS_FILE: join(dir, "pass"),
     CONTINUUM_OUTBOX: join(dir, "outbox.jsonl"),
   };
-  const before = Object.fromEntries(Object.keys(env).map((key) => [key, process.env[key]]));
-  Object.assign(process.env, env);
   try {
-    assert.equal(initContinuumAdapter(), true);
-    const node = `test-${process.pid}/wt`;
+    assert.equal(initContinuumAdapter(env), true);
+    const node = `test-${String(process.pid)}/wt`;
+    // Changing the caller's object after init changes nothing.
+    env["CONTINUUM_BENDSQL"] = "/nonexistent/bendsql";
     const at = "2026-12-23T00:00:00.000Z";
     assert.equal(mirrorEvent(node, { type: "GATE_APPROVE", at }).refused, true);
     assert.deepEqual({ ...mirrorEvent(node, { type: "ACTIVATE", at }), seq: undefined }, { nodeId: node, event: "ACTIVATE", refused: false, seq: undefined, toState: "active" });
@@ -223,11 +210,12 @@ test("enabled: only legal transitions with resolved evidence reach the ledger, a
     const argv = readFileSync(log, "utf8");
     assert.equal(argv.match(/INSERT INTO continuum_transitions/g)?.length, 1);
     assert.doesNotMatch(argv, /pw-only-in-env/);
+    const childSaw = readFileSync(seen, "utf8");
+    assert.match(childSaw, /^BENDSQL_DSN=/m);
+    assert.doesNotMatch(childSaw, /never-handed-on/);
+    assert.doesNotMatch(childSaw, /^PYTHONPATH=/m);
   } finally {
-    for (const [key, value] of Object.entries(before)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
+    assert.equal(initContinuumAdapter({}), false);
     rmSync(dir, { recursive: true, force: true });
   }
 });
