@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Buffer } from "node:buffer";
 import { createHmac, randomBytes } from "node:crypto";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import {
   KEY_BYTES,
   TOKEN_CAPABILITIES,
@@ -359,8 +359,8 @@ void test("a good result carries only the claims, never the key", () => {
   assert.equal(json.includes(KEY.toString("hex")), false);
 });
 
-void test("every single-character substitution of a valid token is refused (property)", () => {
-  assertProperty(
+void test("every single-character substitution of a valid token is refused (property)", async () => {
+  await assertProperty(
     fc.property(fc.nat({ max: GOOD.length - 1 }), fc.nat({ max: ALPHABET.length - 1 }), (position, pick) => {
       const replacement = ALPHABET.charAt(pick);
       if (replacement === GOOD.charAt(position)) {
@@ -373,8 +373,8 @@ void test("every single-character substitution of a valid token is refused (prop
   );
 });
 
-void test("every single-character deletion of a valid token is refused (property)", () => {
-  assertProperty(
+void test("every single-character deletion of a valid token is refused (property)", async () => {
+  await assertProperty(
     fc.property(fc.nat({ max: GOOD.length - 1 }), (position) => {
       const mutated = GOOD.slice(0, position) + GOOD.slice(position + 1);
       assert.equal(verify(mutated).ok, false, `accepted a deletion at ${String(position)}`);

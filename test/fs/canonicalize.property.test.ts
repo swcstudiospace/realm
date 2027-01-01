@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
-import fc from "fast-check";
+import * as fc from "fast-check";
 import { RealmError } from "../../src/core/errors.js";
 import { canonicalize, errnoOf, type CanonicalPath } from "../../src/fs/canonicalize.js";
 import { bindRoot, isInsideRoot } from "../../src/fs/root.js";
@@ -138,8 +138,8 @@ function snapshot(dir: string): string[] {
     });
 }
 
-void test("QR-07: no accepted path escapes the root, in read or write mode", () => {
-  assertProperty(
+void test("QR-07: no accepted path escapes the root, in read or write mode", async () => {
+  await assertProperty(
     fc.property(relPath, modes, (path, mode) => {
       const outcome = attempt(path, mode);
       if (outcome.kind === "ok") {
@@ -149,14 +149,14 @@ void test("QR-07: no accepted path escapes the root, in read or write mode", () 
   );
 });
 
-void test("QR-07: an absolute relPath is always rejected", () => {
-  assertProperty(fc.property(relPath, modes, (path, mode) => {
+void test("QR-07: an absolute relPath is always rejected", async () => {
+  await assertProperty(fc.property(relPath, modes, (path, mode) => {
     assert.equal(attempt(`/${path}`, mode).kind, "rejected");
   }));
 });
 
-void test("QR-07: canonicalize agrees with the kernel's realpath wherever the kernel resolves the path", () => {
-  assertProperty(
+void test("QR-07: canonicalize agrees with the kernel's realpath wherever the kernel resolves the path", async () => {
+  await assertProperty(
     fc.property(relPath, (path) => {
       fc.pre(!isAbsolute(path));
       const outcome = attempt(path, "read");
@@ -180,17 +180,17 @@ void test("QR-07: canonicalize agrees with the kernel's realpath wherever the ke
   );
 });
 
-void test("QR-07: a NUL in a segment that the walk looks up is rejected", () => {
+void test("QR-07: a NUL in a segment that the walk looks up is rejected", async () => {
   const word = fc.stringMatching(/^[a-z0-9]{0,4}$/);
   const nulName = fc.tuple(word, word).map(([head, tail]) => `${head}\0${tail}`);
-  assertProperty(
+  await assertProperty(
     fc.property(fc.constantFrom("", "a/", "a/b/", "in/", "./", "a/../"), nulName, modes, (prefix, name, mode) => {
       assert.equal(attempt(`${prefix}${name}`, mode).kind, "rejected");
     }),
   );
 });
 
-void test("QR-07: a NUL after a missing segment is reported absent and is never a write target", () => {
+void test("QR-07: a NUL after a missing segment is reported absent and is never a write target", async () => {
   // FINDING (see the pull request): the walk does not look a segment up once an earlier one is missing,
   // so "new/\0x" is accepted as absent with two missing segments. Nothing reaches a system call, and
   // lockedWrite creates only when exactly one segment is missing, so the input cannot create anything.
@@ -199,7 +199,7 @@ void test("QR-07: a NUL after a missing segment is reported absent and is never 
     result: { status: "absent", nearest: root.realPath, missing: ["new", "\0x"] },
   });
   const before = snapshot(base);
-  assertProperty(
+  await assertProperty(
     fc.property(
       fc.constantFrom("new", "nope", "a/new", "in/new", "a/b/new"),
       fc.stringMatching(/^[a-z0-9]{0,4}$/),
@@ -215,8 +215,8 @@ void test("QR-07: a NUL after a missing segment is reported absent and is never 
   assert.deepEqual(snapshot(base), before);
 });
 
-void test("QR-07: an absent result names a real directory inside the root and clean missing segments", () => {
-  assertProperty(
+void test("QR-07: an absent result names a real directory inside the root and clean missing segments", async () => {
+  await assertProperty(
     fc.property(relPath, modes, (path, mode) => {
       const outcome = attempt(path, mode);
       if (outcome.kind !== "ok" || outcome.result.status !== "absent") {
@@ -235,8 +235,8 @@ void test("QR-07: an absent result names a real directory inside the root and cl
   );
 });
 
-void test("QR-07: canonicalizing an accepted result's relative form returns the same result", () => {
-  assertProperty(
+void test("QR-07: canonicalizing an accepted result's relative form returns the same result", async () => {
+  await assertProperty(
     fc.property(relPath, modes, (path, mode) => {
       const outcome = attempt(path, mode);
       if (outcome.kind !== "ok") {
@@ -248,9 +248,9 @@ void test("QR-07: canonicalizing an accepted result's relative form returns the 
   );
 });
 
-void test("QR-07: a link at the final segment is refused in write mode and followed only inside the root in read mode", () => {
+void test("QR-07: a link at the final segment is refused in write mode and followed only inside the root in read mode", async () => {
   const prefix = fc.constantFrom(...ROOT_PREFIXES);
-  assertProperty(
+  await assertProperty(
     fc.property(prefix, fc.constantFrom(...Object.keys(LINKS)), (head, link) => {
       assert.equal(attempt(`${head}${link}`, "write").kind, "rejected");
       const outcome = attempt(`${head}${link}`, "read");
@@ -273,10 +273,10 @@ void test("QR-07: unicode spellings are bytewise, so NFC and NFD name different 
   assert.ok(below.kind === "ok" && below.result.status === "absent");
 });
 
-void test("QR-07: isInsideRoot is true for the root and its descendants and false for siblings and escapes", () => {
+void test("QR-07: isInsideRoot is true for the root and its descendants and false for siblings and escapes", async () => {
   const name = fc.stringMatching(/^[a-z0-9]{1,8}$/).filter((value) => value !== "ws");
   const suffix = fc.stringMatching(/^[a-z0-9._-]{1,5}$/);
-  assertProperty(
+  await assertProperty(
     fc.property(name, suffix, (child, extra) => {
       assert.equal(isInsideRoot(root, root.realPath), true);
       assert.equal(isInsideRoot(root, `${root.realPath}/${child}`), true);
@@ -286,9 +286,9 @@ void test("QR-07: isInsideRoot is true for the root and its descendants and fals
   );
 });
 
-void test("QR-07: rejected and accepted inputs leave the whole temporary tree untouched", () => {
+void test("QR-07: rejected and accepted inputs leave the whole temporary tree untouched", async () => {
   const before = snapshot(base);
-  assertProperty(
+  await assertProperty(
     fc.property(relPath, modes, (path, mode) => {
       attempt(path, mode);
     }),

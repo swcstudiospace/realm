@@ -4,7 +4,7 @@
 // failure on CI reproduces locally. REALM_PROPERTY_SEED overrides the seed with an integer; the value
 // "random" draws a fresh seed to explore beyond the fixed inputs, and the failure message names it.
 
-import fc from "fast-check";
+import * as fc from "fast-check";
 
 export const DEFAULT_NUM_RUNS = 200;
 export const DEFAULT_SEED = 20261029;
@@ -28,13 +28,14 @@ export interface PropertyOptions {
   readonly numRuns?: number;
 }
 
-// Runs a synchronous property. A failure is rethrown with the seed, the replay instruction and
+// Runs a property (fast-check v5 runners are promise-based, so this helper is async). A failure
+// is rethrown with the seed, the replay instruction and
 // fast-check's report, which holds the shrunk counterexample and the replay path.
-export function assertProperty<Ts>(property: fc.IProperty<Ts>, options: PropertyOptions = {}): void {
+export async function assertProperty<Ts>(property: fc.Property<Ts>, options: PropertyOptions = {}): Promise<void> {
   const seed = propertySeed();
   const numRuns = options.numRuns ?? DEFAULT_NUM_RUNS;
   try {
-    fc.assert(property, { numRuns, seed, verbose: fc.VerbosityLevel.Verbose });
+    await fc.assert(property, { numRuns, seed, verbose: fc.VerbosityLevel.Verbose });
   } catch (error: unknown) {
     const report = error instanceof Error ? error.message : String(error);
     throw new Error(`property failed with seed ${String(seed)}; rerun with REALM_PROPERTY_SEED=${String(seed)}\n${report}`, {
