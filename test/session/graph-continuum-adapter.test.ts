@@ -157,9 +157,12 @@ void test("the adapter is inert unless REALM_CONTINUUM_ADAPTER is exactly '1'", 
   assert.equal(isEnabled({ REALM_CONTINUUM_ADAPTER: "1" }), true);
 });
 
-void test("an adapter nobody initialised: mirrorGraphTransition is a no-op refusal and never throws", () => {
+void test("an adapter nobody initialised: mirrorGraphTransition is a no-op refusal and never throws", (t) => {
+  const warned = t.mock.method(console, "warn", () => undefined);
   assert.equal(initContinuumAdapter({ REALM_CONTINUUM_ADAPTER: "1" }), false);
+  assert.match(String(warned.mock.calls[0]?.arguments[0]), /HOME is not set/);
   assert.equal(initContinuumAdapter({}), false);
+  assert.equal(warned.mock.callCount(), 1);
   const results = mirrorGraphTransition({
     seq: 1,
     graphId: "g-disabled",

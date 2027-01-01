@@ -330,6 +330,8 @@ export function initContinuumAdapter(env: EnvironmentLike): boolean {
   // A copy, so a later change to the caller's object cannot change what the mirror does.
   environment = { ...env };
   if (!isEnabled() || environment["HOME"] === undefined) {
+    // Switched on but unusable is a caller mistake, so say so rather than look switched off.
+    if (isEnabled()) console.warn("[graph-continuum-adapter] REALM_CONTINUUM_ADAPTER=1 but HOME is not set: the mirror stays off");
     config = undefined;
     return false;
   }
