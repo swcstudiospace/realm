@@ -4,6 +4,29 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.74] - 2027-01-01
+
+### Added
+- feat(session): mirror Realm graph transitions into the continuum kernel (Wave 5 strangler adapter) (aedbf8af)
+
+### Fixed
+- fix: make main pass again after #487 (#505) (bd58027d)
+- fix(test): migrate fast-check imports and runner to the v5 API (8260b610)
+- fix(confinement): key the terminal filter on the caller ABI (b15f8577)
+- fix(confinement): refuse terminal input injection in every confined process (8d2cd8c9)
+- fix(confinement): grant terminal ioctls on the exact /dev/tty file (DEV kind) (e4346b6d)
+- fix(confinement): grant terminal ioctls on the exact /dev/tty file (DEV kind) (9e0e5885)
+
+### Maintenance
+- chore(review): pin REVIEWER_REF to cf1de382 - Candidate B (quiet-round stop) driver (9e61eace)
+- chore(ci): bump muse-review REVIEWER_REF to aa65293c (a9e873e3)
+- build(deps): bump ajv from 8.20.0 to 8.21.0 (e0fc9a04)
+- build(deps-dev): bump fast-check from 4.11.0 to 5.0.1 (e34310b2)
+- build(deps-dev): bump typescript-eslint (772dce54)
+- chore(worktree-consolidation): preserve sitedeps working tree (owner directive 2026-12-25) (5bceb6b6)
+- chore(worktree-consolidation): preserve agent-realm working tree (owner directive 2026-12-25) (48bd18f1)
+- build(deps): move the docs site to a patched Vite (a2d1ab7d)
+
 ## [0.18.73] - 2026-12-29
 
 ### Changed
