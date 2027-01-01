@@ -4,6 +4,14 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.75] - 2027-01-01
+
+### Fixed
+- fix(runtime): deny socketcall explicitly so crun loads the sandbox seccomp profile (eb03465f)
+
+### Maintenance
+- test(runtime): avoid a non-null assertion in the seccomp profile test (ba439258)
+
 ## [0.18.74] - 2027-01-01
 
 ### Added
