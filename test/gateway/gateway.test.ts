@@ -370,8 +370,10 @@ void test("FAB-15/16: initialize issues a scoped Ed25519 binding receipt that ve
 
   const issueLines = f.audits.filter((entry) => entry.tool === "gateway.receipt.issue");
   assert.equal(issueLines.length, 1);
-  assert.equal(issueLines[0]?.outcome, "ok");
-  assert.equal(issueLines[0]?.host, "bot-a");
+  const issueLine = issueLines[0];
+  assert.ok(issueLine !== undefined, "expected one receipt issue audit line");
+  assert.equal(issueLine.outcome, "ok");
+  assert.equal(issueLine.host, "bot-a");
   const serialized = JSON.stringify(f.audits);
   assert.equal(serialized.includes(TOKEN_A), false);
   assert.equal(serialized.includes(receipt.signature), false);
@@ -402,9 +404,11 @@ void test("FAB-15: an allowed tools/call is forwarded to the daemon through the 
   assert.deepEqual(forwarded.tool, { status: {} });
   const callLines = f.audits.filter((entry) => entry.tool === "gateway.call");
   assert.equal(callLines.length, 1);
-  assert.equal(callLines[0]?.outcome, "ok");
-  assert.equal(callLines[0]?.host, "bot-a");
-  assert.equal(callLines[0]?.path, WS_A);
+  const callLine = callLines[0];
+  assert.ok(callLine !== undefined, "expected one gateway call audit line");
+  assert.equal(callLine.outcome, "ok");
+  assert.equal(callLine.host, "bot-a");
+  assert.equal(callLine.path, WS_A);
 });
 
 void test("FAB-16: bot A naming bot B's workspace is POLICY_DENIED and audited", async (t) => {
@@ -524,8 +528,10 @@ void test("FAB-17: per-bot rate limit is deterministic, isolated per bot and aud
 
   const rateLines = f.audits.filter((entry) => entry.tool === "gateway.rate.refuse");
   assert.equal(rateLines.length, 1);
-  assert.equal(rateLines[0]?.host, "bot-a");
-  assert.equal(rateLines[0]?.outcome, "POLICY_DENIED");
+  const rateLine = rateLines[0];
+  assert.ok(rateLine !== undefined, "expected one rate-refusal audit line");
+  assert.equal(rateLine.host, "bot-a");
+  assert.equal(rateLine.outcome, "POLICY_DENIED");
 });
 
 void test("FAB-17: daemon unreachable fails closed with a structured error and no tool output", async (t) => {

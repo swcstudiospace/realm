@@ -28,7 +28,7 @@ const authority = {
 void test("FAB-15: gateway serve rejects a malformed command line with usage and reads no file", async () => {
   let readCalls = 0;
   const deps = {
-    readFile: (_path: string): string => {
+    readFile: (): string => {
       readCalls += 1;
       return configText();
     },

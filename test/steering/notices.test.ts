@@ -69,8 +69,10 @@ void test("two sessions on one project: the other session receives one steering 
 
   const deliveries = await notifyReconciliation({ config, audit: sink.audit }, input);
   assert.equal(deliveries.length, 1);
-  assert.equal(deliveries[0]?.targetSession, f.secondSession);
-  assert.equal(deliveries[0]?.delivered, true);
+  const firstDelivery = deliveries[0];
+  assert.ok(firstDelivery !== undefined, "expected one steering delivery");
+  assert.equal(firstDelivery.targetSession, f.secondSession);
+  assert.equal(firstDelivery.delivered, true);
 
   assert.equal(calls.length, 1);
   const call = calls[0];
@@ -89,12 +91,13 @@ void test("two sessions on one project: the other session receives one steering 
 
   assert.equal(sink.entries.length, 1);
   const audited = sink.entries[0];
-  assert.equal(audited?.tool, "thread.reconcile.notice");
-  assert.equal(audited?.sessionId, f.secondSession);
-  assert.equal(audited?.outcome, "ok");
-  assert.equal(audited?.path, "src/doc.ts");
-  assert.equal(audited?.graphId, "project-1");
-  assert.equal(audited?.threadId, f.firstThread);
+  assert.ok(audited !== undefined, "expected one steering notice audit entry");
+  assert.equal(audited.tool, "thread.reconcile.notice");
+  assert.equal(audited.sessionId, f.secondSession);
+  assert.equal(audited.outcome, "ok");
+  assert.equal(audited.path, "src/doc.ts");
+  assert.equal(audited.graphId, "project-1");
+  assert.equal(audited.threadId, f.firstThread);
 
   // The same edit is never announced twice to one session.
   const replay = await notifyReconciliation({ config, audit: sink.audit }, input);
@@ -151,11 +154,15 @@ void test("a steering delivery failure is degraded, audited and never thrown (FA
     input,
   );
   assert.equal(deliveries.length, 1);
-  assert.equal(deliveries[0]?.delivered, false);
-  assert.equal(deliveries[0]?.code, "REALM_NOT_ACTIVE");
+  const failedDelivery = deliveries[0];
+  assert.ok(failedDelivery !== undefined, "expected one degraded delivery record");
+  assert.equal(failedDelivery.delivered, false);
+  assert.equal(failedDelivery.code, "REALM_NOT_ACTIVE");
   assert.equal(sink.entries.length, 1);
-  assert.equal(sink.entries[0]?.tool, "thread.reconcile.notice");
-  assert.equal(sink.entries[0]?.outcome, "REALM_NOT_ACTIVE");
+  const failedAudit = sink.entries[0];
+  assert.ok(failedAudit !== undefined, "expected one failed-notice audit entry");
+  assert.equal(failedAudit.tool, "thread.reconcile.notice");
+  assert.equal(failedAudit.outcome, "REALM_NOT_ACTIVE");
   assert.ok(warnings.includes("thread.reconcile.notice_failed"));
 
   // The failed edit is not announced again to the same session.
