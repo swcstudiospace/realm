@@ -45,6 +45,9 @@ const DEFAULTS = {
     heal: { enabled: false, sustainedEvaluations: 3, maxAttemptsPerWindow: 2, cooldownMs: 600000 },
   },
   warmPool: { size: 0, maxAgeMs: 300000 },
+  isolation: { tier: "workspace", standardRoots: [] },
+  threads: { mode: "exclusive" },
+  runtime: { backend: "podman" },
 };
 
 void test("an empty object resolves to the D-15 defaults", () => {

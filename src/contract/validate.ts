@@ -288,6 +288,7 @@ export interface CrewsPolicy {
 // standard admits the configured standard roots (workspaceRoots when standardRoots is empty) and keeps public egress
 // deny-all, with only the operator-configured loopback Substrate MCP bridge as a door.
 export type IsolationTier = "workspace" | "standard";
+// The policy's isolation section: the tier in force and the extra roots the standard tier admits.
 export interface IsolationPolicy {
   readonly tier: IsolationTier;
   readonly standardRoots: readonly string[];
@@ -296,6 +297,7 @@ export interface IsolationPolicy {
 // The delta-thread mode (v19.0, FAB-04): exclusive is today's one-live-sandbox-per-pinned-root posture (the default);
 // shared admits several worktree-bound sessions against one project Realm.
 export type ThreadsMode = "exclusive" | "shared";
+// The policy's delta-thread section: exclusive or shared thread mode.
 export interface ThreadsPolicy {
   readonly mode: ThreadsMode;
 }
@@ -303,6 +305,7 @@ export interface ThreadsPolicy {
 // The sandbox runtime backend (v19.0, FAB-12): podman is today's OpenShell path (the default); nomad-kata runs one
 // Kata guest scheduled by Nomad per project folder.
 export type RuntimeBackend = "podman" | "nomad-kata";
+// The policy's sandbox runtime section.
 export interface RuntimePolicy {
   readonly backend: RuntimeBackend;
 }

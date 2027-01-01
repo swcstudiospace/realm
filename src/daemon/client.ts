@@ -43,6 +43,8 @@ import type { BlockedStep, RollbackPlan, RollbackReceipt, ReplayDone } from "../
 import { isSessionId, sessionIdOfWorkspace } from "../session/paths.js";
 import type { SessionQuotaUsage } from "../quotas/quotas.js";
 import type { LeaseView } from "../core/lease-contract.js";
+import type { IsolationStatus } from "../core/isolation.js";
+import type { RuntimeStatus } from "../runtime/backend.js";
 import type { LeaseClientReply, LeaseClientRequest } from "../core/lease-contract.js";
 import { leaseReplyOf } from "./lease-reply.js";
 import type { DriftSummary } from "../health/drift.js";
@@ -67,6 +69,10 @@ export interface DaemonStatus extends StatusValue {
   // daemon that predates them, runs no monitor, or has not judged the session yet.
   readonly health?: HealthSummary;
   readonly drift?: DriftSummary;
+  // The isolation tier in effect and its admitted roots (v19.0, FAB-01..03). Older daemons omit it.
+  readonly isolation?: IsolationStatus;
+  // The sandbox runtime backend in effect (v19.0, FAB-12). Older daemons omit it.
+  readonly runtime?: RuntimeStatus;
 }
 
 export interface DaemonClient {
