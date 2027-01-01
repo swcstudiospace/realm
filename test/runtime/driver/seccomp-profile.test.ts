@@ -220,8 +220,8 @@ void test("phase 9.6: the digest is the SHA-256 of the exact text, the prefix is
 
 // The vendored profile is a security control: a change to its content moves this digest and byte length, so it is a reviewed edit
 // of both values together with the docs/integration/openshell.md transformation text, never an incidental one (phase 9.7, A10 F4).
-const PINNED_PROFILE_SHA256 = "b9ae747e98588ac13ddb9af11bd7fb830724a15370a858b97dd7d1fcd802e32b";
-const PINNED_PROFILE_BYTES = 18548;
+const PINNED_PROFILE_SHA256 = "6464aefd0ad7a2b6f7cdbb2daa29d799c9400b1e9ed3dceb6d26c1183d4ce1d6";
+const PINNED_PROFILE_BYTES = 18734;
 
 void test("phase 9.7: the vendored profile's content is pinned by digest and byte length", () => {
   assert.equal(SECCOMP_PROFILE_SHA256, PINNED_PROFILE_SHA256);
@@ -356,8 +356,17 @@ void test("phase 9.7: every deny rule added for namespaces, mounts, clone3 and c
   assert.ok(clone !== undefined && rules.indexOf(clone) > firstAllow);
 });
 
-void test("socket is allowed only for the unix, inet, inet6 and netlink families, each matched exactly, and socketcall by no rule", () => {
-  assert.deepEqual(rulesNaming("socketcall"), []);
+void test("socket is allowed only for the unix, inet, inet6 and netlink families, each matched exactly, and socketcall is denied by its own rule", () => {
+  // crun 1.21 (libseccomp) refuses the whole profile when socketcall is named by no rule (`seccomp_rule_add_array: File exists`),
+  // so the deny rule is required; no allow rule may name it.
+  const socketcall = rulesNaming("socketcall");
+  assert.equal(socketcall.length, 1);
+  const only = socketcall[0];
+  assert.ok(only !== undefined);
+  assert.equal(only.action, "SCMP_ACT_ERRNO");
+  assert.equal(only.errno, "EPERM");
+  assert.equal(only.errnoRet, 1);
+  assert.ok(isUnconditional(only));
   const allowed = rulesNaming("socket").filter((rule) => rule.action === "SCMP_ACT_ALLOW");
   const families = allowed.map((rule) => {
     const family = rule.args?.find((argument) => argument.index === 0);

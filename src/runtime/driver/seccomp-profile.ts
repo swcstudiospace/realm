@@ -19,9 +19,10 @@
 // and `pidfd_getfd` with EPERM; `process_vm_readv` and `pidfd_open` stay allowed. Every name moved into a deny rule or the clone
 // rule is removed from the main allow rule, so no syscall is named by two rules. (4) Sockets: `socket` is allowed only for
 // AF_UNIX, AF_INET, AF_INET6 and AF_NETLINK (the audit protocol keeps upstream's EINVAL), each family matched exactly, in place
-// of upstream's capability-conditional rules; `socketcall` is removed from the main allow rule, because a filter cannot read
-// the family it carries. Every other rule, the rule order, the architectures and the default action (SCMP_ACT_ERRNO with errno
-// 38) are upstream's.
+// of upstream's capability-conditional rules; `socketcall` is removed from the main allow rule and denied with EPERM by its
+// own rule: a filter cannot read the family it carries, and crun 1.21 (libseccomp) refuses a profile that names socketcall in
+// no rule with `seccomp_rule_add_array: File exists`, so the explicit deny rule is what lets the profile load. Every other
+// rule, the rule order, the architectures and the default action (SCMP_ACT_ERRNO with errno 38) are upstream's.
 //
 // The written text is JSON.stringify(profile, null, "\t") with no trailing newline, which is upstream's own formatting, so a text
 // diff against the upstream file shows only the transformation. The key order of every object below is upstream's.
@@ -178,6 +179,20 @@ export const SECCOMP_PROFILE: SeccompProfile = deepFreeze<SeccompProfile>({
       excludes: {},
       errnoRet: 38,
       errno: "ENOSYS",
+    },
+    // `socketcall` is the 32-bit compat socket entry, and it takes its address family in memory a filter cannot read, so it is
+    // never allowed. It is denied with EPERM by this explicit rule with the other deny rules; crun 1.21 (libseccomp) refuses a
+    // profile that names it in no rule with `seccomp_rule_add_array: File exists`, so a profile without this rule fails every
+    // container start. No allow rule names it.
+    {
+      names: ["socketcall"],
+      action: "SCMP_ACT_ERRNO",
+      args: [],
+      comment: "",
+      includes: {},
+      excludes: {},
+      errnoRet: 1,
+      errno: "EPERM",
     },
     // Cross-process access. A separate rule, so a runtime that needs one of these can drop this rule alone. process_vm_readv and
     // pidfd_open stay allowed.
