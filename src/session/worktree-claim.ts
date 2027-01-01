@@ -469,6 +469,25 @@ function parseOwner(text: string): ClaimOwner | undefined {
   };
 }
 
+// Refuses LOCK_CONFLICT when the worktree's claim lock is held (or was replaced) by another
+// owner. An absent lock is left to the caller: a session whose claim was never published is
+// not a takeover. The current process is the owner when pid, start time and boot id match.
+export function assertWorktreeClaimNotTakenOver(stateDir: string, worktreeId: string): void {
+  const text = readLockFile(claimLockPathOf(stateDir, worktreeId));
+  if (text === undefined) {
+    return;
+  }
+  const owner = parseOwner(text);
+  if (owner === undefined) {
+    throw makeRealmError("LOCK_CONFLICT");
+  }
+  const bootId = currentBootId() ?? "";
+  const startTicks = String(startTicksOf(process.pid) ?? 0);
+  if (owner.pid !== process.pid || owner.startTicks !== startTicks || owner.bootId !== bootId) {
+    throw makeRealmError("LOCK_CONFLICT");
+  }
+}
+
 // Releases the claim lock file. Never throws: an absent file is already released, and any
 // other removal failure is swallowed, so release is idempotent and safe in a finally.
 export function releaseWorktreeClaim(lockPath: string): void {

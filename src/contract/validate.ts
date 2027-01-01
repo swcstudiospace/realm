@@ -284,6 +284,29 @@ export interface CrewsPolicy {
   readonly maxMembers: number;
 }
 
+// The isolation tier of a session (v19.0, FAB-01..03): workspace is today's pinned-root confinement (the default);
+// standard admits the configured standard roots (workspaceRoots when standardRoots is empty) and keeps public egress
+// deny-all, with only the operator-configured loopback Substrate MCP bridge as a door.
+export type IsolationTier = "workspace" | "standard";
+export interface IsolationPolicy {
+  readonly tier: IsolationTier;
+  readonly standardRoots: readonly string[];
+}
+
+// The delta-thread mode (v19.0, FAB-04): exclusive is today's one-live-sandbox-per-pinned-root posture (the default);
+// shared admits several worktree-bound sessions against one project Realm.
+export type ThreadsMode = "exclusive" | "shared";
+export interface ThreadsPolicy {
+  readonly mode: ThreadsMode;
+}
+
+// The sandbox runtime backend (v19.0, FAB-12): podman is today's OpenShell path (the default); nomad-kata runs one
+// Kata guest scheduled by Nomad per project folder.
+export type RuntimeBackend = "podman" | "nomad-kata";
+export interface RuntimePolicy {
+  readonly backend: RuntimeBackend;
+}
+
 // Output of validating the policy schema: defaults are already applied.
 export interface Policy {
   readonly mode: PolicyMode;
@@ -330,6 +353,15 @@ export interface Policy {
   readonly directoryGrantCeiling?: DirectoryGrantCeilingPolicy;
   // Present only when the policy names it (no schema default), and then with its members filled in. Absent means crews are off.
   readonly crews?: CrewsPolicy;
+  // Always present on a validated policy (the schema fills the default, tier workspace). Optional in the type only so
+  // hand-built Policy literals keep compiling; an absent value means the workspace tier.
+  readonly isolation?: IsolationPolicy;
+  // Always present on a validated policy (the schema fills the default, mode exclusive). Optional in the type only so
+  // hand-built Policy literals keep compiling; an absent value means exclusive.
+  readonly threads?: ThreadsPolicy;
+  // Always present on a validated policy (the schema fills the default, backend podman). Optional in the type only so
+  // hand-built Policy literals keep compiling; an absent value means podman.
+  readonly runtime?: RuntimePolicy;
 }
 
 // The arguments of an exec call: an argv, or a shell script.
@@ -508,6 +540,8 @@ export interface SessionRecord {
   readonly controlSocketPath: string;
   readonly containerId?: string | null;
   readonly generation?: number;
+  // The isolation tier of the session (v19.0, FAB-01..03): workspace (default) or standard. Absent on older records.
+  readonly isolationTier?: IsolationTier;
 }
 
 // The typed value each named schema validates to.

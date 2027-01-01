@@ -17,7 +17,7 @@
 import { execFile } from "node:child_process";
 import { accessSync, constants, existsSync, statSync, type Stats } from "node:fs";
 import { dirname, join } from "node:path";
-import { SchemaInvalidError } from "../contract/validate.js";
+import { SchemaInvalidError, validate } from "../contract/validate.js";
 import { ERROR_CATALOGUE, RealmError } from "../core/errors.js";
 import { loadPolicyFileDetailed, type LoadedPolicy } from "../core/policy.js";
 import { dialWithin } from "../core/timeout.js";
@@ -60,6 +60,8 @@ import { confinementCheck, type ConfinementProbe } from "./confinement-check.js"
 import { devToolsCheck, type DevToolsProbe } from "./dev-tools-check.js";
 import { driftCheck } from "./drift-check.js";
 import { warmPoolCheck, type WarmPoolProbe } from "./warm-pool-check.js";
+import { isolationCheck } from "./isolation-check.js";
+import { hashicorpSuiteCheck, type HashicorpSuiteProbe } from "./hashicorp-suite-check.js";
 
 export type { ConnectSocket } from "../runtime/podman-probe.js";
 export type { MuseSshProbe, MuseSshReading };
@@ -109,6 +111,8 @@ export type CheckId =
   | "env-drift"
   | "dev-tools"
   | "session-leases"
+  | "isolation"
+  | "hashicorp-suite"
   | "warm-pool";
 export type CheckStatus = "pass" | "warn" | "fail";
 
@@ -180,6 +184,8 @@ export interface DoctorOptions {
   // Warm-pool seam (Realm 20, E7). Absent, the check reads the policy's warmPool key and the slot records under the state
   // directory. Tests inject a fake so no file is read. The item is appended last, after dev-tools.
   readonly probeWarmPool?: WarmPoolProbe;
+  // The HashiCorp suite probe seam (Phase 125, FAB-20): absent, the default loopback probe runs and fails closed.
+  readonly probeHashicorpSuite?: HashicorpSuiteProbe;
 }
 
 export { MIN_OMP_VERSION, type OmpPluginProbe, type OmpPluginReading, type OmpPluginTarget } from "./omp-plugin-check.js";
@@ -304,12 +310,46 @@ export async function runChecks(options: DoctorOptions): Promise<readonly CheckR
     ...(options.probeDevTools === undefined ? {} : { probe: options.probeDevTools }),
   });
   const sessionLeases = leaseCheck({ stateDir: options.stateDir, monotonic: productionLeaseMonotonic(), ...(options.policyPath === undefined ? {} : { policyPath: options.policyPath }) });
+  const hashicorpSuite = await hashicorpSuiteCheck({
+    env: options.env,
+    ...(options.probeHashicorpSuite === undefined ? {} : { probe: options.probeHashicorpSuite }),
+    timeoutMs: probeTimeoutOf(options),
+  });
+  const isolation = isolationDoctorResult(options.policyPath);
   const warmPool = warmPoolCheck({
     stateDir: options.stateDir,
     ...(options.policyPath === undefined ? {} : { policyPath: options.policyPath }),
     ...(options.probeWarmPool === undefined ? {} : { probe: options.probeWarmPool }),
   });
-  return [...registered, ...runtime, confinement, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop, gatewayStore, multiStack, museSsh, anchor, workspaceTraversable, envDrift, devTools, sessionLeases, warmPool];
+  return [...registered, ...runtime, confinement, hostPlugins, capabilityTokens, ompPlugin, diskQuotas, attachLatencySlo, desktop, gatewayStore, multiStack, museSsh, anchor, workspaceTraversable, envDrift, devTools, sessionLeases, isolation, hashicorpSuite, warmPool];
+}
+
+// isolation (v19.0, FAB-01..03): the tier in effect for the loaded policy. A policy that did not load is the policy-file
+// item's fault; the item warns here rather than name a second fault for the same file.
+function isolationDoctorResult(policyPath: string | undefined): CheckResult {
+  try {
+    if (policyPath === undefined || !existsSync(policyPath)) {
+      const validated = validate("policy", {});
+      if (!validated.ok) {
+        return isolationUnavailable();
+      }
+      const result = isolationCheck(validated.value);
+      return { id: result.id, status: result.status, detail: result.detail, fix: result.fix };
+    }
+    const result = isolationCheck(loadPolicyFileDetailed(policyPath).policy);
+    return { id: result.id, status: result.status, detail: result.detail, fix: result.fix };
+  } catch {
+    return isolationUnavailable();
+  }
+}
+
+function isolationUnavailable(): CheckResult {
+  return {
+    id: "isolation",
+    status: "warn",
+    detail: "isolation tier was not evaluated: the policy file did not load (the policy-file item names the fault)",
+    fix: "Correct the policy file as the policy-file item directs, then rerun doctor.",
+  };
 }
 
 // The text a failed probe reports as its reason. Every probe here throws an Error, so its message is the text.

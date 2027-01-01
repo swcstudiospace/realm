@@ -444,11 +444,6 @@
     },
     {
       "file": "src/mcp/server.ts",
-      "name": "MCP_TOOL_DESCRIPTORS",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/mcp/server.ts",
       "name": "McpDispatcher",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
@@ -744,11 +739,6 @@
     },
     {
       "file": "src/runtime/libpod-client.ts",
-      "name": "DEFAULT_START_TIMEOUT_MS",
-      "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
-    },
-    {
-      "file": "src/runtime/libpod-client.ts",
       "name": "DEFAULT_INFO_TTL_MS",
       "reason": "D-1306 test-only seam: kept as a documented seam, referenced only by tests"
     },
@@ -899,18 +889,8 @@
     },
     {
       "file": "src/session/worktree-claim.ts",
-      "name": "acquireWorktreeClaim",
-      "reason": "D-1306 test-only seam: the worktree-claim tests drive the bounded wait through it"
-    },
-    {
-      "file": "src/session/worktree-claim.ts",
       "name": "releaseWorktreeClaim",
       "reason": "D-1306 test-only seam: the worktree-claim tests release claims through it"
-    },
-    {
-      "file": "src/session/worktree-registry.ts",
-      "name": "WorktreeEntry",
-      "reason": "D-1306 test-only seam: the worktree-registry tests type stored entries against it"
     },
     {
       "file": "src/session/worktree-registry.ts",
@@ -924,23 +904,8 @@
     },
     {
       "file": "src/session/worktree-registry.ts",
-      "name": "registerWorktreeEntry",
-      "reason": "D-1306 test-only seam: the worktree-registry tests register entries through it"
-    },
-    {
-      "file": "src/session/worktree-registry.ts",
-      "name": "readWorktreeEntry",
-      "reason": "D-1306 test-only seam: the worktree-registry tests read stored entries through it"
-    },
-    {
-      "file": "src/session/worktree-registry.ts",
       "name": "removeWorktreeEntry",
       "reason": "D-1306 test-only seam: the worktree-registry tests remove entries through it"
-    },
-    {
-      "file": "src/session/worktree-registry.ts",
-      "name": "listWorktreeEntryIds",
-      "reason": "D-1306 test-only seam: the worktree-registry tests list entry ids through it"
     },
     {
       "file": "src/session/worktree-registry.ts",
@@ -1543,11 +1508,6 @@
       "reason": "D-1306 test-only seam: the dispatcher dependencies, built by the data plane dispatch tests"
     },
     {
-      "file": "src/continuum/ledger.ts",
-      "name": "openContinuum",
-      "reason": "The continuum node API (docs/continuum.md): the Realm flows that call it are wired separately; referenced by the ledger tests and scripts/continuum until then"
-    },
-    {
       "file": "src/session/graph-continuum-adapter.ts",
       "name": "ContinuumEvent",
       "reason": "D-1306 seam of the opt-in continuum mirror (PR 487): the kernel event vocabulary the proof driver and tests speak"
@@ -1658,14 +1618,24 @@
       "reason": "Realm for AI Surfaces test-only seam: the pure grant-destination derivation the create and both verifiers share, referenced by the grant mount tests"
     },
     {
-      "file": "src/continuum/reconcile.ts",
-      "name": "DeltaEdit",
-      "reason": "v19 P121 test-only seam: the edit shape reconcileDeltas consumes; the write-path wiring in the next unit imports it, the reconciliation tests exercise it first"
+      "file": "src/doctor/hashicorp-suite-check.ts",
+      "name": "HashicorpSuiteReading",
+      "reason": "v19 FAB-20 test-only seam: the per-service probe reading shape, named by test/doctor/hashicorp-suite-check.test.ts to inject fake readings"
     },
     {
-      "file": "src/continuum/reconcile.ts",
-      "name": "reconcileDeltas",
-      "reason": "v19 P121 test-only seam: the delta-thread reconciliation core, pinned by test/continuum/reconcile.test.ts; the dispatcher write path that calls it lands in the same phase"
+      "file": "src/doctor/hashicorp-suite-check.ts",
+      "name": "HashicorpSuiteStatus",
+      "reason": "v19 FAB-20 test-only seam: the three-service probe reading, named by test/doctor/hashicorp-suite-check.test.ts to inject fake probes"
+    },
+    {
+      "file": "src/runtime/nomad-kata.ts",
+      "name": "NomadKataBackendOptions",
+      "reason": "v19 FAB-12 test-only seam: the backend construction options, named by test/runtime/nomad-kata.test.ts to drive a fake Nomad transport"
+    },
+    {
+      "file": "src/runtime/nomad-kata.ts",
+      "name": "NomadKataBackend",
+      "reason": "v19 FAB-12 test-only seam: the backend class, typed by test/runtime/nomad-kata.test.ts for its fake-server fixtures"
     }
   ]
 }

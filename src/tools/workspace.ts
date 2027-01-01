@@ -45,6 +45,8 @@ import { lockedWrite } from "../fs/write.js";
 import { sha256Hex } from "../fs/atomic-write.js";
 import type { GateOutcome } from "../lifecycle/mutation-gate.js";
 import { ROLLBACK_FILE_MAX_BYTES } from "../rollback/store.js";
+import { RECONCILE_TEXT_MAX_CHARS } from "../continuum/reconcile-store.js";
+import { writeAsThread, type ThreadWriteContext } from "../continuum/thread-write.js";
 
 // Reads the target's current bytes for the pre-write hook, through the same verified open as a
 // read: null preImage when the write would create the file, or when the file exceeds the capture
@@ -75,8 +77,28 @@ function readPreWrite(deps: WorkspaceDeps, relPath: string, target: string): Omi
   }
 }
 
+// Reads the target text for delta-thread reconciliation, through the same canonicalize/credential
+// checks as a read. Undefined when the file is over the reconciliation bound or is not UTF-8
+// text, so the write falls back to the plain locked write.
+function readThreadCurrent(deps: WorkspaceDeps, relPath: string): { readonly text: string; readonly sha256: string | null } | undefined {
+  const read = readFileCapped(deps.boundRoot, relPath, {
+    maxBytes: RECONCILE_TEXT_MAX_CHARS,
+    credentialAllow: deps.credentialAllow,
+  });
+  if (read.status === "absent") {
+    return { text: "", sha256: null };
+  }
+  if (read.truncated || read.content.byteLength > RECONCILE_TEXT_MAX_CHARS) {
+    return undefined;
+  }
+  const bytes = Buffer.from(read.content);
+  const text = bytes.toString("utf8");
+  return Buffer.from(text, "utf8").equals(bytes) ? { text, sha256: read.sha256 } : undefined;
+}
+
 // Writes one audit line. The dispatcher wires this to appendAudit with the session's state dir.
-export type AuditSink = (entry: AuditEntryInput) => void;
+// A delta-thread call adds the thread id to both lines of the call.
+export type AuditSink = (entry: AuditEntryInput & { readonly threadId?: string }) => void;
 
 // Observes a write before it executes, with the bytes the target holds now (or
 // null when the write would create the file). The dispatcher wires this to the
@@ -118,6 +140,9 @@ export interface WorkspaceDeps {
   // The audit root fact of this call: the grant's id when routed to a grant. Absent: the
   // call's lines carry no root fact, the pre-grant shape.
   readonly rootFact?: string;
+  // The delta-thread binding of the session (v19.0, Phases 120-122). Present when the session
+  // is bound to a registered worktree thread; shared mode reconciles concurrent edits.
+  readonly thread?: ThreadWriteContext;
 }
 
 // D-98: the byte count and sha256 of the write, and the advisory warning when the gate allowed
@@ -170,24 +195,40 @@ export function writeWorkspaceFile(deps: WorkspaceDeps, params: WriteParams): Wr
   }
   // The digest of the input is known before the write, so the admission line names the same bytes as the result line.
   const sha256 = createHash("sha256").update(params.content, "utf8").digest("hex");
+  const writeContent = (content: string, ifMatchSha256: string | undefined): { readonly sha256: string; readonly bytes: number } => {
+    const result = lockedWrite(deps.boundRoot, params.path, content, {
+      owner: deps.sessionId,
+      locks: deps.locks,
+      credentialAllow: deps.credentialAllow,
+      createMode: WORKSPACE_CREATE_MODE,
+      ...(ifMatchSha256 === undefined ? {} : { ifMatchSha256 }),
+    });
+    return { sha256: result.sha256, bytes: Buffer.byteLength(content, "utf8") };
+  };
   const written = audited(
     deps,
     "write",
     params.path,
-    () =>
-      lockedWrite(deps.boundRoot, params.path, params.content, {
-        owner: deps.sessionId,
-        locks: deps.locks,
-        credentialAllow: deps.credentialAllow,
-        createMode: WORKSPACE_CREATE_MODE,
-        ...(params.ifMatchSha256 === undefined ? {} : { ifMatchSha256: params.ifMatchSha256 }),
-      }),
-    (result) => ({ bytes, sha256: result.sha256 }),
+    (): { readonly sha256: string; readonly bytes: number } => {
+      if (deps.thread !== undefined) {
+        return writeAsThread({
+          path: params.path,
+          content: params.content,
+          ...(params.ifMatchSha256 === undefined ? {} : { ifMatchSha256: params.ifMatchSha256 }),
+          thread: deps.thread,
+          audit: deps.audit,
+          readCurrent: () => readThreadCurrent(deps, params.path),
+          writeContent,
+        });
+      }
+      return writeContent(params.content, params.ifMatchSha256);
+    },
+    (result) => ({ bytes: result.bytes, sha256: result.sha256 }),
     { sha256 },
   );
   return {
     sha256: written.sha256,
-    bytes,
+    bytes: written.bytes,
     warning: gate.outcome === "proceed-with-warning" ? gate.warning : null,
   };
 }
@@ -293,7 +334,13 @@ function audited<T>(
   factsOf: (value: T) => AuditFacts,
   admissionFacts: AuditFacts = {},
 ): T {
-  const line = { sessionId: deps.sessionId, tool, path, ...(deps.rootFact === undefined ? {} : { root: deps.rootFact }) };
+  const line = {
+    sessionId: deps.sessionId,
+    tool,
+    path,
+    ...(deps.rootFact === undefined ? {} : { root: deps.rootFact }),
+    ...(deps.thread === undefined ? {} : { threadId: deps.thread.threadId }),
+  };
   deps.audit({ ...line, outcome: "ok", phase: "admission", ...admissionFacts });
   let value: T;
   try {

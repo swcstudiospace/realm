@@ -21,9 +21,10 @@ import { isAbsolute } from "node:path";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import { IDENTITY_DENIED } from "../lifecycle/refresh-classify.js";
 import { sleep, withTimeout } from "../core/timeout.js";
-import { bindRoot } from "../fs/root.js";
+import { admitIsolationTier, isolationEgressOf, isolationPolicyOf, isolationRootsOf } from "../core/isolation.js";
+import { assertInsideAnyRoot, bindRoot, isInsideAnyRoot } from "../fs/root.js";
 import type { CreateRequest, ExecutionService, ProbeResult } from "../core/ports.js";
-import type { EgressRule } from "../contract/validate.js";
+import type { EgressRule, IsolationPolicy, IsolationTier } from "../contract/validate.js";
 import type { EnvironmentLike } from "../session/paths.js";
 import type { AgentOsSupervisor } from "./agentos.js";
 import { loadRuntimeConfig, type RuntimeConfig } from "./config.js";
@@ -124,6 +125,10 @@ export interface SessionExecutionOptions {
   // The session's egress allowlist, fixed for the session (D-106, OQ-P4-10). It arrives untrusted and is
   // validated by the constructor, so an invalid list throws SCHEMA_INVALID before any create.
   readonly egressAllow: unknown;
+  readonly isolation?: IsolationPolicy | undefined;
+  readonly workspaceRoots?: readonly string[] | undefined;
+  readonly substrateBridge?: { readonly url: string } | undefined;
+  readonly requestedTier?: IsolationTier | undefined;
   // The egress list of the current confinement phase (Realm 20, E10). When present, each create reads it and renders
   // that list instead of the fixed one, so a sandbox created after a phase switch carries the phase's contract. It is
   // validated again at every create. Absent, the list fixed at construction applies for the whole session.
@@ -209,6 +214,9 @@ export class SessionExecution implements ExecutionService {
   private readonly allowRootfulPodman: boolean | undefined;
   private readonly resources: ContainerResources | undefined;
   private readonly env: EnvironmentLike | undefined;
+  private readonly isolation: IsolationPolicy;
+  private readonly workspaceRoots: readonly string[];
+  private readonly substrateBridge: { readonly url: string } | undefined;
   // Sandbox names this instance has deleted with no create since, so a repeated stop makes no second delete call.
   private readonly deletedSandboxes = new Set<string>();
   // Runs the stops and destroys of one sandbox name one at a time. Two concurrent ends (the lifecycle teardown stops once for the
@@ -238,6 +246,12 @@ export class SessionExecution implements ExecutionService {
     this.allowRootfulPodman = options.allowRootfulPodman;
     this.resources = options.resources;
     this.env = options.env;
+    const declared = isolationPolicyOf(options.isolation === undefined ? {} : { isolation: options.isolation });
+    const tier = options.requestedTier ?? declared.tier;
+    admitIsolationTier({ isolation: declared }, tier);
+    this.isolation = { tier, standardRoots: declared.standardRoots };
+    this.workspaceRoots = options.workspaceRoots ?? [];
+    this.substrateBridge = options.substrateBridge;
     this.stopDeadlineMs = options.stopDeadlineMs ?? AGENTOS_STOP_DEADLINE_MS;
     if (!(this.stopDeadlineMs > 0) || !Number.isFinite(this.stopDeadlineMs)) {
       throw new RangeError("the AgentOS stop deadline must be a positive finite number");
@@ -261,6 +275,7 @@ export class SessionExecution implements ExecutionService {
       throw makeRealmError("SCHEMA_INVALID");
     }
     const workspaceRoot = bindRoot(req.workspaceRoot).realPath;
+    this.requireIsolationWorkspace(workspaceRoot);
     // The gateway refuses a longer sandbox name with an opaque create failure. This runs after the configuration
     // checks and before any libpod, OpenShell, or policy-file call.
     if (realmSandboxName(req.idempotencyKey).length > GATEWAY_SANDBOX_NAME_MAX_LENGTH) {
@@ -284,7 +299,9 @@ export class SessionExecution implements ExecutionService {
         ...grantedSandboxBindingOf({ stateDir: runtime.stateDir, sessionId, roots: { workspaceRoot, stateRoot: sandboxStateRoot, secretRoot }, sandboxName: sandbox, env: this.env }),
         ...(this.resources === undefined ? {} : { resourceCeiling: this.resources }),
       };
-      const egress = this.egressAllowSource?.() ?? this.egressAllow;
+      // The isolation tier fixes the public egress list: workspace keeps the session's rules, standard is deny-all
+      // (the configured loopback Substrate MCP bridge is the only door and is never a public egress rule).
+      const egress = this.publicEgress(this.egressAllowSource?.() ?? this.egressAllow);
       // The create reuses a labelled container, so one built from other rules is removed first.
       if (policyDocumentChanged(runtime.stateDir, sessionId, egress, AGENTOS_WORKLOAD_BINARY, binding.grants)) {
         await this.removeOutdatedSandbox(sessionId, sandbox);
@@ -338,10 +355,20 @@ export class SessionExecution implements ExecutionService {
     const sessionId = sessionOf(sandbox);
     const agentos = this.requireAgentOs(sessionId);
     const inspect = await this.libpod.inspectContainer(containerId);
-    if (inspect === null || !isRunning(inspect) || holdsEgressBeyond(this.config.stateDir, sessionId, this.egressCeiling())) {
+    if (inspect === null || !isRunning(inspect) || holdsEgressBeyond(this.config.stateDir, sessionId, this.publicEgress(this.egressCeiling()))) {
       throw makeRealmError("OPENSHELL_START_FAILED");
     }
     await agentos.start();
+  }
+  private requireIsolationWorkspace(workspaceRoot: string): void {
+    if (this.isolation.tier === "standard" && this.isolation.standardRoots.length === 0 && this.workspaceRoots.length > 0) {
+      if (!isInsideAnyRoot(this.workspaceRoots, workspaceRoot)) throw makeRealmError("PATH_ESCAPE");
+      return;
+    }
+    assertInsideAnyRoot(isolationRootsOf({ isolation: this.isolation, workspaceRoots: this.workspaceRoots }, workspaceRoot), workspaceRoot);
+  }
+  private publicEgress(base: readonly EgressRule[]): readonly EgressRule[] {
+    return isolationEgressOf({ isolation: this.isolation, egressAllow: base }, this.substrateBridge).egressAllow;
   }
 
   // Deletes the session's sandbox and removes its labelled containers. No sandbox, no calls beyond the lookup. A failed
@@ -386,7 +413,7 @@ export class SessionExecution implements ExecutionService {
     if (!isRunning(inspect)) {
       return "unhealthy";
     }
-    if (holdsEgressBeyond(this.config.stateDir, sessionId, this.egressCeiling())) {
+    if (holdsEgressBeyond(this.config.stateDir, sessionId, this.publicEgress(this.egressCeiling()))) {
       // A grant ended or the policy tightened under a running sandbox. Stopping it ends the egress now. An unhealthy
       // session is not probed again, so a failed stop removes the container and deletes the sandbox here, and a removal
       // that fails too is thrown.

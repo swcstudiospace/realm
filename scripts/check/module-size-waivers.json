@@ -1,7 +1,17 @@
 {
   "src/daemon/daemon.ts": {
-    "ceiling": 1576,
-    "reason": "The directory-grant control methods (PR #465) and main's data plane and receipts wiring both sit in the daemon; splitting daemon.ts is a separate structural change.",
+    "ceiling": 1643,
+    "reason": "The directory-grant control methods (PR #465), main's data plane and receipts wiring, and the v19.0 isolation, Nomad backend and thread lifecycle wiring sit in the daemon; splitting daemon.ts is a separate structural change.",
+    "expires": "2027-01-31"
+  },
+  "src/lifecycle/controller.ts": {
+    "ceiling": 1416,
+    "reason": "v19.0 FAB-01 isolation tier record field and FAB-04 shared-worktree binding lift sit in the controller create path.",
+    "expires": "2027-01-31"
+  },
+  "src/cli/main.ts": {
+    "ceiling": 1007,
+    "reason": "v19.0 FAB-05/FAB-15 dispatch imports and branches for realm thread and realm gateway push main past 1000 lines; splitting the CLI dispatch is a separate structural change.",
     "expires": "2027-01-31"
   },
   "src/daemon/channel.ts": {

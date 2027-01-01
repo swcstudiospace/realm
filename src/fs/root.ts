@@ -137,6 +137,88 @@ export function isInsideRoot(root: PinnedRoot, candidate: string): boolean {
   return rel.split(sep)[0] !== "..";
 }
 
+// The canonical real path of a root that may be a PinnedRoot or a raw path. A raw root must
+// be absolute and resolve; anything else has no canonical root and admits nothing.
+function canonicalRootPath(root: PinnedRoot | string): string | undefined {
+  if (root instanceof PinnedRoot) {
+    return root.realPath;
+  }
+  if (!isAbsolute(root)) {
+    return undefined;
+  }
+  try {
+    return realpathSync(root);
+  } catch {
+    return undefined;
+  }
+}
+
+function tryRealpath(path: string): string | undefined {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
+}
+
+// The canonical real path a candidate names. An existing path resolves through every symlink.
+// A path that does not exist yet resolves its deepest existing ancestor through realpath and
+// appends the remaining segment names, so a symlinked ancestor cannot hide an escape and a
+// write target that is not created yet still gets a containment answer. A relative path, an
+// unparsable path or an unresolved path with dot segments fails closed (undefined).
+function canonicalCandidatePath(path: string): string | undefined {
+  if (!isAbsolute(path)) {
+    return undefined;
+  }
+  const direct = tryRealpath(path);
+  if (direct !== undefined) {
+    return direct;
+  }
+  if (path.split(sep).some((segment) => segment === "." || segment === "..")) {
+    return undefined;
+  }
+  let current = path;
+  const missing: string[] = [];
+  for (;;) {
+    const parent = dirname(current);
+    if (parent === current) {
+      return undefined;
+    }
+    const segment = basename(current);
+    if (segment === "") {
+      return undefined;
+    }
+    missing.unshift(segment);
+    current = parent;
+    const realParent = tryRealpath(current);
+    if (realParent !== undefined) {
+      return join(realParent, ...missing);
+    }
+  }
+}
+
+// True when the canonical real path of candidate equals a root or lies below at least one root.
+// Every path is canonicalized with realpath first, so a symlink that points outside every root
+// is refused even when its link path is spelled inside one. The check uses isInsideRoot, which
+// compares path segments (a sibling such as "<root>2" is outside the root).
+export function isInsideAnyRoot(roots: readonly (PinnedRoot | string)[], candidate: string): boolean {
+  const canonicalCandidate = canonicalCandidatePath(candidate);
+  if (canonicalCandidate === undefined) {
+    return false;
+  }
+  return roots.some((root) => {
+    const canonicalRoot = canonicalRootPath(root);
+    return canonicalRoot !== undefined && isInsideRoot(new PinnedRoot(canonicalRoot, 0, 0), canonicalCandidate);
+  });
+}
+
+// Refuses PATH_ESCAPE unless candidate lies inside at least one of the roots (FAB-03).
+export function assertInsideAnyRoot(roots: readonly (PinnedRoot | string)[], candidate: string): void {
+  if (!isInsideAnyRoot(roots, candidate)) {
+    throw makeRealmError("PATH_ESCAPE");
+  }
+}
+
 function realpathOrDeny(path: string): string {
   try {
     return realpathSync(path);

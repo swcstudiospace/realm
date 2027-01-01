@@ -646,41 +646,41 @@ Planned 2026-12-28 for milestone v19.0 (ROADMAP phases 119-125; PRD in `.plannin
 
 ### Isolation tiers (Phase 119)
 
-- [ ] **FAB-01**: `isolation.tier` in policy accepts `workspace` (default, today's pinned-root confinement) and `standard` (the air-gapped Dedicated Server's configured roots, no public egress); an unknown value is SCHEMA_INVALID and a missing key resolves to `workspace`.
-- [ ] **FAB-02**: `standard` stays air-gapped: public egress is deny-all and the only allowed door is the operator-configured loopback Substrate MCP bridge; `realm status` and `realm doctor` print the tier in effect.
-- [ ] **FAB-03**: A session cannot widen from `workspace` to `standard` without the policy key (POLICY_DENIED), and a path outside the configured standard roots is refused with PATH_ESCAPE.
+- [x] **FAB-01**: `isolation.tier` in policy accepts `workspace` (default, today's pinned-root confinement) and `standard` (the air-gapped Dedicated Server's configured roots, no public egress); an unknown value is SCHEMA_INVALID and a missing key resolves to `workspace`.
+- [x] **FAB-02**: `standard` stays air-gapped: public egress is deny-all and the only allowed door is the operator-configured loopback Substrate MCP bridge; `realm status` and `realm doctor` print the tier in effect.
+- [x] **FAB-03**: A session cannot widen from `workspace` to `standard` without the policy key (POLICY_DENIED), and a path outside the configured standard roots is refused with PATH_ESCAPE.
 
 ### Delta threads (Phase 120)
 
-- [ ] **FAB-04**: `threads.mode` is `exclusive` (default, today's one-live-sandbox-per-pinned-root refusal) or `shared` (several worktree-bound sessions on one project Realm); the worktree claim lock still admits one live claimant per worktree.
-- [ ] **FAB-05**: A delta thread is a worktree: `realm thread list|status` prints thread id (worktree id), graph id, session id, worktree root and state from the worktree registry, and thread state changes are written to the continuum ledger.
-- [ ] **FAB-06**: Every file write through Realm is audited with the thread id that made it; a write from a thread whose claim was taken over is refused with LOCK_CONFLICT.
+- [x] **FAB-04**: `threads.mode` is `exclusive` (default, today's one-live-sandbox-per-pinned-root refusal) or `shared` (several worktree-bound sessions on one project Realm); the worktree claim lock still admits one live claimant per worktree.
+- [x] **FAB-05**: A delta thread is a worktree: `realm thread list|status` prints thread id (worktree id), graph id, session id, worktree root and state from the worktree registry, and thread state changes are written to the continuum ledger.
+- [x] **FAB-06**: Every file write through Realm is audited with the thread id that made it; a write from a thread whose claim was taken over is refused with LOCK_CONFLICT.
 
 ### Continuum reconciliation (Phase 121)
 
-- [ ] **FAB-07**: A pure `reconcileDeltas(base, edits)` core in `src/continuum/reconcile.ts` returns merged text, applied edits and notices: disjoint edits all apply, overlapping edits combine (each edit's codeblock added in arrival order), two inserts at one point both apply, malformed input is SCHEMA_INVALID, and no overlap is ever refused.
-- [ ] **FAB-08**: The write path reconciles concurrent thread edits on a shared-project Realm instead of refusing the second writer, and records one notice per reconciliation on the continuum ledger.
-- [ ] **FAB-09**: Reconciliation is deterministic and lossless: the same input yields the same result and every edit's replacement text is present in the output (property test under the existing floors).
+- [x] **FAB-07**: A pure `reconcileDeltas(base, edits)` core in `src/continuum/reconcile.ts` returns merged text, applied edits and notices: disjoint edits all apply, overlapping edits combine (each edit's codeblock added in arrival order), two inserts at one point both apply, malformed input is SCHEMA_INVALID, and no overlap is ever refused.
+- [x] **FAB-08**: The write path reconciles concurrent thread edits on a shared-project Realm instead of refusing the second writer, and records one notice per reconciliation on the continuum ledger.
+- [x] **FAB-09**: Reconciliation is deterministic and lossless: the same input yields the same result and every edit's replacement text is present in the output (property test under the existing floors).
 
 ### Live steering notices (Phase 122)
 
-- [ ] **FAB-10**: On a reconciliation the affected sessions receive one live steering notice each through Substrate Live Session Steering / Anda Brain (daemon-side, loopback URL + bearer + explicit acknowledgement, the v15 knowledge-bridge configuration shape); an unconfigured daemon makes no network call.
-- [ ] **FAB-11**: A steering notice names the file, the editing thread and what landed; delivery failure is degraded and never fails the write; every notice is audited and never repeated for the same edit.
+- [x] **FAB-10**: On a reconciliation the affected sessions receive one live steering notice each through Substrate Live Session Steering / Anda Brain (daemon-side, loopback URL + bearer + explicit acknowledgement, the v15 knowledge-bridge configuration shape); an unconfigured daemon makes no network call.
+- [x] **FAB-11**: A steering notice names the file, the editing thread and what landed; delivery failure is degraded and never fails the write; every notice is audited and never repeated for the same edit.
 
 ### Nomad/Kata project runtime (Phase 123)
 
-- [ ] **FAB-12**: `runtime.backend` is `podman` (default, today's OpenShell path) or `nomad-kata`; with `nomad-kata` the controller's create/start/stop/destroy/status drive one Nomad job per project folder on the Kata runtime, mounting the project folder as the only workspace, with no bridge networking and the existing limits.
-- [ ] **FAB-13**: Nomad address, CA, client certificate and ACL token are read from the state directory (0600), never process env; a backend that is unavailable refuses with a catalogue code and never falls back to Podman.
-- [ ] **FAB-14**: Destroy and the startup reap remove the guest job and its allocation; `realm status` names the backend and guest alloc id; `deploy/nomad/` carries the job template and an installer that refuses without Nomad and Kata.
+- [x] **FAB-12**: `runtime.backend` is `podman` (default, today's OpenShell path) or `nomad-kata`; with `nomad-kata` the controller's create/start/stop/destroy/status drive one Nomad job per project folder on the Kata runtime, mounting the project folder as the only workspace, with no bridge networking and the existing limits.
+- [x] **FAB-13**: Nomad address, CA, client certificate and ACL token are read from the state directory (0600), never process env; a backend that is unavailable refuses with a catalogue code and never falls back to Podman.
+- [x] **FAB-14**: Destroy and the startup reap remove the guest job and its allocation; `realm status` names the backend and guest alloc id; `deploy/nomad/` carries the job template and an installer that refuses without Nomad and Kata.
 
 ### Public MCP gateway (Phase 124)
 
-- [ ] **FAB-15**: An HTTPS streamable-HTTP MCP endpoint at the configured public name (realm.swcstudio.space/mcp) serves initialize, tools/list and tools/call behind a per-bot capability token; a missing or unknown token is 401 with no tool detail.
-- [ ] **FAB-16**: A bot token is scoped to its workspaces; a tools/call naming another project's workspace is refused with POLICY_DENIED and audited; credentials handed out are short-lived Ed25519-signed binding receipts scoped to one workspace and session, never the daemon admin token.
-- [ ] **FAB-17**: The gateway audits every issuance and refusal without token or receipt content, applies per-bot rate limits, and fails closed when its daemon is unreachable.
+- [x] **FAB-15**: An HTTPS streamable-HTTP MCP endpoint at the configured public name (realm.swcstudio.space/mcp) serves initialize, tools/list and tools/call behind a per-bot capability token; a missing or unknown token is 401 with no tool detail.
+- [x] **FAB-16**: A bot token is scoped to its workspaces; a tools/call naming another project's workspace is refused with POLICY_DENIED and audited; credentials handed out are short-lived Ed25519-signed binding receipts scoped to one workspace and session, never the daemon admin token.
+- [x] **FAB-17**: The gateway audits every issuance and refusal without token or receipt content, applies per-bot rate limits, and fails closed when its daemon is unreachable.
 
 ### HashiCorp deployment and live multi-agent proof (Phase 125)
 
-- [ ] **FAB-18**: Terraform, Packer, Consul, Vault and Nomad assets under `deploy/hashicorp/` deploy the Realm pieces idempotently and never expose Nomad, Consul, Vault, Boundary or Waypoint publicly; owner approval gates the live deployment.
+- [x] **FAB-18**: Terraform, Packer, Consul, Vault and Nomad assets under `deploy/hashicorp/` deploy the Realm pieces idempotently and never expose Nomad, Consul, Vault, Boundary or Waypoint publicly; owner approval gates the live deployment.
 - [ ] **FAB-19**: A dated live receipt on the Dedicated Server shows two agents (one over SSH, one over the public MCP gateway) editing one file through Realm on the nomad-kata backend: both codeblocks present, steering notice observed, continuum notice on the ledger, gateway receipt verified.
-- [ ] **FAB-20**: `realm doctor` reports suite health (Nomad, Consul, Vault reachability and token validity) and fails closed when one is unreachable; docs and the verification record carry the receipt references.
+- [x] **FAB-20**: `realm doctor` reports suite health (Nomad, Consul, Vault reachability and token validity) and fails closed when one is unreachable; docs and the verification record carry the receipt references.

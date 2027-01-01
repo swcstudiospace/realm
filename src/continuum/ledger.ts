@@ -28,6 +28,7 @@ import { withTimeout } from "../core/timeout.js";
 import { errnoOf } from "../fs/canonicalize.js";
 import { acquireSessionLock, releaseSessionLock } from "../session/checkpoint-lock.js";
 import { isBoundedText, isInstant, parseEvent, transition, type NodePhase, type PhaseEvent, type PhaseState } from "./machine.js";
+import type { DeltaEdit, ReconcileNotice } from "./reconcile.js";
 
 export interface PhaseTransition {
   /** 1-based and contiguous per node. */
@@ -56,6 +57,63 @@ export interface ContinuumOptions {
   readonly evidenceTimeoutMs?: number;
 }
 
+// A reconciliation notice on the ledger (v19.0, FAB-08): graph = project, node = file. It records the applied edits
+// and the threads involved without changing the phase state of any node.
+export interface ContinuumReconcileApplied {
+  readonly threadId: string;
+  readonly seq: number;
+  readonly start: number;
+  readonly end: number;
+  readonly text: string;
+}
+
+export interface ContinuumReconcileOverlap {
+  readonly threads: readonly string[];
+  readonly start: number;
+  readonly end: number;
+}
+
+export interface ContinuumReconcileNotice {
+  readonly kind: "notice";
+  readonly notice: "reconcile";
+  readonly nodeId: string;
+  readonly at: string;
+  readonly threads: readonly string[];
+  readonly applied: readonly ContinuumReconcileApplied[];
+  readonly overlaps: readonly ContinuumReconcileOverlap[];
+  readonly summary: string;
+}
+
+// A delta-thread state notice on the ledger (v19.0, FAB-05): graph = project graph, node = thread id.
+export interface ContinuumThreadStateNotice {
+  readonly kind: "notice";
+  readonly notice: "thread-state";
+  readonly nodeId: string;
+  readonly at: string;
+  readonly threadId: string;
+  readonly graphId: string;
+  readonly sessionId: string;
+  readonly worktreeRoot: string;
+  readonly state: string;
+}
+
+export type ContinuumNoticeRecord = ContinuumReconcileNotice | ContinuumThreadStateNotice;
+
+export interface ReconcileNoticeInput {
+  readonly file: string;
+  readonly threads: readonly string[];
+  readonly applied: readonly DeltaEdit[];
+  readonly overlaps: readonly ReconcileNotice[];
+  readonly summary: string;
+}
+
+export interface ThreadStateNoticeInput {
+  readonly threadId: string;
+  readonly sessionId: string;
+  readonly worktreeRoot: string;
+  readonly state: string;
+}
+
 export interface Continuum {
   /** Creates a proposed node. Repeating it with the same title and owner returns the node as it is. */
   propose(graphId: string, nodeId: string, about: { readonly title: string; readonly owner: string }): ContinuumNode;
@@ -76,11 +134,18 @@ export interface Continuum {
   /** The nodes of one graph, in proposal order. */
   graph(graphId: string): ContinuumNode[];
   graphs(): string[];
+  /** Appends one reconciliation notice (graph = project, node = file) under the graph lock. */
+  recordReconcileNotice(graphId: string, input: ReconcileNoticeInput): ContinuumReconcileNotice;
+  /** Appends one thread-state notice (graph = project graph, node = thread id) under the graph lock. */
+  recordThreadStateNotice(graphId: string, input: ThreadStateNoticeInput): ContinuumThreadStateNotice;
+  /** Notices of one graph, optionally narrowed to one node, in ledger order. */
+  notices(graphId: string, nodeId?: string): ContinuumNoticeRecord[];
 }
 
 type LedgerRecord =
   | { readonly kind: "node"; readonly nodeId: string; readonly title: string; readonly owner: string; readonly at: string }
-  | ({ readonly kind: "transition"; readonly nodeId: string } & PhaseTransition);
+  | ({ readonly kind: "transition"; readonly nodeId: string } & PhaseTransition)
+  | ContinuumNoticeRecord;
 
 interface StoredNode {
   readonly title: string;
@@ -94,6 +159,7 @@ interface Replay {
   readonly ino: number;
   offset: number;
   readonly nodes: Map<string, StoredNode>;
+  readonly notices: ContinuumNoticeRecord[];
 }
 
 // Graph and node ids become file names, flow subjects and ledger keys.
@@ -103,6 +169,10 @@ const EVIDENCE_TIMEOUT_MS = 10_000;
 const LEDGER_FILE = "ledger.jsonl";
 const DIR_MODE = 0o700;
 const FILE_MODE = 0o600;
+const NOTICE_NODE_MAX_CHARS = 4096;
+const NOTICE_SUMMARY_MAX_CHARS = 1024;
+const NOTICE_TEXT_MAX_CHARS = 1_048_576;
+const NOTICE_MAX_EDITS = 1024;
 
 function checkId(value: string): void {
   // RegExp.test coerces: a JS caller passing a number or an array would otherwise write a ledger line that never replays.
@@ -111,8 +181,118 @@ function checkId(value: string): void {
   }
 }
 
-// Applies one complete ledger line to the replayed nodes; false when the line does not follow from them.
-function replayLine(nodes: Map<string, StoredNode>, line: string): boolean {
+function noticeThreads(raw: unknown): string[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0 || raw.length > NOTICE_MAX_EDITS) {
+    return undefined;
+  }
+  const threads: string[] = [];
+  for (const threadId of raw) {
+    if (!isBoundedText(threadId, 128) || threads.includes(threadId)) {
+      return undefined;
+    }
+    threads.push(threadId);
+  }
+  return threads;
+}
+
+function parseNotice(raw: Record<string, unknown>): ContinuumNoticeRecord | undefined {
+  const { notice, nodeId, at, threads, applied, overlaps, summary, threadId, graphId, sessionId, worktreeRoot, state } = raw;
+  if (!isInstant(at) || !isBoundedText(nodeId, NOTICE_NODE_MAX_CHARS)) {
+    return undefined;
+  }
+  if (notice === "thread-state") {
+    if (
+      !SAFE_ID.test(nodeId) ||
+      !isBoundedText(threadId, 128) ||
+      !SAFE_ID.test(threadId) ||
+      !isBoundedText(graphId, 128) ||
+      !isBoundedText(sessionId, 128) ||
+      !SAFE_ID.test(sessionId) ||
+      !isBoundedText(worktreeRoot, NOTICE_NODE_MAX_CHARS) ||
+      !isBoundedText(state, 64)
+    ) {
+      return undefined;
+    }
+    return { kind: "notice", notice: "thread-state", nodeId, at, threadId, graphId, sessionId, worktreeRoot, state };
+  }
+  if (notice !== "reconcile") {
+    return undefined;
+  }
+  const checkedThreads = noticeThreads(threads);
+  if (
+    checkedThreads === undefined ||
+    !Array.isArray(applied) ||
+    applied.length > NOTICE_MAX_EDITS ||
+    !isBoundedText(summary, NOTICE_SUMMARY_MAX_CHARS)
+  ) {
+    return undefined;
+  }
+  const checkedApplied: ContinuumReconcileApplied[] = [];
+  let totalText = 0;
+  for (const item of applied) {
+    if (typeof item !== "object" || item === null) {
+      return undefined;
+    }
+    const { threadId: editThread, seq, start, end, text } = item as Record<string, unknown>;
+    if (
+      !isBoundedText(editThread, 128) ||
+      typeof seq !== "number" ||
+      !Number.isSafeInteger(seq) ||
+      seq < 0 ||
+      typeof start !== "number" ||
+      typeof end !== "number" ||
+      !Number.isSafeInteger(start) ||
+      !Number.isSafeInteger(end) ||
+      start < 0 ||
+      end < start ||
+      typeof text !== "string" ||
+      text.length > NOTICE_TEXT_MAX_CHARS
+    ) {
+      return undefined;
+    }
+    totalText += text.length;
+    if (totalText > NOTICE_TEXT_MAX_CHARS) {
+      return undefined;
+    }
+    checkedApplied.push({ threadId: editThread, seq, start, end, text });
+  }
+  if (!Array.isArray(overlaps) || overlaps.length > NOTICE_MAX_EDITS) {
+    return undefined;
+  }
+  const checkedOverlaps: ContinuumReconcileOverlap[] = [];
+  for (const item of overlaps) {
+    if (typeof item !== "object" || item === null) {
+      return undefined;
+    }
+    const { threads: overlapThreads, start, end } = item as Record<string, unknown>;
+    const checked = noticeThreads(overlapThreads);
+    if (
+      checked === undefined ||
+      typeof start !== "number" ||
+      typeof end !== "number" ||
+      !Number.isSafeInteger(start) ||
+      !Number.isSafeInteger(end) ||
+      start < 0 ||
+      end < start
+    ) {
+      return undefined;
+    }
+    checkedOverlaps.push({ threads: checked, start, end });
+  }
+  return {
+    kind: "notice",
+    notice: "reconcile",
+    nodeId,
+    at,
+    threads: checkedThreads,
+    applied: checkedApplied,
+    overlaps: checkedOverlaps,
+    summary,
+  };
+}
+
+// Applies one complete ledger line to the replayed state; false when the line does not follow from it.
+function replayLine(replay: Replay, line: string): boolean {
   let raw: unknown;
   try {
     raw = JSON.parse(line);
@@ -122,16 +302,25 @@ function replayLine(nodes: Map<string, StoredNode>, line: string): boolean {
   if (typeof raw !== "object" || raw === null) {
     return false;
   }
-  const { kind, nodeId, title, owner, at, seq, from, to, event } = raw as Record<string, unknown>;
+  const fields = raw as Record<string, unknown>;
+  const { kind, nodeId, title, owner, at, seq, from, to, event } = fields;
+  if (kind === "notice") {
+    const notice = parseNotice(fields);
+    if (notice === undefined) {
+      return false;
+    }
+    replay.notices.push(notice);
+    return true;
+  }
   if (typeof nodeId !== "string" || !SAFE_ID.test(nodeId) || !isInstant(at)) {
     return false;
   }
-  const node = nodes.get(nodeId);
+  const node = replay.nodes.get(nodeId);
   if (kind === "node") {
     if (node !== undefined || !isBoundedText(title, ABOUT_MAX_CHARS) || !isBoundedText(owner, ABOUT_MAX_CHARS)) {
       return false;
     }
-    nodes.set(nodeId, { title, owner, phase: { state: "proposed" }, history: [] });
+    replay.nodes.set(nodeId, { title, owner, phase: { state: "proposed" }, history: [] });
     return true;
   }
   const parsed = parseEvent(event);
@@ -197,7 +386,7 @@ export function openContinuum(options: ContinuumOptions): Continuum {
         throw makeRealmError("SCHEMA_INVALID");
       }
       replays.delete(graphId);
-      return { replay: { ino: 0, offset: 0, nodes: new Map() }, size: 0 };
+      return { replay: { ino: 0, offset: 0, nodes: new Map(), notices: [] }, size: 0 };
     }
     try {
       const stat = fstatSync(fd);
@@ -206,7 +395,7 @@ export function openContinuum(options: ContinuumOptions): Continuum {
       }
       let replay = replays.get(graphId);
       if (replay === undefined || replay.ino !== stat.ino || stat.size < replay.offset) {
-        replay = { ino: stat.ino, offset: 0, nodes: new Map() };
+        replay = { ino: stat.ino, offset: 0, nodes: new Map(), notices: [] };
       }
       const tail = Buffer.alloc(stat.size - replay.offset);
       let read = 0;
@@ -221,7 +410,7 @@ export function openContinuum(options: ContinuumOptions): Continuum {
       // Dropped first, so a ledger that stops replaying part way is never served half applied.
       replays.delete(graphId);
       for (const line of tail.toString("utf8", 0, end).split("\n").slice(0, -1)) {
-        if (!replayLine(replay.nodes, line)) {
+        if (!replayLine(replay, line)) {
           throw makeRealmError("SCHEMA_INVALID");
         }
       }
@@ -294,6 +483,35 @@ export function openContinuum(options: ContinuumOptions): Continuum {
       throw released.error;
     }
     return result;
+  }
+
+  // Appends one notice under the graph's cross-process lock, replaying and committing like a node transition.
+  function appendNotice(graphId: string, record: ContinuumNoticeRecord): void {
+    checkId(graphId);
+    const dir = join(root, graphId);
+    ensureDirectory(dir);
+    const lock = acquireSessionLock(dir);
+    try {
+      const { replay, size } = refresh(graphId);
+      append(dir, record, replay.offset, size);
+      refresh(graphId);
+    } catch (error) {
+      releaseSessionLock(lock);
+      throw error;
+    }
+    const released = releaseSessionLock(lock);
+    if (!released.ok) {
+      throw released.error;
+    }
+  }
+
+  function recordNotice(graphId: string, record: ContinuumNoticeRecord): ContinuumNoticeRecord {
+    checkId(graphId);
+    if (!isBoundedText(record.nodeId, NOTICE_NODE_MAX_CHARS) || !isInstant(record.at) || parseNotice(record as unknown as Record<string, unknown>) === undefined) {
+      throw makeRealmError("SCHEMA_INVALID");
+    }
+    appendNotice(graphId, record);
+    return record;
   }
 
   function node(graphId: string, nodeId: string): ContinuumNode | undefined {
@@ -377,6 +595,55 @@ export function openContinuum(options: ContinuumOptions): Continuum {
     node,
     graph(graphId) {
       return [...refresh(graphId).replay.nodes].map(([nodeId, stored]) => viewOf(graphId, nodeId, stored));
+    },
+    recordReconcileNotice(graphId, input) {
+      if (!isBoundedText(input.file, NOTICE_NODE_MAX_CHARS) || !isBoundedText(input.summary, NOTICE_SUMMARY_MAX_CHARS)) {
+        throw makeRealmError("SCHEMA_INVALID");
+      }
+      if (input.threads.length === 0 || input.applied.length === 0) {
+        throw makeRealmError("SCHEMA_INVALID");
+      }
+      const notice: ContinuumReconcileNotice = {
+        kind: "notice",
+        notice: "reconcile",
+        nodeId: input.file,
+        at: new Date().toISOString(),
+        threads: [...input.threads],
+        applied: input.applied.map((edit) => ({ threadId: edit.threadId, seq: edit.seq, start: edit.start, end: edit.end, text: edit.text })),
+        overlaps: input.overlaps.map((overlap) => ({ threads: [...overlap.threads], start: overlap.start, end: overlap.end })),
+        summary: input.summary,
+      };
+      recordNotice(graphId, notice);
+      return notice;
+    },
+    recordThreadStateNotice(graphId, input) {
+      const notice: ContinuumThreadStateNotice = {
+        kind: "notice",
+        notice: "thread-state",
+        nodeId: input.threadId,
+        at: new Date().toISOString(),
+        threadId: input.threadId,
+        graphId,
+        sessionId: input.sessionId,
+        worktreeRoot: input.worktreeRoot,
+        state: input.state,
+      };
+      recordNotice(graphId, notice);
+      return notice;
+    },
+    notices(graphId, nodeId) {
+      return refresh(graphId)
+        .replay.notices.filter((notice) => nodeId === undefined || notice.nodeId === nodeId)
+        .map((notice) =>
+          notice.notice === "reconcile"
+            ? {
+                ...notice,
+                threads: [...notice.threads],
+                applied: notice.applied.map((edit) => ({ ...edit })),
+                overlaps: notice.overlaps.map((overlap) => ({ ...overlap, threads: [...overlap.threads] })),
+              }
+            : { ...notice },
+        );
     },
     graphs() {
       try {

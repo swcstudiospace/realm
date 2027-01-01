@@ -1,0 +1,5 @@
+# Example private addresses for the owner-approved deployment. Copy to terraform.tfvars
+# only on the deployment host; terraform.tfvars is ignored and never committed.
+# Tokens are not inputs here: export NOMAD_TOKEN and VAULT_TOKEN in the operator shell.
+nomad_address = "https://127.0.0.1:4646"
+vault_address = "https://127.0.0.1:8200"

@@ -11,7 +11,10 @@ import type { AnchorPublisher, CheckpointLedger } from "../audit/checkpoint-chai
 import type { EgressRule, Policy, PolicyMode } from "../contract/validate.js";
 import { makeRealmError, RealmError, type ErrorCode } from "../core/errors.js";
 import type { LeaseView } from "../core/lease-contract.js";
+import { isolationPolicyOf, type IsolationStatus } from "../core/isolation.js";
 import type { ExecutionService } from "../core/ports.js";
+import { runtimeBackendOf, type RuntimeStatus } from "../runtime/backend.js";
+import { createNomadKataBackend } from "../runtime/nomad-kata.js";
 import type { StateSnapshot } from "../core/state-machine.js";
 import { displayStatus, type DisplayStatus } from "../core/status.js";
 import { dialWithin, sleep, withTimeout } from "../core/timeout.js";
@@ -176,6 +179,10 @@ export interface StatusResult extends StatusReport {
   // The session's credential relay, reported only while it is held (git-broker-relay.ts): it keeps failing and is being
   // restarted with a backoff, so brokered credentials are not answered.
   readonly gitRelay?: { readonly state: "held"; readonly restarts: number };
+  // The isolation tier in effect for the session's policy (v19.0, FAB-01..03): the tier and its admitted roots.
+  readonly isolation?: IsolationStatus;
+  // The runtime backend in effect (v19.0, FAB-12..14): podman, or nomad-kata with its active guest allocation id.
+  readonly runtime?: RuntimeStatus;
 }
 
 export function statusResult(snapshot: StateSnapshot, mode: PolicyMode, notice: string | undefined): StatusReport {
@@ -412,6 +419,11 @@ export function defaultExec(
   runOpenShell: OpenShellRunner,
   egress?: PhaseEgressContracts,
 ): ExecutionService {
+  // The Nomad/Kata backend (v19.0, FAB-12..14): runtime.backend nomad-kata drives the controller lifecycle through Nomad
+  // and never touches the libpod client, so no Podman socket is needed or consulted; an unavailable backend refuses.
+  if (runtimeBackendOf(policy) === "nomad-kata") {
+    return createNomadKataBackend({ config: { image: config.image, stateDir: config.stateDir }, policy });
+  }
   const libpod = libpodOf(options);
   if (libpod === undefined) {
     throw makeRealmError("SCHEMA_INVALID");
@@ -438,6 +450,9 @@ export function defaultExec(
       stateDir: config.stateDir,
     },
     egressAllow: policy.egressAllow,
+    isolation: isolationPolicyOf(policy),
+    workspaceRoots: policy.workspaceRoots,
+    ...(options.substrate === undefined ? {} : { substrateBridge: { url: options.substrate.url } }),
     // With a confinement overlay each create renders the egress contract of the phase then in force (E10), and with break-glass
     // grants live (E20) it renders the rules they add; with neither, the policy's fixed list is rendered.
     ...(egress === undefined && options.breakGlass === undefined

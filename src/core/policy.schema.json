@@ -214,6 +214,38 @@
         "enabled": { "type": "boolean", "default": false },
         "maxMembers": { "type": "integer", "minimum": 2, "maximum": 10, "default": 3 }
       }
+    },
+    "isolation": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Isolation tier of every sandbox session (v19.0, FAB-01..03). workspace is today's pinned-root confinement (the default); standard admits the configured standard roots (workspaceRoots when standardRoots is empty) and keeps public egress deny-all, with only the operator-configured loopback Substrate MCP bridge as a door.",
+      "properties": {
+        "tier": { "type": "string", "enum": ["workspace", "standard"], "default": "workspace" },
+        "standardRoots": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "default": []
+        }
+      },
+      "default": {}
+    },
+    "threads": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Delta-thread mode (v19.0, FAB-04): exclusive is today's one live sandbox per pinned root (the default); shared admits several worktree-bound sessions against one project Realm while the worktree claim lock still admits one live claimant per worktree.",
+      "properties": {
+        "mode": { "type": "string", "enum": ["exclusive", "shared"], "default": "exclusive" }
+      },
+      "default": {}
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Sandbox runtime backend (v19.0, FAB-12): podman is today's OpenShell path (the default); nomad-kata schedules one Kata guest job per project folder on the Nomad cluster with the project folder as its only workspace and no bridge networking.",
+      "properties": {
+        "backend": { "type": "string", "enum": ["podman", "nomad-kata"], "default": "podman" }
+      },
+      "default": {}
     }
   },
   "$defs": {

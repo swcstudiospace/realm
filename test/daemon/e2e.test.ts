@@ -311,6 +311,8 @@ void test("doctor through the CLI against the fake-backed daemon lists every ite
     "env-drift",
     "dev-tools",
     "session-leases",
+    "isolation",
+    "hashicorp-suite",
     "warm-pool",
   ];
   for (const expected of expectedIds) {
@@ -329,17 +331,19 @@ void test("doctor through the CLI against the fake-backed daemon lists every ite
     "host-binaries and kernel-hardening must be appended after agentos, in that order",
   );
   assert.equal(ids.at(-1), "warm-pool", "warm-pool is the last item of the daemon report");
-  assert.equal(ids.at(-2), "session-leases", "session-leases stays directly before warm-pool");
-  assert.equal(ids.at(-3), "dev-tools", "dev-tools stays directly before session-leases");
-  assert.equal(ids.at(-4), "env-drift", "env-drift stays directly before dev-tools");
-  assert.equal(ids.at(-5), "workspace-traversable", "workspace-traversable stays directly before env-drift");
-  assert.equal(ids.at(-6), "anchor", "anchor stays directly before workspace-traversable");
-  assert.equal(ids.at(-7), "muse-ssh", "muse-ssh stays directly before anchor");
-  assert.equal(ids.at(-8), "multi-stack", "multi-stack stays directly before muse-ssh");
-  assert.equal(ids.at(-9), "gateway-store", "gateway-store stays directly before multi-stack");
-  assert.equal(ids.at(-10), "desktop", "desktop stays directly before gateway-store");
-  assert.equal(ids.at(-11), "attach-latency-slo", "attach-latency-slo stays directly before desktop");
-  assert.equal(ids.at(-12), "disk-quotas", "disk-quotas stays directly before attach-latency-slo");
+  assert.equal(ids.at(-2), "hashicorp-suite", "hashicorp-suite stays directly before warm-pool");
+  assert.equal(ids.at(-3), "isolation", "isolation stays before hashicorp-suite");
+  assert.equal(ids.at(-4), "session-leases", "session-leases stays directly before isolation");
+  assert.equal(ids.at(-5), "dev-tools", "dev-tools stays directly before session-leases");
+  assert.equal(ids.at(-6), "env-drift", "env-drift stays directly before dev-tools");
+  assert.equal(ids.at(-7), "workspace-traversable", "workspace-traversable stays directly before env-drift");
+  assert.equal(ids.at(-8), "anchor", "anchor stays directly before workspace-traversable");
+  assert.equal(ids.at(-9), "muse-ssh", "muse-ssh stays directly before anchor");
+  assert.equal(ids.at(-10), "multi-stack", "multi-stack stays directly before muse-ssh");
+  assert.equal(ids.at(-11), "gateway-store", "gateway-store stays directly before multi-stack");
+  assert.equal(ids.at(-12), "desktop", "desktop stays directly before gateway-store");
+  assert.equal(ids.at(-13), "attach-latency-slo", "attach-latency-slo stays directly before desktop");
+  assert.equal(ids.at(-14), "disk-quotas", "disk-quotas stays directly before attach-latency-slo");
 
   for (const item of report) {
     assert.ok(typeof item.id === "string");

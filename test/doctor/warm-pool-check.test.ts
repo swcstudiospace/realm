@@ -123,7 +123,9 @@ void test("E7: runChecks ends with warm-pool after session-leases and dev-tools,
     connectSocket: () => Promise.reject(Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" })),
   });
   assert.equal(results.at(-1)?.id, "warm-pool");
-  assert.equal(results.at(-2)?.id, "session-leases");
-  assert.equal(results.at(-3)?.id, "dev-tools");
+  assert.equal(results.at(-2)?.id, "hashicorp-suite");
+  assert.equal(results.at(-3)?.id, "isolation");
+  assert.equal(results.at(-4)?.id, "session-leases");
+  assert.equal(results.at(-5)?.id, "dev-tools");
   assert.equal(results.at(-1)?.status, "pass");
 });

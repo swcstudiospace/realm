@@ -155,6 +155,8 @@ export interface AuditEntryInput {
   // on the lines of a call the dispatcher routed to a grant, so a line of an ordinary
   // workspace call keeps its pre-grant shape.
   readonly root?: string;
+  // Optional delta-thread id (v19.0, FAB-06): the worktree thread that made a file write or edit call.
+  readonly threadId?: string;
   // Optional directory grants of a designated ssh-session admission (Realm for AI
   // Surfaces): every grant folded into the session's confinement rules, with its id, full
   // path, scope and lifetime kind, plus the ids deduped away as already inside the root.
@@ -302,6 +304,7 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
     (hostBoundary !== undefined && !(hostBoundary === false && input.host === "muse-ssh" && input.phase === "admission")) ||
     (input.tenancy !== undefined && auditTenancyOf(input.tenancy) === undefined) ||
     (input.root !== undefined && input.root !== "workspace" && !AUDIT_GRANT_ID.test(input.root)) ||
+    (input.threadId !== undefined && !SAFE_SESSION_ID.test(input.threadId)) ||
     (input.grants !== undefined &&
       input.grants.some(
         (grant) =>
@@ -332,6 +335,7 @@ export function appendAudit(stateDir: string, input: AuditEntryInput): void {
     ...(input.tenancy === undefined ? {} : { tenancy: input.tenancy }),
     ...(input.broker === undefined ? {} : { broker: input.broker }),
     ...(input.root === undefined ? {} : { root: input.root }),
+    ...(input.threadId === undefined ? {} : { threadId: input.threadId }),
     ...(input.grants === undefined ? {} : { grants: input.grants }),
     ...(input.grantsDeduped === undefined ? {} : { grantsDeduped: input.grantsDeduped }),
     ...(input.grantsUnreadable === undefined ? {} : { grantsUnreadable: input.grantsUnreadable }),
