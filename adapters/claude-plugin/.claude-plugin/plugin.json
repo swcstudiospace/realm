@@ -1,6 +1,6 @@
 {
   "name": "realm",
-  "version": "0.18.75",
+  "version": "0.18.76",
   "description": "Realm agent sandbox: serves the realm MCP server over stdio (realm mcp)",
   "license": "AGPL-3.0-only"
 }

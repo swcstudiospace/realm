@@ -4,6 +4,19 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.76] - 2027-01-01
+
+### Added
+- feat(fabric): land v19.0 multi-agent Realm fabric phases 119-125 (hermetic) (68589ed6)
+
+### Fixed
+- fix: align v19 policy defaults, status typing and quality gates with existing tests (d0784afd)
+- fix: repair steering payload typing and thread test narrowing (68083abd)
+
+### Maintenance
+- test: trust the loopback test certificate instead of disabling TLS verification (198b1528)
+- test: narrow optional-chained test assertions for the strict gate (f637bc47)
+
 ## [0.18.75] - 2027-01-01
 
 ### Fixed
