@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.79] - 2027-01-02
+
+### Documentation
+- docs(v19.0): record public DNS, TLS and gateway proof results (bfa78fb7)
+
 ## [0.18.78] - 2027-01-02
 
 ### Fixed
