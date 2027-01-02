@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.78] - 2027-01-02
+
+### Fixed
+- fix(nomad-kata): live-verify guest identity, network mode and suite assets (4106c765)
+
 ## [0.18.77] - 2027-01-02
 
 ### Fixed
