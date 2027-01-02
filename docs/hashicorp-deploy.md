@@ -123,14 +123,47 @@ repository in the deployment evidence record (`v19-live-2027-01-02/evidence`):
   each running guest allocation identity so the binding-receipt authority can issue and verify
   receipts for Nomad sessions.
 
-## What remains unverified / owner actions
+### Public DNS, TLS and public gateway E2E (2027-01-02, after owner added DNS)
 
-- **Public DNS and trusted TLS**: `realm.swcstudio.space` had no public DNS record during the
-  proof. The Nginx vhost `/etc/nginx/sites-available/realm.swcstudio.space.conf` proxies only
-  `/mcp` and `/healthz` to the loopback gateway, and the proof reached it through temporary
-  local resolution and a temporary self-signed CA. Adding the public DNS record and issuing a
-  trusted certificate (the vhost already has the `/var/www/certbot` ACME location) remain owner
-  deployment actions.
+After the 02:59Z multi-agent proof (which used temporary local resolution and a temporary
+self-signed CA), the owner added the public Cloudflare record and the Dedicated Server issued a
+trusted certificate:
+
+- DNS: both Cloudflare authoritative nameservers (`kanye.ns.cloudflare.com`,
+  `laila.ns.cloudflare.com`) answer `realm.swcstudio.space A 69.30.247.163`; `1.1.1.1` and
+  `8.8.8.8` resolve the same record. At verification time `9.9.9.9` and the host's local
+  split-DNS stub still served the earlier negative cache.
+- TLS: `certbot certonly --webroot` issued a Let's Encrypt certificate
+  (`CN=realm.swcstudio.space`, issuer `Let's Encrypt YE1`, expires `2027-04-02`, SAN
+  `DNS:realm.swcstudio.space`); the Nginx vhost
+  `/etc/nginx/sites-available/realm.swcstudio.space.conf` now uses
+  `/etc/letsencrypt/live/realm.swcstudio.space/{fullchain,privkey}.pem`. The origin chain
+  verifies (`Verify return code: 0 (ok)`) and the Cloudflare edge serves its universal
+  certificate (`CN=swcstudio.space`, SAN `*.swcstudio.space`). `GET /healthz` returns 200
+  `{"ok":true}` through both origin `69.30.247.163` and Cloudflare edge IPs `104.21.58.224` /
+  `172.67.209.85`.
+- Public MCP gateway E2E: 18/18 checks passed over the Cloudflare edge and origin with system
+  trust: missing/invalid bearer -> 401 `POLICY_DENIED` (`Unauthorized`) with no tool leak;
+  unknown session -> 404; public `initialize` over the Cloudflare edge returned protocol
+  `2025-11-25`, serverInfo `agent-realm 0.18.76`, and a binding receipt (digest
+  `8459ad392487bcb642fe5162130615873f1442a858c4b1afb40c40556cb7e73c`, host `mcp-gateway`)
+  accepted at the receipt seam (`realm-binding-receipt` 1.1); `tools/list` returned 19 tools;
+  `tools/call` status/write/read succeeded (`public-e2e-20270102-1798860898.md`, sha256
+  `f20efc686e61051ad185f7fe3171dec030606d0c64577754d19d3e33ef5b0a3f`); workspace-scoping
+  refusals returned `POLICY_DENIED`; a 160-request concurrent burst produced `{"200":122,"429":38}`
+  with `gateway.rate.refuse` lines and 2 req/s refill; gateway audit events were present with no
+  token, `Bearer`, receipt signature/digest, or `checksDigest` leakage.
+- Evidence: `v19-live-2027-01-02/evidence/public-e2e-20270102/SUMMARY.md`, `result.json` and raw
+  response files, appended to `LIVE-PROOF-RESULT.md`; script `public-e2e.py`. The public gateway
+  is exposed only through the owner-managed Nginx vhost for `/mcp` and `/healthz`; DNS/TLS/Nginx
+  and firewall remain outside the checked-in assets.
+
+## What remains unverified / deployment limits
+
+- **Public DNS/TLS and gateway**: verified 2027-01-02 as recorded above. The Cloudflare DNS
+  record, Let's Encrypt certificate and Nginx vhost are owner-managed outside these assets; these
+  assets configure no firewall rule. The public vhost proxies only `/mcp` and `/healthz` to the
+  loopback gateway.
 - No Packer build of the Kata guest image was run; the proof used a digest-pinned local image.
 - No live Boundary or Waypoint deployment; their optional configs remain untested.
 - The proof policy used `capabilityTokens.mode=off` (the documented Phase 124 gateway default

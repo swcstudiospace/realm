@@ -875,9 +875,10 @@ Incident note, not a decision: while reading usage, I ran `state.signal-waiting`
   `bebe7ec961c4f427` gateway public exposure owner-gated; `b8f478b6ccfe7345` HashiCorp live deploy assets-only;
   `ebf4bcfa051811ae` standard tier falls back to workspaceRoots; `b5ec5aadf839de63` merge on green CI skipping
   Muse review; `b48f2f0b9158fcc7` shared threads worktree-bound only.
-- Owed: FAB-19 dated live multi-agent proof on the Dedicated Server (owner-approved deploy gate; current host
-  lacks Consul/Vault/Terraform/Packer and realm.swcstudio.space does not resolve). v19.0 is NOT marked complete
-  or archived; `.planning/v19.0-MILESTONE-AUDIT.md` records the status.
+- Owed at that point (superseded 2027-01-02: live proof, public DNS/TLS and gateway E2E completed; see below):
+  FAB-19 dated live multi-agent proof on the Dedicated Server (owner-approved deploy gate; the host initially
+  lacked Consul/Vault/Terraform/Packer and realm.swcstudio.space did not resolve then). At that point v19.0
+  was NOT marked complete or archived; `.planning/v19.0-MILESTONE-AUDIT.md` records the status.
 
 ## v19.0 live proof — Dedicated Server (2027-01-02)
 
@@ -899,8 +900,48 @@ Incident note, not a decision: while reading usage, I ran `state.signal-waiting`
   `src/runtime/nomad-guest-record.ts` guest allocation identity wired into `nomad-kata` and
   `receipt-authority`; tests 18/18 pass.
 - Dated evidence is kept outside the repository in the deployment evidence record
-  (`v19-live-2027-01-02/evidence`). Owner actions still open: add public DNS record for
-  `realm.swcstudio.space` and a trusted TLS certificate; configure capability-token host attach
-  for production public gateway exposure; Vault auto-unseal remains unset. Proof policy used
-  `capabilityTokens.mode=off` and a loopback Substrate handle bridge; cross-worktree propagation
-  is not implemented. `.planning/v19.0-MILESTONE-AUDIT.md` updated; milestone not archived here.
+  (`v19-live-2027-01-02/evidence`). The public DNS record and trusted TLS certificate were
+  subsequently configured outside the checked-in assets and the public gateway E2E verified (see
+  next section). Remaining open: configure capability-token host attach for production public
+  gateway exposure under `capabilityTokens.mode=enforce`; Vault auto-unseal remains unset. Proof
+  policy used `capabilityTokens.mode=off` and a loopback Substrate handle bridge;
+  cross-worktree propagation is not implemented. `.planning/v19.0-MILESTONE-AUDIT.md` updated;
+  milestone not archived here.
+
+## v19.0 public DNS, TLS and gateway proof — Dedicated Server (2027-01-02)
+
+- Public DNS: Cloudflare authoritative nameservers `kanye.ns.cloudflare.com` and
+  `laila.ns.cloudflare.com` answer `realm.swcstudio.space A 69.30.247.163`; `1.1.1.1` and
+  `8.8.8.8` resolve the same record. At verification time `9.9.9.9` and the host's local
+  split-DNS systemd-resolved stub still served the earlier negative cache; the public record
+  itself is correct.
+- Public TLS: Let's Encrypt certificate issued with `certbot certonly --webroot` for
+  `realm.swcstudio.space` (`CN=realm.swcstudio.space`, issuer `Let's Encrypt YE1`, expires
+  `2027-04-02`, SAN `DNS:realm.swcstudio.space`). The Nginx vhost
+  `/etc/nginx/sites-available/realm.swcstudio.space.conf` uses
+  `/etc/letsencrypt/live/realm.swcstudio.space/{fullchain,privkey}.pem`; origin chain
+  verification passes (`Verify return code: 0 (ok)`) and the Cloudflare edge serves its
+  universal certificate (`CN=swcstudio.space`, SAN `*.swcstudio.space`). `GET /healthz` returns
+  200 `{"ok":true}` through origin `69.30.247.163` and Cloudflare edge IPs `104.21.58.224` /
+  `172.67.209.85`.
+- Public MCP gateway E2E: 18/18 checks passed over the Cloudflare edge and origin with system
+  trust: missing/invalid bearer 401 `POLICY_DENIED` (`Unauthorized`) with no tool leak; unknown
+  session 404; public `initialize` over the Cloudflare edge returned protocol `2025-11-25` and
+  serverInfo `agent-realm 0.18.76` with binding receipt digest
+  `8459ad392487bcb642fe5162130615873f1442a858c4b1afb40c40556cb7e73c` (`mcp-gateway`) accepted
+  at the receipt seam (`realm-binding-receipt` 1.1); `tools/list` returned 19 tools;
+  `tools/call` status/write/read succeeded with `public-e2e-20270102-1798860898.md` sha256
+  `f20efc686e61051ad185f7fe3171dec030606d0c64577754d19d3e33ef5b0a3f`; workspace scoping refusals
+  returned `POLICY_DENIED` with no forbidden daemon audit change; a 160-request concurrent burst
+  produced `{"200":122,"429":38}` with `gateway.rate.refuse` audit lines and 2 req/s refill;
+  required gateway audit events were present without token, `Bearer`, receipt signature/digest
+  or `checksDigest` leakage.
+- Date/time: public DNS/TLS were added after the 02:59Z FAB-19 proof; certificate issuance and
+  public E2E completed at 03:35Z on 2027-01-02. Evidence outside the repository:
+  `v19-live-2027-01-02/evidence/public-e2e-20270102/SUMMARY.md`, `result.json` and raw response
+  files, appended to `LIVE-PROOF-RESULT.md`; script `public-e2e.py`.
+- Remaining limits: proof policy `capabilityTokens.mode=off` + `allowUnrestrictedUnixSockets=true`;
+  gateway default client host-attach still missing for default `enforce`; loopback Substrate
+  handle bridge; cross-worktree propagation not implemented; Packer build and live
+  Boundary/Waypoint checks absent; Vault has no auto-unseal; DNS/TLS/Nginx/firewall are
+  owner-managed outside the checked-in assets.
