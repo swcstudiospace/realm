@@ -2,7 +2,7 @@
 
 ## Status
 
-Implemented hermetically in the v19.0 multi-agent Realm fabric phase PR. Public exposure is owner-gated by HITL decision card `bebe7ec961c4f427` (`owner-gated`): the listener is not exposed in this run.
+Implemented hermetically in the v19.0 multi-agent Realm fabric phase PR; public exposure was initially owner-gated by HITL decision card `bebe7ec961c4f427` (`owner-gated`). The owner later approved and enabled public exposure on the Dedicated Server, and the public MCP gateway end-to-end proof passed 18/18 checks on 2027-01-02 (see `125-SUMMARY.md` and `v19-live-2027-01-02/evidence/public-e2e-20270102/SUMMARY.md`).
 
 ## Requirements
 
@@ -19,7 +19,8 @@ Implemented hermetically in the v19.0 multi-agent Realm fabric phase PR. Public 
 ## Verification
 
 - Local targeted run: gateway suite passed (401 no tool detail, tools/list, receipt verifies and expires, cross-workspace `POLICY_DENIED` + audit, no token/receipt content in audit, rate limit + refill, daemon unreachable fail-closed, SSE, HTTPS listener, CLI).
+- Live public E2E (2027-01-02): 18/18 checks over Cloudflare edge and origin with trusted TLS: 401 missing/invalid bearer, 404 unknown session, public initialize (protocol 2025-11-25, binding receipt digest `8459ad39…` accepted at seam), 19 tools, tools/call status/write/read, workspace-scoping `POLICY_DENIED`, 160-request rate-limit burst (122×200 / 38×429), and audit secrecy.
 
 ## Known limits
 
-- Under `capabilityTokens.mode = enforce` the default daemon client factory in the CLI does not attach a labelled host; an operator deployment supplies an injectable client/host attach. No public listener was started (owner-gated).
+- Under `capabilityTokens.mode = enforce` the default daemon client factory in the CLI does not attach a labelled host; an operator deployment supplies an injectable client/host attach. The 2027-01-02 public proof deployment ran with proof policy `capabilityTokens.mode=off`; production default remains `enforce`. The public listener is exposed only through the owner-managed Nginx vhost for `/mcp` and `/healthz`.

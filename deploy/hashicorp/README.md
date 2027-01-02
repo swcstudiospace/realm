@@ -109,15 +109,20 @@ for the Nomad and Consul checks.
   `install.sh --plan` and owner-approved applies (idempotent rerun), the `realm-gateway` Nomad
   job and Consul service, five seeded Vault paths, and the two-agent `muse-ssh` + gateway proof
   on the `nomad-kata` backend (both codeblocks, steering notice, continuum notice, verified
-  gateway receipt). Dated evidence lives outside the repository in the deployment evidence
-  record; see `docs/hashicorp-deploy.md` and `.planning/phases/125-hashicorp-live-proof/125-SUMMARY.md`.
+  gateway receipt). After the owner added the public DNS record and trusted Let's Encrypt
+  certificate, the public MCP gateway E2E passed 18/18 checks through the Cloudflare edge and
+  origin (evidence under `v19-live-2027-01-02/evidence/public-e2e-20270102/SUMMARY.md`). Dated
+  evidence lives outside the repository in the deployment evidence record; see
+  `docs/hashicorp-deploy.md` and `.planning/phases/125-hashicorp-live-proof/125-SUMMARY.md`.
 - Packer image build was not run as part of that proof: the proof used a digest-pinned local
   Kata guest image and the host's Docker `kata-runtime` runtime alias. The reference Nomad config
   now enables the `kata-runtime` Docker runtime and bind volumes, and the guest job uses Docker
   `network_mode = "none"` with no task-group network block (Nomad 1.9.4 network-hook workaround).
-- No DNS record, trusted public TLS certificate or firewall rule is configured by these assets.
-  The live proof reached the installed Nginx vhost through temporary local name resolution and a
-  temporary self-signed CA; adding the public `realm.swcstudio.space` DNS record and a trusted
-  certificate remains owner deployment action.
+- These assets configure no DNS record, TLS certificate or firewall rule. On the Dedicated
+  Server the public endpoint is owner-managed outside these assets: Cloudflare
+  `realm.swcstudio.space A 69.30.247.163`, a trusted Let's Encrypt certificate installed in the
+  Nginx vhost, and the vhost proxies only `/mcp` and `/healthz` to the loopback gateway. Public
+  DNS/TLS and the public gateway E2E were verified on 2027-01-02 (18/18 checks through the
+  Cloudflare edge and origin).
 - Boundary and Waypoint are pinned and private-only but are not deployed by `install.sh`, and
   their optional configs are not live-tested.
