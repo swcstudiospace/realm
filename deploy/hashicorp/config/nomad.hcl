@@ -33,6 +33,12 @@ consul {
 # Never reap Docker containers this Nomad client did not create (shared Docker hosts).
 plugin "docker" {
   config {
+    # The nomad-kata backend schedules guests through this Docker runtime (the host maps
+    # kata-runtime to its installed Kata shim) and bind-mounts the project folder at /workspace.
+    allow_runtimes = ["kata-runtime"]
+    volumes {
+      enabled = true
+    }
     gc {
       dangling_containers {
         enabled = false

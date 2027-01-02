@@ -878,3 +878,29 @@ Incident note, not a decision: while reading usage, I ran `state.signal-waiting`
 - Owed: FAB-19 dated live multi-agent proof on the Dedicated Server (owner-approved deploy gate; current host
   lacks Consul/Vault/Terraform/Packer and realm.swcstudio.space does not resolve). v19.0 is NOT marked complete
   or archived; `.planning/v19.0-MILESTONE-AUDIT.md` records the status.
+
+## v19.0 live proof — Dedicated Server (2027-01-02)
+
+- HashiCorp suite deployed from the checked-in assets on the Dedicated Server: pinned Nomad 1.9.4
+  (dc1, mTLS + ACL), Consul 1.20.1 (ACL bootstrapped) and Vault 1.18.3 (initialized/unsealed) on
+  loopback; Terraform 1.10.5 and Packer 1.11.2 present. `install.sh --plan` exit 0; owner-approved
+  applies created six Terraform resources, registered the Consul service and re-ran idempotently
+  (no Terraform changes); all five Vault credential paths seeded and verified; gateway Nomad job
+  running and `GET /healthz` 200. Local `realm doctor --fix --dry-run` with suite env reported
+  `hashicorp-suite: pass` and `isolation: pass` (no fixes applied).
+- FAB-19 live multi-agent proof executed 2027-01-02 through the `realm.swcstudio.space` Nginx
+  HTTPS vhost: agent A over SSH (`realm ssh-session`, host `muse-ssh`) and agent B via the public
+  gateway bot wrote `doc.md` through Realm on the `nomad-kata` backend with real Kata guests;
+  the reconciled file contains both codeblocks, the continuum ledger recorded one `reconcile`
+  notice, the other session observed the Substrate live-steering directive, and the gateway
+  Ed25519 binding receipt verified at the receipt seam (`realm-binding-receipt` 1.1 accepted).
+- Live fixes discovered and applied: Nomad Docker plugin `kata-runtime` + bind volumes; guest job
+  Docker `network_mode = "none"` without a task-group network block (Nomad 1.9.4 hook workaround);
+  `src/runtime/nomad-guest-record.ts` guest allocation identity wired into `nomad-kata` and
+  `receipt-authority`; tests 18/18 pass.
+- Dated evidence is kept outside the repository in the deployment evidence record
+  (`v19-live-2027-01-02/evidence`). Owner actions still open: add public DNS record for
+  `realm.swcstudio.space` and a trusted TLS certificate; configure capability-token host attach
+  for production public gateway exposure; Vault auto-unseal remains unset. Proof policy used
+  `capabilityTokens.mode=off` and a loopback Substrate handle bridge; cross-worktree propagation
+  is not implemented. `.planning/v19.0-MILESTONE-AUDIT.md` updated; milestone not archived here.

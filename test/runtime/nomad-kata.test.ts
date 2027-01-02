@@ -14,6 +14,7 @@ import {
   createNomadKataBackend,
   type NomadKataBackendOptions,
 } from "../../src/runtime/nomad-kata.js";
+import { readNomadGuestRecord } from "../../src/runtime/nomad-guest-record.js";
 
 // Long-lived test-only TLS material (CA, client certificate/key and server certificate/key).
 const CA_CERT = `-----BEGIN CERTIFICATE-----
@@ -518,9 +519,7 @@ void test("FAB-12: create submits one Kata job with only-workspace mount, no bri
   const groups = asArray(job["TaskGroups"]);
   assert.equal(groups.length, 1);
   const group = asRecord(groups[0]);
-  const networks = asArray(group["Networks"]);
-  assert.equal(networks.length, 1);
-  assert.equal(asRecord(networks[0])["Mode"], "none");
+  assert.equal(group["Networks"], undefined);
   assert.equal(group["Ports"], undefined);
 
   const tasks = asArray(group["Tasks"]);
@@ -530,6 +529,7 @@ void test("FAB-12: create submits one Kata job with only-workspace mount, no bri
   const config = asRecord(task["Config"]);
   assert.equal(config["image"], IMAGE);
   assert.equal(config["runtime"], "kata-runtime");
+  assert.equal(config["network_mode"], "none");
   assert.deepEqual(config["volumes"], [`${workspaceReal}:/workspace`]);
   assert.equal(config["mounts"], undefined);
   assert.equal(config["pids_limit"], 128);
@@ -545,6 +545,10 @@ void test("FAB-12: create submits one Kata job with only-workspace mount, no bri
   const allocation = h.fake.allocations.get(created.containerId)?.[0];
   assert.ok(allocation !== undefined);
   assert.equal(status.guestAllocId, allocation.ID);
+  const guest = readNomadGuestRecord(h.stateDir, SESSION);
+  assert.ok(guest !== null, "start records the guest allocation identity");
+  assert.equal(guest.jobId, created.containerId);
+  assert.equal(guest.allocationId, allocation.ID);
   assert.equal(await h.backend.probe(created.containerId, SANDBOX), "healthy");
 });
 
@@ -611,6 +615,7 @@ void test("FAB-12: stop stops the job and start restarts it with a new allocatio
   assert.equal(typeof firstAlloc, "string");
 
   await h.backend.stop(created.containerId, SANDBOX);
+  assert.equal(readNomadGuestRecord(h.stateDir, SESSION), null, "stop removes the guest identity");
   const stopRequest = h.fake.requests.find(
     (request) => request.method === "POST" && request.path === `/v1/job/${created.containerId}/stop`,
   );
@@ -625,6 +630,9 @@ void test("FAB-12: stop stops the job and start restarts it with a new allocatio
   const restarted = (await h.backend.status(created.containerId)).guestAllocId;
   assert.equal(typeof restarted, "string");
   assert.notEqual(restarted, firstAlloc);
+  const restartedGuest = readNomadGuestRecord(h.stateDir, SESSION);
+  assert.ok(restartedGuest !== null);
+  assert.equal(restartedGuest.allocationId, restarted);
   assert.equal(await h.backend.probe(created.containerId, SANDBOX), "healthy");
 });
 
@@ -636,6 +644,7 @@ void test("FAB-14: destroy stops the guest allocation and purges the job, idempo
   assert.equal(typeof allocId, "string");
 
   await h.backend.destroy(created.containerId, SANDBOX);
+  assert.equal(readNomadGuestRecord(h.stateDir, SESSION), null, "destroy removes the guest identity");
   assert.equal(h.fake.jobs.has(created.containerId), false);
   assert.equal(h.fake.allocations.has(created.containerId), false);
   assert.equal(
@@ -663,10 +672,14 @@ void test("FAB-14: reapGuests purges realm guest jobs and allocations and leaves
   const first = await h.backend.create({ idempotencyKey: SESSION, workspaceRoot: h.workspace });
   const second = await h.backend.create({ idempotencyKey: SESSION_B, workspaceRoot: projectB });
   h.fake.jobs.set("foreign-job", { ID: "foreign-job", Name: "foreign" });
+  await h.backend.start(first.containerId, SANDBOX);
+  await h.backend.start(second.containerId, `realm-${SESSION_B}`);
   const allocA = (await h.backend.status(first.containerId)).guestAllocId;
   const allocB = (await h.backend.status(second.containerId)).guestAllocId;
   assert.equal(typeof allocA, "string");
   assert.equal(typeof allocB, "string");
+  assert.ok(readNomadGuestRecord(h.stateDir, SESSION) !== null);
+  assert.ok(readNomadGuestRecord(h.stateDir, SESSION_B) !== null);
 
   const result = await h.backend.reapGuests();
   assert.deepEqual([...result.jobsRemoved].sort(), [first.containerId, second.containerId].sort());
@@ -677,6 +690,8 @@ void test("FAB-14: reapGuests purges realm guest jobs and allocations and leaves
   assert.equal(h.fake.jobs.has("foreign-job"), true);
   assert.equal(h.fake.allocations.has(first.containerId), false);
   assert.equal(h.fake.allocations.has(second.containerId), false);
+  assert.equal(readNomadGuestRecord(h.stateDir, SESSION), null);
+  assert.equal(readNomadGuestRecord(h.stateDir, SESSION_B), null);
 });
 
 void test("FAB-13: a missing token refuses with SCHEMA_INVALID before any Nomad request", async (t) => {

@@ -32,6 +32,7 @@ import { containerResourcesOf } from "./budget-resources.js";
 import type { RuntimeConfig } from "./config.js";
 import { profileResources, type ContainerResources } from "./hardening.js";
 import { loadNomadConfig, type NomadConnection } from "./nomad-config.js";
+import { clearNomadGuestRecords, removeNomadGuestRecord, writeNomadGuestRecord } from "./nomad-guest-record.js";
 
 const JOB_ID_PREFIX = "realm-";
 const JOB_ID_PATTERN = /^realm-[0-9a-f]{24}$/;
@@ -155,8 +156,10 @@ function buildJobSpec(input: JobSpecInput): Record<string, unknown> {
       {
         Name: "realm-guest",
         Count: 1,
-        // No bridge networking: the task group has no network resources and no port mappings.
-        Networks: [{ Mode: "none" }],
+        // No bridge networking: no group network block is sent and the Docker task driver runs
+        // with network_mode "none" (no network interfaces). Nomad 1.9.4's network hook panics on
+        // a task group Networks block with mode "none" combined with the Docker driver, so the
+        // Docker-native none network mode carries the same isolation.
         Tasks: [
           {
             Name: "guest",
@@ -164,6 +167,7 @@ function buildJobSpec(input: JobSpecInput): Record<string, unknown> {
             Config: {
               image: input.image,
               runtime: KATA_RUNTIME_NAME,
+              network_mode: "none",
               // The project folder is the guest's only workspace mount.
               volumes: [`${input.workspaceRoot}:${WORKSPACE_MOUNT_DESTINATION}`],
               pids_limit: input.resources.pidsLimit,
@@ -389,7 +393,8 @@ export class NomadKataBackend implements ExecutionService {
         throw makeRealmError("OPENSHELL_START_FAILED");
       }
     }
-    await this.waitForRunningAllocation(connection, jobId);
+    const running = await this.waitForRunningAllocation(connection, jobId);
+    writeNomadGuestRecord(this.stateDir, sandbox.slice(SANDBOX_NAME_PREFIX.length), jobId, running.id);
   }
 
   // Healthy only while a running allocation exists.
@@ -414,11 +419,13 @@ export class NomadKataBackend implements ExecutionService {
       Purge: false,
     });
     if (response.status === 404) {
+      removeNomadGuestRecord(this.stateDir, sandbox.slice(SANDBOX_NAME_PREFIX.length));
       return;
     }
     if (response.status < 200 || response.status >= 300) {
       throw makeRealmError("AGENTOS_STOP_FAILED");
     }
+    removeNomadGuestRecord(this.stateDir, sandbox.slice(SANDBOX_NAME_PREFIX.length));
   }
 
   // Stops each allocation and purges the job, removing both the guest job and its allocation.
@@ -427,6 +434,7 @@ export class NomadKataBackend implements ExecutionService {
     requireSandboxName(sandbox);
     const connection = this.loadConnection();
     await this.removeJob(connection, jobId);
+    removeNomadGuestRecord(this.stateDir, sandbox.slice(SANDBOX_NAME_PREFIX.length));
   }
 
   // The backend name and the active guest allocation id, or null when the job has none.
@@ -471,6 +479,7 @@ export class NomadKataBackend implements ExecutionService {
       jobsRemoved.push(jobId);
       allocationsRemoved.push(...removed);
     }
+    clearNomadGuestRecords(this.stateDir);
     return { jobsRemoved, allocationsRemoved };
   }
 
@@ -518,15 +527,16 @@ export class NomadKataBackend implements ExecutionService {
     return parseAllocations(jsonOf(response.body, failureCode), failureCode);
   }
 
-  private async waitForRunningAllocation(connection: NomadConnection, jobId: string): Promise<void> {
+  private async waitForRunningAllocation(connection: NomadConnection, jobId: string): Promise<NomadAllocation> {
     const deadline = this.now() + this.startTimeoutMs;
     for (;;) {
       const allocations = await this.fetchAllocations(connection, jobId, "OPENSHELL_START_FAILED");
       if (allocations === null) {
         throw makeRealmError("OPENSHELL_START_FAILED");
       }
-      if (runningAllocation(allocations) !== undefined) {
-        return;
+      const running = runningAllocation(allocations);
+      if (running !== undefined) {
+        return running;
       }
       if (this.now() >= deadline) {
         throw makeRealmError("OPENSHELL_START_FAILED");
