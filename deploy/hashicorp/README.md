@@ -124,5 +124,15 @@ for the Nomad and Consul checks.
   Nginx vhost, and the vhost proxies only `/mcp` and `/healthz` to the loopback gateway. Public
   DNS/TLS and the public gateway E2E were verified on 2027-01-02 (18/18 checks through the
   Cloudflare edge and origin).
+- Local DNS on the Dedicated Server was fixed host-local on 2027-01-02: Tailscale advertised
+  `swcstudio.space` as a search/routing domain on `tailscale0` with no global nameserver,
+  causing a systemd-resolved SERVFAIL loop. The host strips it with a 5s systemd oneshot/timer
+  (`realm-local-dns-fix.service`/`.timer`), preserving MagicDNS. Verified: local `getent`/`dig`
+  resolve `realm.swcstudio.space` to `69.30.247.163`, local `curl /healthz` returns 200 with
+  system TLS verification, port 80 redirects to HTTPS, unauthenticated `/mcp` returns 401, and
+  MagicDNS names resolve; an emulated Tailscale re-add was removed within 8s (evidence under
+  `v19-live-2027-01-02/evidence/local-dns-fix-20270102/`). Permanent cleanup is to remove
+  `swcstudio.space` from Tailscale admin Search Domains or configure a global nameserver; this
+  is host remediation outside these assets.
 - Boundary and Waypoint are pinned and private-only but are not deployed by `install.sh`, and
   their optional configs are not live-tested.
