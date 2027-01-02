@@ -94,8 +94,23 @@ repository in the deployment evidence record (`v19-live-2027-01-02/evidence`).
   issued before the public E2E run below.
 - DNS: Cloudflare authoritative nameservers `kanye.ns.cloudflare.com` and
   `laila.ns.cloudflare.com` return `realm.swcstudio.space A 69.30.247.163`; `1.1.1.1` and
-  `8.8.8.8` resolve the same record. At test time `9.9.9.9` and the host's local split-DNS stub
-  still served the earlier negative cache.
+  `8.8.8.8` resolve the same record. At initial test time `9.9.9.9` and the host's local
+  split-DNS stub still served the earlier negative cache; the local resolver loop was fixed and
+  verified later that day (next bullet).
+- Local DNS (fixed 2027-01-02 14:42Z): Tailscale's admin search domain `swcstudio.space`, with
+  no Tailscale global nameserver, appeared as a `tailscale0` routing/search domain in
+  systemd-resolved and looped local queries through `100.100.100.100`, returning SERVFAIL. The
+  host removed `swcstudio.space` from the `tailscale0` routing domains (preserving
+  `hedgehog-mooneye.ts.net` and Tailscale reverse/`~ts.net` routes) and enabled a host-local
+  systemd oneshot/timer (`realm-local-dns-fix.service`/`.timer`, every 5s) to reapply the
+  removal. Verified: timer enabled/active and oneshot exit 0; local `getent`/`dig @127.0.0.53`
+  resolve `realm.swcstudio.space` to `69.30.247.163`; local `curl` (no `--resolve`/DoH) returns
+  `/healthz` HTTP 200 `ssl_verify=0` `remote_ip=69.30.247.163`, port 80 HTTP 301 and
+  unauthenticated `/mcp` 401 `POLICY_DENIED`; MagicDNS FQDNs/short names still resolve; an
+  emulated Tailscale re-add was removed within 8s. Evidence:
+  `v19-live-2027-01-02/evidence/local-dns-fix-20270102/verify-now.txt`, appended to
+  `LIVE-PROOF-RESULT.md`. Permanent upstream cleanup: remove `swcstudio.space` from Tailscale
+  admin Search Domains or set a global nameserver.
 - TLS: `certbot certonly --webroot` issued Let's Encrypt `CN=realm.swcstudio.space` (issuer
   `Let's Encrypt YE1`, expires `2027-04-02`, SAN `DNS:realm.swcstudio.space`); the Nginx vhost
   uses `/etc/letsencrypt/live/realm.swcstudio.space/{fullchain,privkey}.pem`. Origin chain
@@ -129,13 +144,18 @@ repository in the deployment evidence record (`v19-live-2027-01-02/evidence`).
   `steering-session.json`, `steering-bridge.log`, `doctor-live-local.json`, install logs).
 - Public DNS/TLS/gateway E2E: 18/18 checks passed over the Cloudflare edge and origin; evidence
   `v19-live-2027-01-02/evidence/public-e2e-20270102/SUMMARY.md` and `result.json`.
+- Local DNS fix verification: timer enabled/active, oneshot `Result=success`/exit 0;
+  `tailscale0` has zero `swcstudio.space` entries; local getent/dig/curl checks succeed
+  (health 200 `ssl_verify=0`, HTTP 301, unauth MCP 401), MagicDNS resolves and emulated re-add
+  removed in 8s; evidence `v19-live-2027-01-02/evidence/local-dns-fix-20270102/verify-now.txt`.
 
 ## Caveats and remaining limits
 
 - **Public DNS/TLS and gateway**: configured and verified 2027-01-02 as recorded above. The
   Cloudflare DNS record, Let's Encrypt certificate, Nginx vhost and firewall are owner-managed
   outside the checked-in assets; the vhost proxies only `/mcp` and `/healthz` to the loopback
-  gateway.
+  gateway. The host-local DNS guard timer and script are also outside the checked-in
+  assets; permanent cleanup is the Tailscale admin change recorded above.
 - **Proof policy**: `capabilityTokens.mode=off` (the documented Phase 124 default gateway client
   host-attach limit); `allowUnrestrictedUnixSockets=true` for Landlock ABI 8. Production Realm
   keeps default fail-closed/enforce policy.

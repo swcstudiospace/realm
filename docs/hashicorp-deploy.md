@@ -131,8 +131,25 @@ trusted certificate:
 
 - DNS: both Cloudflare authoritative nameservers (`kanye.ns.cloudflare.com`,
   `laila.ns.cloudflare.com`) answer `realm.swcstudio.space A 69.30.247.163`; `1.1.1.1` and
-  `8.8.8.8` resolve the same record. At verification time `9.9.9.9` and the host's local
-  split-DNS stub still served the earlier negative cache.
+  `8.8.8.8` resolve the same record. At the initial public E2E time `9.9.9.9` and the host's
+  local split-DNS stub still served the earlier negative cache; the local resolver loop was
+  fixed and verified later that day (next bullet).
+- Local resolver (fixed and verified 2027-01-02 14:42Z): Tailscale advertised
+  `swcstudio.space` as a search and routing domain on `tailscale0` while no Tailscale global
+  nameserver was configured, so local `*.swcstudio.space` queries looped through
+  `100.100.100.100`/systemd-resolved and returned SERVFAIL. The host removed `swcstudio.space`
+  from the `tailscale0` routing domains (keeping `hedgehog-mooneye.ts.net` and the
+  reverse/`~ts.net` routes) and runs a host-local systemd oneshot/timer
+  (`realm-local-dns-fix.service`/`.timer`, every 5s) that re-strips it after Tailscale updates.
+  Verified: local `getent` and `dig @127.0.0.53` resolve `realm.swcstudio.space` to
+  `69.30.247.163`; local `curl` without `--resolve`/DoH returns `/healthz` HTTP 200
+  (`ssl_verify=0`, `remote_ip=69.30.247.163`), port 80 returns 301 to HTTPS, and
+  unauthenticated `/mcp` returns 401 `POLICY_DENIED`; MagicDNS FQDNs and short names still
+  resolve; an emulated Tailscale re-add was removed within 8s. Evidence:
+  `v19-live-2027-01-02/evidence/local-dns-fix-20270102/README.md` and `verify-now.txt`.
+  Permanent upstream cleanup is to remove `swcstudio.space` from Tailscale admin Search Domains
+  or set a Tailscale global nameserver; the timer and systemd units are host remediation
+  outside the checked-in assets.
 - TLS: `certbot certonly --webroot` issued a Let's Encrypt certificate
   (`CN=realm.swcstudio.space`, issuer `Let's Encrypt YE1`, expires `2027-04-02`, SAN
   `DNS:realm.swcstudio.space`); the Nginx vhost
@@ -163,7 +180,8 @@ trusted certificate:
 - **Public DNS/TLS and gateway**: verified 2027-01-02 as recorded above. The Cloudflare DNS
   record, Let's Encrypt certificate and Nginx vhost are owner-managed outside these assets; these
   assets configure no firewall rule. The public vhost proxies only `/mcp` and `/healthz` to the
-  loopback gateway.
+  loopback gateway. The host-local DNS guard timer is also outside these assets;
+  permanent cleanup is the Tailscale admin change recorded above.
 - No Packer build of the Kata guest image was run; the proof used a digest-pinned local image.
 - No live Boundary or Waypoint deployment; their optional configs remain untested.
 - The proof policy used `capabilityTokens.mode=off` (the documented Phase 124 gateway default

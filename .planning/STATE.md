@@ -912,9 +912,10 @@ Incident note, not a decision: while reading usage, I ran `state.signal-waiting`
 
 - Public DNS: Cloudflare authoritative nameservers `kanye.ns.cloudflare.com` and
   `laila.ns.cloudflare.com` answer `realm.swcstudio.space A 69.30.247.163`; `1.1.1.1` and
-  `8.8.8.8` resolve the same record. At verification time `9.9.9.9` and the host's local
-  split-DNS systemd-resolved stub still served the earlier negative cache; the public record
-  itself is correct.
+  `8.8.8.8` resolve the same record. At initial verification time `9.9.9.9` and the host's
+  local split-DNS systemd-resolved stub still served the earlier negative cache; the public
+  record itself was correct, and the local resolver loop was fixed and verified later that day
+  (see next section).
 - Public TLS: Let's Encrypt certificate issued with `certbot certonly --webroot` for
   `realm.swcstudio.space` (`CN=realm.swcstudio.space`, issuer `Let's Encrypt YE1`, expires
   `2027-04-02`, SAN `DNS:realm.swcstudio.space`). The Nginx vhost
@@ -943,5 +944,28 @@ Incident note, not a decision: while reading usage, I ran `state.signal-waiting`
 - Remaining limits: proof policy `capabilityTokens.mode=off` + `allowUnrestrictedUnixSockets=true`;
   gateway default client host-attach still missing for default `enforce`; loopback Substrate
   handle bridge; cross-worktree propagation not implemented; Packer build and live
-  Boundary/Waypoint checks absent; Vault has no auto-unseal; DNS/TLS/Nginx/firewall are
-  owner-managed outside the checked-in assets.
+  Boundary/Waypoint checks absent; Vault has no auto-unseal; DNS/TLS/Nginx/firewall and the
+  host-local DNS guard are owner-managed outside the checked-in assets, with permanent
+  local DNS cleanup in the Tailscale admin change.
+
+## v19.0 local DNS fix — Dedicated Server (2027-01-02)
+
+- Root cause: Tailscale's admin search domain `swcstudio.space`, with no Tailscale global
+  nameserver configured, appeared as a `tailscale0` routing/search domain in
+  systemd-resolved; local `*.swcstudio.space` queries looped through `100.100.100.100` and
+  returned SERVFAIL while the public Cloudflare record itself resolved correctly.
+- Fix (host-local, outside the repository): removed `swcstudio.space` from the `tailscale0`
+  routing domains (preserving `hedgehog-mooneye.ts.net` and Tailscale reverse/`~ts.net`
+  routes); installed `/usr/local/sbin/realm-tailscale-dns-fix.sh` and
+  `/etc/systemd/system/realm-local-dns-fix.{service,timer}` (enabled, every 5s) so Tailscale
+  updates cannot reintroduce the loop. Permanent upstream cleanup: remove `swcstudio.space`
+  from Tailscale admin Search Domains or set a global nameserver.
+- Verified 2027-01-02 14:42Z: timer enabled/active and oneshot `Result=success` exit 0;
+  `resolvectl domain tailscale0` has zero `swcstudio.space` entries; local `getent` and
+  `dig @127.0.0.53` resolve `realm.swcstudio.space` to `69.30.247.163`; local `curl` without
+  `--resolve`/DoH returns `/healthz` HTTP 200 (`ssl_verify=0`, `remote_ip=69.30.247.163`),
+  HTTP port 80 301 to HTTPS and unauthenticated `/mcp` 401 `POLICY_DENIED`; MagicDNS
+  FQDNs/short names (`baremetal-jxyc`, `vps`) resolve; an emulated Tailscale re-add was
+  removed by the timer within 8s. Evidence:
+  `v19-live-2027-01-02/evidence/local-dns-fix-20270102/verify-now.txt` and `README.md`,
+  appended to `LIVE-PROOF-RESULT.md`. No repository changes were needed for the fix.
