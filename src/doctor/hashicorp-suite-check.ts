@@ -7,11 +7,15 @@
 // Details and fixes name the services and their state only. They never carry a token, an address,
 // an HTTP status, an error message or a response body: the probe may receive secrets from the
 // environment handed in at the entry edge, and none of them may reach doctor output. The default
-// probe tests only the loopback endpoints the deployment binds (deploy/hashicorp/config/), and it
-// reads connection names from options.env, never the process environment. Tests inject a probe so
-// no socket opens. Doctor installs, repairs and rotates nothing: the fix is an operator step. This
-// module imports nothing from checks.ts or src/cli.
+// probe tests only the loopback endpoints the deployment binds (deploy/hashicorp/config/), reads
+// TLS CA and client certificate paths from options.env (never the process environment), and never
+// disables certificate verification. Tests inject a probe so no socket needs to open. Doctor
+// installs, repairs and rotates nothing: the fix is an operator step. This module imports nothing
+// from checks.ts or src/cli.
 
+import { readFileSync } from "node:fs";
+import { request as httpRequest, type IncomingMessage } from "node:http";
+import { request as httpsRequest } from "node:https";
 import type { EnvironmentLike } from "../session/paths.js";
 
 const ID = "hashicorp-suite" as const;
@@ -37,9 +41,10 @@ export interface HashicorpSuiteStatus {
 export type HashicorpSuiteProbe = () => Promise<HashicorpSuiteStatus>;
 
 export interface HashicorpSuiteCheckOptions {
-  // The host environment handed in at the entry edge (NOMAD_ADDR, NOMAD_TOKEN, CONSUL_HTTP_ADDR,
-  // CONSUL_HTTP_TOKEN, VAULT_ADDR, VAULT_TOKEN). Undefined reads no variables, so the default
-  // probe uses loopback addresses with no token and fails closed.
+  // The host environment handed in at the entry edge (addresses, tokens and optional TLS file
+  // paths: NOMAD_CACERT/NOMAD_CLIENT_CERT/NOMAD_CLIENT_KEY, CONSUL_CACERT/CONSUL_CLIENT_CERT/
+  // CONSUL_CLIENT_KEY, VAULT_CACERT/VAULT_CLIENT_CERT/VAULT_CLIENT_KEY). Undefined reads no
+  // variables, so the default probe uses loopback addresses with no token and fails closed.
   readonly env?: EnvironmentLike;
   // Test seam: inject a probe so no connection opens.
   readonly probe?: HashicorpSuiteProbe;
@@ -73,6 +78,9 @@ interface ServiceTarget {
   readonly path: string;
   readonly header: string;
   readonly token: string | undefined;
+  readonly caPath: string | undefined;
+  readonly certPath: string | undefined;
+  readonly keyPath: string | undefined;
 }
 
 function envValue(env: EnvironmentLike | undefined, key: string): string | undefined {
@@ -100,49 +108,116 @@ function targetsOf(env: EnvironmentLike | undefined): Readonly<Record<HashicorpS
       path: "/v1/agent/self",
       header: "X-Nomad-Token",
       token: envValue(env, "NOMAD_TOKEN"),
+      caPath: envValue(env, "NOMAD_CACERT"),
+      certPath: envValue(env, "NOMAD_CLIENT_CERT"),
+      keyPath: envValue(env, "NOMAD_CLIENT_KEY"),
     },
     consul: {
       baseUrl: baseUrlOf(env, ["CONSUL_HTTP_ADDR"], "http://127.0.0.1:8500"),
       path: "/v1/agent/self",
       header: "X-Consul-Token",
       token: envValue(env, "CONSUL_HTTP_TOKEN") ?? envValue(env, "CONSUL_TOKEN"),
+      caPath: envValue(env, "CONSUL_CACERT"),
+      certPath: envValue(env, "CONSUL_CLIENT_CERT"),
+      keyPath: envValue(env, "CONSUL_CLIENT_KEY"),
     },
     vault: {
       baseUrl: baseUrlOf(env, ["VAULT_ADDR"], "http://127.0.0.1:8200"),
       path: "/v1/auth/token/lookup-self",
       header: "X-Vault-Token",
       token: envValue(env, "VAULT_TOKEN"),
+      caPath: envValue(env, "VAULT_CACERT"),
+      certPath: envValue(env, "VAULT_CLIENT_CERT"),
+      keyPath: envValue(env, "VAULT_CLIENT_KEY"),
     },
   };
 }
 
-// One fixed-read request. The response body is cancelled unread: no content is needed, and no
-// content or error text is kept. Any failure of the request is "unreachable"; the caller never
-// sees the raw error, so a token or an address cannot leak through it.
+interface TlsFiles {
+  readonly ca?: Buffer;
+  readonly cert?: Buffer;
+  readonly key?: Buffer;
+}
+
+function readTlsFiles(target: ServiceTarget): TlsFiles {
+  const files: { ca?: Buffer; cert?: Buffer; key?: Buffer } = {};
+  if (target.caPath !== undefined) {
+    files.ca = readFileSync(target.caPath);
+  }
+  if (target.certPath !== undefined) {
+    files.cert = readFileSync(target.certPath);
+  }
+  if (target.keyPath !== undefined) {
+    files.key = readFileSync(target.keyPath);
+  }
+  return files;
+}
+
+// One fixed-read request over node:http or node:https. TLS verification stays enabled and CA and
+// client certificate material come only from the env paths handed in at the entry edge. The
+// response body is drained unread: no content is needed, and no content or error text is kept.
+// Any failure of the request is "unreachable"; the caller never sees the raw error, so a token, a
+// path or an address cannot leak through it.
 async function probeService(target: ServiceTarget, timeoutMs: number): Promise<HashicorpSuiteReading> {
   const headers: Record<string, string> = { accept: "application/json" };
   if (target.token !== undefined) {
     headers[target.header] = target.token;
   }
+  let url: URL;
   try {
-    const response = await fetch(`${target.baseUrl}${target.path}`, {
-      method: "GET",
-      headers,
-      redirect: "manual",
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    const status = response.status;
-    await response.body?.cancel();
-    if (status >= 200 && status < 300) {
-      return "ok";
-    }
-    if (status === 400 || status === 401 || status === 403) {
-      return "token-invalid";
-    }
-    return "unhealthy";
+    url = new URL(`${target.baseUrl}${target.path}`);
   } catch {
     return "unreachable";
   }
+  const isHttps = url.protocol === "https:";
+  if (url.protocol !== "http:" && !isHttps) {
+    return "unreachable";
+  }
+  const hostname = url.hostname.startsWith("[") && url.hostname.endsWith("]") ? url.hostname.slice(1, -1) : url.hostname;
+  const port = url.port === "" ? (isHttps ? 443 : 80) : Number(url.port);
+  const path = `${url.pathname}${url.search}`;
+  return new Promise<HashicorpSuiteReading>((resolve) => {
+    let settled = false;
+    const finish = (reading: HashicorpSuiteReading): void => {
+      if (!settled) {
+        settled = true;
+        resolve(reading);
+      }
+    };
+    try {
+      const onResponse = (response: IncomingMessage): void => {
+        const status = response.statusCode ?? 0;
+        response.resume();
+        response.on("error", () => {
+          finish("unreachable");
+        });
+        if (status >= 200 && status < 300) {
+          finish("ok");
+        } else if (status === 400 || status === 401 || status === 403) {
+          finish("token-invalid");
+        } else {
+          finish("unhealthy");
+        }
+      };
+      const common = {
+        method: "GET",
+        hostname,
+        port,
+        path,
+        headers,
+        signal: AbortSignal.timeout(timeoutMs),
+      } as const;
+      const request = isHttps
+        ? httpsRequest({ ...common, ...readTlsFiles(target) }, onResponse)
+        : httpRequest(common, onResponse);
+      request.on("error", () => {
+        finish("unreachable");
+      });
+      request.end();
+    } catch {
+      finish("unreachable");
+    }
+  });
 }
 
 async function defaultProbeStatus(env: EnvironmentLike | undefined, timeoutMs: number): Promise<HashicorpSuiteStatus> {

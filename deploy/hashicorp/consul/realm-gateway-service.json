@@ -1,18 +1,19 @@
 {
-  "Name": "realm-gateway",
-  "ID": "realm-gateway",
-  "Address": "127.0.0.1",
-  "Port": 8443,
-  "Tags": ["realm", "mcp-gateway", "private"],
-  "Meta": {
-    "realm_component": "mcp-gateway",
-    "realm_exposure": "reverse-proxy-only"
-  },
-  "Check": {
-    "Name": "realm-gateway-https",
-    "HTTP": "https://127.0.0.1:8443/healthz",
-    "TLSSkipVerify": false,
-    "Interval": "15s",
-    "Timeout": "2s"
+  "service": {
+    "name": "realm-gateway",
+    "id": "realm-gateway",
+    "address": "127.0.0.1",
+    "port": 8443,
+    "tags": ["realm", "mcp-gateway", "private"],
+    "meta": {
+      "realm_component": "mcp-gateway",
+      "realm_exposure": "reverse-proxy-only"
+    },
+    "check": {
+      "name": "realm-gateway-http",
+      "http": "http://127.0.0.1:8443/healthz",
+      "interval": "15s",
+      "timeout": "2s"
+    }
   }
 }

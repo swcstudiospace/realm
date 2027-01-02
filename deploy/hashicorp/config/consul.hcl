@@ -6,12 +6,15 @@ node_name   = "realm-dedicated-1"
 data_dir    = "/var/lib/consul"
 bind_addr   = "127.0.0.1"
 client_addr = "127.0.0.1"
+server      = true
+bootstrap_expect = 1
 
 ports {
   http = 8500
   # No public DNS or gRPC listener is opened for the Realm suite.
-  dns  = -1
-  grpc = -1
+  dns      = -1
+  grpc     = -1
+  grpc_tls = -1
 }
 
 acl {
@@ -25,5 +28,4 @@ acl {
 
 telemetry {
   disable_hostname = true
-  prometheus_metrics = true
 }

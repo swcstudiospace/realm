@@ -1,0 +1,20 @@
+{
+  "host": "127.0.0.1",
+  "port": 8443,
+  "path": "/mcp",
+  "stateDir": "/var/lib/realm/gateway",
+  "workspaces": {
+    "/srv/realm/projects/example": "/run/realm/projects/example.sock"
+  },
+  "bots": [
+    {
+      "botId": "example-bot",
+      "token": "replace-with-bot-token",
+      "workspaces": ["/srv/realm/projects/example"],
+      "rateLimit": {
+        "capacity": 60,
+        "refillPerSecond": 1
+      }
+    }
+  ]
+}

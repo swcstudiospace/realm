@@ -1,6 +1,8 @@
 # Realm private MCP gateway job (Phase 125, FAB-18). Registered by Terraform in the realm
-# namespace. The gateway listens on loopback only; the public HTTPS name is terminated by the
-# owner-approved reverse proxy outside this job. No bridge networking, no public port.
+# namespace. This file is a Terraform template: terraform/nomad.tf substitutes
+# ${gateway_binary} and ${gateway_config} from its variables. The gateway listens on loopback
+# only; the public HTTPS name is terminated by the owner-approved reverse proxy outside this
+# job. No bridge networking, no public port.
 
 job "realm-gateway" {
   namespace   = "realm"
@@ -52,17 +54,10 @@ job "realm-gateway" {
       driver = "raw_exec"
 
       config {
-        # Resolved from the Nomad client's PATH; pin the host binary to the reviewed build.
-        command = "realm-gateway"
-        args    = ["--listen", "127.0.0.1:8443"]
-      }
-
-      env {
-        # Private loopback endpoints only. Credentials are read from Vault through the
-        # realm-gateway policy; no token is set in this job file.
-        REALM_VAULT_ADDR  = "https://127.0.0.1:8200"
-        REALM_NOMAD_ADDR  = "http://127.0.0.1:4646"
-        REALM_CONSUL_ADDR = "http://127.0.0.1:8500"
+        # The real Realm CLI serves the gateway from the validated config file placed by the
+        # owner (mode 0600) at gateway_config_path; the gateway reads no environment.
+        command = "${gateway_binary}"
+        args    = ["gateway", "serve", "--config", "${gateway_config}"]
       }
 
       resources {

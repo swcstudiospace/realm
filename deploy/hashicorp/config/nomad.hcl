@@ -14,12 +14,30 @@ server {
   bootstrap_expect = 1
 }
 
-client {
+ client {
   enabled = true
   # Kata guests are scheduled on this node through the Docker task driver's kata-runtime
   # (deploy/nomad/realm-project-guest.nomad.hcl); Realm jobs never use bridge networking.
   options {
     "driver.raw_exec.enable" = "1"
+  }
+}
+
+# Consul service discovery for the gateway and Kata guest jobs. Rendered by the owner outside
+# the repository; never commit a token value.
+consul {
+  address = "127.0.0.1:8500"
+  token   = "@@CONSUL_MANAGEMENT_TOKEN@@"
+}
+
+# Never reap Docker containers this Nomad client did not create (shared Docker hosts).
+plugin "docker" {
+  config {
+    gc {
+      dangling_containers {
+        enabled = false
+      }
+    }
   }
 }
 
@@ -33,16 +51,13 @@ tls {
   verify_https_client    = true
 }
 
+# Nomad 1.9 bootstrap ACL: the management token is created once with `nomad acl bootstrap`
+# (or seeded from the owner's secret store) and never stored in this repository.
 acl {
-  enabled        = true
-  default_policy = "deny"
-  tokens {
-    # Rendered by the owner outside the repository; never commit a token value.
-    initial_management = "@@NOMAD_MANAGEMENT_TOKEN@@"
-  }
+  enabled = true
 }
 
-addresses {
+advertise {
   http = "127.0.0.1"
   rpc  = "127.0.0.1"
   serf = "127.0.0.1"

@@ -217,6 +217,37 @@ function post(url: string, payload: unknown, options: PostOptions = {}): Promise
   });
 }
 
+function get(url: string): Promise<HttpResponse> {
+  const target = new URL(url);
+  const requestOptions: RequestOptions = {
+    hostname: target.hostname,
+    port: target.port,
+    path: `${target.pathname}${target.search}`,
+    method: "GET",
+    agent: false,
+  };
+  // Executor form: tsconfig's ES2023 lib has no Promise.withResolvers.
+  return new Promise<HttpResponse>((resolve, reject) => {
+    const onResponse = (response: IncomingMessage): void => {
+      const chunks: Buffer[] = [];
+      response.on("data", (chunk: Buffer) => chunks.push(chunk));
+      response.on("end", () => {
+        resolve({
+          status: response.statusCode ?? 0,
+          headers: response.headers,
+          body: Buffer.concat(chunks).toString("utf8"),
+        });
+      });
+    };
+    const request =
+      target.protocol === "https:"
+        ? httpsRequest({ ...requestOptions, ca: LOOPBACK_CERT_PEM }, onResponse)
+        : httpRequest(requestOptions, onResponse);
+    request.on("error", reject);
+    request.end();
+  });
+}
+
 function rpc(id: number, method: string, params?: unknown): Record<string, unknown> {
   return { jsonrpc: "2.0", id, method, ...(params === undefined ? {} : { params }) };
 }
@@ -621,6 +652,25 @@ void test("FAB-15: the configured listener serves HTTPS with the certificate and
   assert.equal(verifyBindingReceipt(receipt, presentationOf(receipt, BASE_TIME)).accepted, true);
   const listed = await listTools(f, TOKEN_A, connected.sessionId);
   assert.ok(Array.isArray(resultOf(listed.body)["tools"]));
+});
+
+void test("FAB-15: GET /healthz is an unauthenticated liveness endpoint", async (t) => {
+  const f = await startFixture(t);
+  const healthUrl = new URL(f.url);
+  healthUrl.pathname = "/healthz";
+  const health = await get(healthUrl.toString());
+  assert.equal(health.status, 200);
+  assert.deepEqual(jsonOf(health), { ok: true });
+  const postHealth = await post(healthUrl.toString(), {}, {});
+  assert.equal(postHealth.status, 405);
+  assert.equal(postHealth.headers.allow, "GET");
+  assert.equal(f.audits.length, 0);
+  const unauthorized = await post(f.url, rpc(1, "initialize"), {});
+  assert.equal(unauthorized.status, 401);
+  const missingUrl = new URL(f.url);
+  missingUrl.pathname = "/missing";
+  const missing = await get(missingUrl.toString());
+  assert.equal(missing.status, 404);
 });
 
 void test("FAB-15: gateway config is strictly validated without echoing a token", () => {
