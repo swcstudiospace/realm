@@ -4,6 +4,11 @@ This changelog follows Keep a Changelog 1.1.0, and the project follows Semantic 
 
 ## [Unreleased]
 
+## [0.18.77] - 2027-01-02
+
+### Fixed
+- fix(hashicorp): make suite deployment assets live-ready and probe mTLS with gateway config (715b1f93)
+
 ## [0.18.76] - 2027-01-01
 
 ### Added
