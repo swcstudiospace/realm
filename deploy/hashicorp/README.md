@@ -28,10 +28,12 @@ environment (`NOMAD_TOKEN`, `VAULT_TOKEN`, `CONSUL_HTTP_TOKEN`) and from `NOMAD_
 | Input | Where | Notes |
 | --- | --- | --- |
 | `REALM_HASHICORP_OWNER_APPROVED=yes` | apply environment | Required by `install.sh` for any apply. |
-| `NOMAD_TOKEN`, `NOMAD_ADDR`, `NOMAD_CACERT`, `NOMAD_CLIENT_CERT`, `NOMAD_CLIENT_KEY` | apply environment | Nomad ACL token and mTLS material for the TLS listener; address defaults to `https://127.0.0.1:4646`. |
-| `VAULT_TOKEN`, `VAULT_ADDR` | apply environment | Vault token; address defaults to `https://127.0.0.1:8200`. |
-| `CONSUL_HTTP_TOKEN`, `CONSUL_HTTP_ADDR` | apply environment | Consul ACL token; address defaults to `http://127.0.0.1:8500`. |
+| `NOMAD_TOKEN`, `NOMAD_ADDR`, `NOMAD_CACERT`, `NOMAD_CLIENT_CERT`, `NOMAD_CLIENT_KEY` | apply environment and `realm doctor` | Nomad ACL token and mTLS material; address defaults to `https://127.0.0.1:4646`. The doctor probe presents the client certificate and trusts the CA path. |
+| `VAULT_TOKEN`, `VAULT_ADDR`, `VAULT_CACERT`, `VAULT_CLIENT_CERT`, `VAULT_CLIENT_KEY` | apply environment and `realm doctor` | Vault token; address defaults to `https://127.0.0.1:8200`. Optional TLS CA/client paths are also used by the doctor probe. |
+| `CONSUL_HTTP_TOKEN`, `CONSUL_HTTP_ADDR`, `CONSUL_CACERT`, `CONSUL_CLIENT_CERT`, `CONSUL_CLIENT_KEY` | apply environment and `realm doctor` | Consul ACL token; address defaults to `http://127.0.0.1:8500`. Optional TLS CA/client paths are also used by the doctor probe when Consul uses HTTPS. |
 | `nomad_address`, `vault_address` | Terraform (`terraform.tfvars`, ignored) | Loopback or private only; validation refuses a public address. |
+| `gateway_binary_path`, `gateway_config_path` | Terraform (`terraform.tfvars` or `TF_VAR_*`) | Absolute host paths; defaults `/usr/local/bin/realm` and `/etc/realm/gateway.json`. The gateway config is owner-written at mode 0600 before apply. |
+| Gateway config file | Owner-written host file at `gateway_config_path` | Start from `deploy/hashicorp/gateway/realm-gateway.config.example.json`; replace the placeholder bot token, workspaces and socket paths. Never commit real values. |
 | Vault credential values | seeded once by the owner directly in Vault | Paths and fields: `vault/credential-paths.json`. Never committed. |
 | `base_image_url`, `base_image_checksum`, `build_ssh_private_key_file` | Packer build | Supplied by the operator; no host-local path is committed. |
 
@@ -41,9 +43,10 @@ environment (`NOMAD_TOKEN`, `VAULT_TOKEN`, `CONSUL_HTTP_TOKEN`) and from `NOMAD_
 | --- | --- |
 | `versions.env` | Pinned versions: Nomad 1.9.4, Consul 1.20.1, Vault 1.18.3, Terraform 1.10.5, Packer 1.11.2; Boundary 0.18.2 and Waypoint 0.11.4 optional and private. |
 | `install.sh` | Idempotent installer with the owner-approval gate and private-binding checks. |
-| `config/{nomad,consul,vault,boundary,waypoint}.hcl` | Reference private agent configs (loopback bindings, ACL default deny, TLS enabled). |
+| `config/{nomad,consul,vault,boundary,waypoint}.hcl` | Reference private agent configs (loopback bindings, ACL enabled, TLS enabled). `nomad.hcl` enables the Nomad Consul integration with a `@@CONSUL_MANAGEMENT_TOKEN@@` placeholder, advertises loopback explicitly, and disables Docker dangling-container reconciliation on shared hosts; the Nomad ACL management token is bootstrapped once with `nomad acl bootstrap`. `consul.hcl` is a single server with DNS/gRPC listeners disabled. |
 | `terraform/` | Terraform for the `realm` Nomad namespace, the private `realm-gateway` job, the `realm` KV v2 mount and the three Realm Vault policies. |
-| `nomad/realm-gateway.nomad.hcl` | Private MCP gateway job in the `realm` namespace: loopback listener, Consul service registration, no bridge network. |
+| `nomad/realm-gateway.nomad.hcl` | Terraform-templated private MCP gateway job in the `realm` namespace: runs `<gateway_binary_path> gateway serve --config <gateway_config_path>`, loopback listener, Consul service registration with `/healthz` check, no bridge network. |
+| `gateway/realm-gateway.config.example.json` | Example validated gateway config (loopback HTTP behind the owner-approved reverse proxy). Copy it to `gateway_config_path` with mode 0600 and replace the placeholder bot token, workspace and socket paths. |
 | `nomad/realm-kata-guest.nomad.hcl` | Reference copy of the Kata guest job template (matches `deploy/nomad/realm-project-guest.nomad.hcl`): project folder only at `/workspace`, network mode `none`, Docker driver through `kata-runtime`. The nomad-kata backend registers guest jobs in the cluster's `default` namespace. |
 | `consul/realm-gateway-service.json` | Consul service registration for the loopback gateway, applied idempotently by `install.sh`. |
 | `vault/policies/realm-{server,gateway,kata-job}.hcl` | Least-privilege read-only policies: each component reads only its own credential paths. |
@@ -55,11 +58,15 @@ environment (`NOMAD_TOKEN`, `VAULT_TOKEN`, `CONSUL_HTTP_TOKEN`) and from `NOMAD_
 1. Verifies the pinned suite CLIs (`terraform`, `packer`, `nomad`, `consul`, `vault`) are on `PATH`
    at the versions in `versions.env`. Boundary and Waypoint are not required.
 2. Refuses a wildcard/public binding in `config/*.hcl` or a non-private Consul service address.
+   Loopback, RFC1918, Tailscale CGNAT (`100.64.0.0/10`), IPv6 ULA (`fc00::/7`) and link-local
+   (`fe80::/10`) addresses are private; an interface zone suffix such as `%tailscale0` is
+   stripped before the check.
 3. Refuses a current listener on any suite port bound to a wildcard/public address (`ss -ltnH`).
 4. Runs `terraform init` and `terraform plan -detailed-exitcode`; applies only when the plan
    reports changes (exit code 2). A second run reports no changes.
-5. Registers the Consul service from `consul/realm-gateway-service.json` (same service id and
-   payload is a no-op).
+5. Registers the Consul service from `consul/realm-gateway-service.json` (a valid
+   `consul services register` service-definition file; the same service id and payload is a
+   no-op; its loopback check is `http://127.0.0.1:8443/healthz`).
 6. Verifies every path in `vault/credential-paths.json` exists in Vault without reading or
    printing values. A missing path refuses with the exact `vault kv put` step.
 7. Re-checks that listeners on suite ports remain loopback/private.
@@ -81,13 +88,27 @@ The nomad fields are materialized into the private state directory as the `nomad
 (`address`, `token`, `ca.pem`, `client.pem`, `client-key.pem`) at mode 0600 that the
 `nomad-kata` backend reads.
 
-Rerunning `install.sh` verifies all five paths and changes nothing else.
+The first owner-approved apply creates the `realm` mount and then refuses at step 6 while the
+five paths are still absent; seed them once, then rerun. The next run changes nothing and
+verifies all five paths.
+
+## Configuring the gateway
+
+The gateway CLI (`realm gateway serve --config <absolute path>`) reads only its strict JSON
+config file; it reads no environment. Before an owner-approved apply, copy
+`gateway/realm-gateway.config.example.json` to the configured `gateway_config_path` (default
+`/etc/realm/gateway.json`), replace the placeholder bot token, workspace and daemon socket paths,
+and restrict the file to mode 0600. The checked-in example runs the gateway on loopback HTTP
+behind the owner-approved reverse proxy; the optional `tls` block and certificate paths may be
+added in the real config. The gateway serves an unauthenticated `GET /healthz` liveness endpoint
+for the Nomad and Consul checks.
 
 ## What is NOT verified here
 
-- No live deployment has been run from these assets: no `terraform init/plan/apply`, Packer
-  build, `install.sh` run, Consul registration or Vault seeding has executed against the
-  Dedicated Server from this checkout.
+- No live deployment against the Dedicated Server has been run from these assets: no
+  `terraform init/plan/apply`, Packer build, `install.sh` run, Consul registration or Vault
+  seeding has executed against the Dedicated Server from this checkout. An isolated loopback
+  suite exercised the fixed assets on 2027-01-02; it is not the FAB-19 live proof.
 - No DNS record, public reverse proxy, TLS certificate or firewall rule is configured by these
   assets; the public name is terminated outside the suite, only after owner approval.
 - Boundary and Waypoint are pinned and private-only but are not deployed by `install.sh`, and

@@ -505,6 +505,15 @@ export async function createGatewayServer(options: GatewayServerOptions): Promis
     const rawUrl = request.url ?? "";
     const queryAt = rawUrl.indexOf("?");
     const pathname = queryAt === -1 ? rawUrl : rawUrl.slice(0, queryAt);
+    if (pathname === "/healthz") {
+      if (request.method !== "GET") {
+        response.setHeader("allow", "GET");
+        sendJson(response, 405, { error: { code: "SCHEMA_INVALID", message: "Method not allowed" } });
+        return;
+      }
+      sendJson(response, 200, { ok: true });
+      return;
+    }
     if (pathname !== config.path) {
       sendJson(response, 404, { error: { code: "SCHEMA_INVALID", message: "Not found" } });
       return;

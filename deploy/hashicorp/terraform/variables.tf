@@ -14,6 +14,28 @@ variable "nomad_address" {
   }
 }
 
+variable "gateway_binary_path" {
+  type        = string
+  default     = "/usr/local/bin/realm"
+  description = "Absolute path to the Realm CLI binary on the Nomad client host."
+
+  validation {
+    condition     = can(regex("^/[^\\x00-\\x1f]+$", var.gateway_binary_path)) && !can(regex("(^|/)\\.\\.(/|$)", var.gateway_binary_path))
+    error_message = "The gateway binary path must be an absolute host path with no '..' segment."
+  }
+}
+
+variable "gateway_config_path" {
+  type        = string
+  default     = "/etc/realm/gateway.json"
+  description = "Absolute path the owner writes the validated gateway config to before apply (mode 0600); values are never stored in Terraform state."
+
+  validation {
+    condition     = can(regex("^/[^\\x00-\\x1f]+$", var.gateway_config_path)) && !can(regex("(^|/)\\.\\.(/|$)", var.gateway_config_path))
+    error_message = "The gateway config path must be an absolute host path with no '..' segment."
+  }
+}
+
 variable "vault_address" {
   type        = string
   default     = "https://127.0.0.1:8200"

@@ -62,8 +62,29 @@ fi
 . "$VERSIONS_FILE"
 
 is_private_bind() {
-  case "${1:-}" in
+  local host="${1:-}" second
+  # Strip an interface zone suffix (for example 100.93.222.46%tailscale0).
+  host="${host%%\%*}"
+  case "$host" in
     "127."*|"localhost"|"::1"|"10."*|"192.168."*|"172.1"[6-9]."*"|"172.2"[0-9]."*"|"172.3"[01]."*")
+      return 0
+      ;;
+    "100."*)
+      # Tailscale CGNAT range 100.64.0.0/10.
+      second="${host#100.}"
+      second="${second%%.*}"
+      case "$second" in
+        ""|*[!0-9]*)
+          return 1
+          ;;
+      esac
+      if ((10#$second >= 64 && 10#$second <= 127)); then
+        return 0
+      fi
+      return 1
+      ;;
+    [Ff][CcDd]*|"fe"[89ab]*|"fe"[89AB]*)
+      # IPv6 ULA fc00::/7 and link-local fe80::/10.
       return 0
       ;;
     *)
@@ -84,6 +105,7 @@ host_of() {
   else
     host="${host%:*}"
   fi
+  host="${host%%\%*}"
   printf '%s' "$host"
 }
 
@@ -105,7 +127,7 @@ assert_private_configs() {
   done
 
   local svc_addr
-  svc_addr="$(sed -n 's/.*"Address"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$CONSUL_SERVICE_FILE" | head -n 1)"
+  svc_addr="$(sed -n -E 's/.*"address"[[:space:]]*:[[:space:]]*"([^"]*)".*/\1/p' "$CONSUL_SERVICE_FILE" | head -n 1)"
   if [[ -z "$svc_addr" ]] || ! is_private_bind "$svc_addr"; then
     die "the Consul service registration must advertise a loopback or private address (got '${svc_addr:-none}')"
   fi
@@ -204,6 +226,7 @@ if [[ "$MODE" == "plan" ]]; then
 fi
 
 # Consul registration is declarative: registering the same service id and payload again is a no-op.
+# The checked-in file is a Consul service-definition file (service root, lowercase keys).
 if ! consul services register "$CONSUL_SERVICE_FILE" >/dev/null; then
   die "Consul service registration failed; ensure the loopback Consul agent is up and CONSUL_HTTP_TOKEN is set in the owner-approved environment"
 fi

@@ -32,13 +32,21 @@ service to a wildcard or public address.
   `realm-gateway` and `realm-kata-job` policies. Provider addresses are validated loopback or
   private; tokens and Nomad mTLS material come from the operator environment, never from
   tfvars or state.
-- `deploy/hashicorp/nomad/realm-gateway.nomad.hcl` runs the gateway on loopback in the `realm`
-  namespace with no bridge network and a Consul health check.
+- `deploy/hashicorp/nomad/realm-gateway.nomad.hcl` is rendered by Terraform at apply time:
+  `terraform/nomad.tf` substitutes `gateway_binary_path` (default `/usr/local/bin/realm`) and
+  `gateway_config_path` (default `/etc/realm/gateway.json`) into the job, which runs
+  `<gateway_binary_path> gateway serve --config <gateway_config_path>` on loopback in the
+  `realm` namespace with no bridge network and an HTTP `/healthz` health check.
+  `deploy/hashicorp/gateway/realm-gateway.config.example.json` is the validated config
+  starting point the owner copies to `gateway_config_path` at mode 0600 and fills with real
+  bot tokens, workspace roots and daemon socket paths; secrets stay out of the repository.
   `deploy/hashicorp/nomad/realm-kata-guest.nomad.hcl` matches
   `deploy/nomad/realm-project-guest.nomad.hcl`: the guest job template the `nomad-kata` backend
   renders per project in the `default` namespace, with the project folder as the only mount at
   `/workspace` and network mode `none`.
-- `deploy/hashicorp/consul/realm-gateway-service.json` registers the loopback gateway service.
+- `deploy/hashicorp/consul/realm-gateway-service.json` is a valid Consul service-definition
+  file (`service` root, lowercase keys) that registers the loopback gateway service with an
+  HTTP check to `http://127.0.0.1:8443/healthz`.
 - `deploy/hashicorp/vault/policies/` holds one read-only policy per component, and
   `deploy/hashicorp/vault/credential-paths.json` owns the five Realm credential paths
   (`nomad-kata/nomad`, `nomad-kata/consul`, `gateway/admin`, `gateway/binding-signing-key`,
@@ -59,8 +67,11 @@ Terraform drift and applies nothing.
 
 The installer fails closed on any unsafe condition: a wildcard/public binding in the checked-in
 configs, a non-private Consul service address, a listener on a suite port bound to a wildcard or
-public address, a missing pinned suite CLI, a failed plan, or a missing Vault credential path.
-No token is printed, passed on argv, written to logs or stored in Terraform state. The public
+ public address, a missing pinned suite CLI, a failed plan, or a missing Vault credential path.
+ Private bindings are loopback, RFC1918, Tailscale CGNAT (`100.64.0.0/10`), IPv6 ULA
+ (`fc00::/7`) and link-local (`fe80::/10`) addresses; an interface zone suffix such as
+ `%tailscale0` is stripped before the check.
+ No token is printed, passed on argv, written to logs or stored in Terraform state. The public
 HTTPS name for the MCP gateway is terminated by the owner-approved reverse proxy outside these
 assets; the suite itself never listens publicly.
 
@@ -74,11 +85,15 @@ and their state:
 - **fail** (closed) when any service is unreachable, any token does not verify, any service
   answers with an unexpected health state, or the probe fails or returns no usable reading.
 
-The check reads connection names only from the environment handed in at the entry edge
-(`NOMAD_ADDR` / `NOMAD_TOKEN`, `CONSUL_HTTP_ADDR` / `CONSUL_HTTP_TOKEN` / `CONSUL_TOKEN`,
-`VAULT_ADDR` / `VAULT_TOKEN`); it reads no process environment itself. Tokens, addresses, HTTP
-statuses, response bodies and probe error text never appear in the detail or the fix. The item
-is read-only: doctor installs, repairs and rotates nothing, and its fix points to
+The check reads connection names and optional TLS file paths only from the environment handed in
+at the entry edge: `NOMAD_ADDR` / `NOMAD_TOKEN` / `NOMAD_CACERT` / `NOMAD_CLIENT_CERT` /
+`NOMAD_CLIENT_KEY`, `CONSUL_HTTP_ADDR` / `CONSUL_HTTP_TOKEN` / `CONSUL_TOKEN` / `CONSUL_CACERT`
+/ `CONSUL_CLIENT_CERT` / `CONSUL_CLIENT_KEY`, and `VAULT_ADDR` / `VAULT_TOKEN` / `VAULT_CACERT`
+/ `VAULT_CLIENT_CERT` / `VAULT_CLIENT_KEY`. It reads no process environment itself. HTTPS
+requests keep certificate verification enabled and present the configured CA and client
+certificate; a missing/unreadable file makes that service unreachable. Tokens, addresses, HTTP
+statuses, response bodies, paths and probe error text never appear in the detail or the fix.
+The item is read-only: doctor installs, repairs and rotates nothing, and its fix points to
 `deploy/hashicorp/README.md`.
 
 ## Live proof status (FAB-19): not yet run
@@ -104,15 +119,15 @@ outside the repository:
 
 ## What is not verified
 
-These assets are hermetic only in this change. The following have not been executed or proven:
+The following have not been executed or proven against the Dedicated Server (an isolated
+loopback suite exercised the fixed assets and `realm doctor` item on 2027-01-02, but that is
+not the FAB-19 live proof):
 
-- no live `terraform init/plan/apply` against the Dedicated Server, no Nomad job registration
-  beyond the checked-in specs, and no Consul service registration;
+- no live Terraform, Nomad, Consul or Vault deployment against the Dedicated Server (the
+  isolated loopback suite above is not that deployment);
 - no Packer build of the Kata guest image;
-- no run of `deploy/hashicorp/install.sh` on the Dedicated Server, owner-approved or otherwise;
-- no Vault initialization, unsealing, policy apply or credential-path seeding;
 - no DNS record, TLS certificate or reverse-proxy configuration for the public MCP gateway;
 - no live Boundary or Waypoint deployment, and no live verification of their optional configs;
-- no live `realm doctor` run against a deployed suite; the `hashicorp-suite` item is covered by
-  hermetic tests with injected probe readings only;
+- no live `realm doctor` run against the Dedicated Server deployment; the isolated suite run
+  above and hermetic tests cover the `hashicorp-suite` item;
 - no FAB-19 receipt, transcript, steering notice, continuum ledger entry or gateway receipt.

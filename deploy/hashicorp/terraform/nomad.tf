@@ -8,8 +8,15 @@ resource "nomad_namespace" "realm" {
   description = "Realm projects, Kata guest jobs and the private MCP gateway (Phase 125)."
 }
 
+locals {
+  realm_gateway_jobspec = templatefile("${path.module}/../nomad/realm-gateway.nomad.hcl", {
+    gateway_binary = var.gateway_binary_path
+    gateway_config = var.gateway_config_path
+  })
+}
+
 resource "nomad_job" "realm_gateway" {
-  jobspec                 = file("${path.module}/../nomad/realm-gateway.nomad.hcl")
+  jobspec                 = local.realm_gateway_jobspec
   deregister_on_destroy   = true
   deregister_on_id_change = true
   detach                  = false

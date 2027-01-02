@@ -5,12 +5,17 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpsServer } from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   hashicorpSuiteCheck,
   type HashicorpSuiteProbe,
   type HashicorpSuiteReading,
   type HashicorpSuiteStatus,
 } from "../../src/doctor/hashicorp-suite-check.js";
+import { LOOPBACK_CERT_PEM, LOOPBACK_KEY_PEM } from "../gateway/loopback-tls.js";
 
 const OK: HashicorpSuiteStatus = { nomad: "ok", consul: "ok", vault: "ok" };
 
@@ -127,4 +132,82 @@ void test("hashicorp-suite: no detail or fix carries an environment token or the
   assert.match(result.detail, /Consul is unreachable/);
   assert.match(result.detail, /Vault answered unhealthy/);
   assert.ok(!output.includes("/"), "doctor output must not carry a path-like value");
+});
+
+void test("hashicorp-suite: HTTPS probe trusts an env CA and presents the Nomad client certificate", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "realm-hashicorp-probe-"));
+  const caPath = join(dir, "ca.pem");
+  const certPath = join(dir, "client.pem");
+  const keyPath = join(dir, "client-key.pem");
+  writeFileSync(caPath, LOOPBACK_CERT_PEM);
+  writeFileSync(certPath, LOOPBACK_CERT_PEM);
+  writeFileSync(keyPath, LOOPBACK_KEY_PEM);
+  const server = createHttpsServer(
+    {
+      cert: LOOPBACK_CERT_PEM,
+      key: LOOPBACK_KEY_PEM,
+      ca: LOOPBACK_CERT_PEM,
+      requestCert: true,
+      rejectUnauthorized: true,
+    },
+    (_request, response) => {
+      response.writeHead(200, { "content-type": "application/json" });
+      response.end("{}");
+    },
+  );
+  try {
+    await new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", () => {
+        resolve();
+      });
+    });
+    const address = server.address();
+    assert.ok(address !== null && typeof address === "object");
+    const url = `https://127.0.0.1:${String(address.port)}`;
+    const env = {
+      NOMAD_ADDR: url,
+      NOMAD_TOKEN: "nomad-token",
+      NOMAD_CACERT: caPath,
+      NOMAD_CLIENT_CERT: certPath,
+      NOMAD_CLIENT_KEY: keyPath,
+      CONSUL_HTTP_ADDR: url,
+      CONSUL_HTTP_TOKEN: "consul-token",
+      CONSUL_CACERT: caPath,
+      CONSUL_CLIENT_CERT: certPath,
+      CONSUL_CLIENT_KEY: keyPath,
+      VAULT_ADDR: url,
+      VAULT_TOKEN: "vault-token",
+      VAULT_CACERT: caPath,
+      VAULT_CLIENT_CERT: certPath,
+      VAULT_CLIENT_KEY: keyPath,
+    };
+    const ok = await hashicorpSuiteCheck({ env, timeoutMs: 2000 });
+    assert.equal(ok.status, "pass", ok.detail);
+    assert.equal(ok.fix, null);
+
+    const withoutClientCert = { ...env };
+    delete (withoutClientCert as Record<string, string | undefined>)["NOMAD_CLIENT_CERT"];
+    delete (withoutClientCert as Record<string, string | undefined>)["NOMAD_CLIENT_KEY"];
+    const clientFailed = await hashicorpSuiteCheck({ env: withoutClientCert, timeoutMs: 2000 });
+    assert.equal(clientFailed.status, "fail");
+    assert.match(clientFailed.detail, /Nomad is unreachable/);
+
+    const withoutCa = { ...env };
+    delete (withoutCa as Record<string, string | undefined>)["NOMAD_CACERT"];
+    delete (withoutCa as Record<string, string | undefined>)["CONSUL_CACERT"];
+    delete (withoutCa as Record<string, string | undefined>)["VAULT_CACERT"];
+    const caFailed = await hashicorpSuiteCheck({ env: withoutCa, timeoutMs: 2000 });
+    assert.equal(caFailed.status, "fail");
+    assert.match(caFailed.detail, /Nomad is unreachable/);
+    assert.match(caFailed.detail, /Consul is unreachable/);
+    assert.match(caFailed.detail, /Vault is unreachable/);
+  } finally {
+    await new Promise<void>((resolve) => {
+      server.close(() => {
+        resolve();
+      });
+    });
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
