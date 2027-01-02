@@ -2,7 +2,7 @@
 #
 # One Kata guest per Realm project folder:
 #   - the project folder is the guest's ONLY workspace mount (/workspace);
-#   - no bridge networking: the task group has network mode "none" and no ports;
+#   - no bridge networking: the Docker task uses network_mode "none" and no ports;
 #   - CPU, memory and PID limits mirror the policy's resource limits;
 #   - the Docker task driver runs the container through the Kata runtime.
 #
@@ -30,17 +30,14 @@ job "{{JOB_ID}}" {
   group "realm-guest" {
     count = 1
 
-    # No bridge networking and no port mappings: the guest has no network path.
-    network {
-      mode = "none"
-    }
-
     task "guest" {
       driver = "docker"
 
       config {
-        image   = "{{GUEST_IMAGE}}"
-        runtime = "kata-runtime"
+        image        = "{{GUEST_IMAGE}}"
+        runtime      = "kata-runtime"
+        # No bridge networking and no port mappings: the Docker guest has no network interfaces.
+        network_mode = "none"
 
         # The project folder is the guest's ONLY workspace mount: no other bind, volume or
         # host socket is mounted into the guest.

@@ -24,6 +24,7 @@ import { productionLeaseMonotonic } from "../session/lease-monotonic.js";
 import { ReceiptRegister } from "../session/receipt-register.js";
 import { readRunnerRecord } from "../session/runner-record.js";
 import { stateSealerOver } from "../session/state-seal.js";
+import { nomadGuestEpochOf, readNomadGuestRecord } from "../runtime/nomad-guest-record.js";
 
 // The reads of the receipt authority. Tests inject fakes; production is receiptAuthorityOver.
 export interface ReceiptAuthoritySource {
@@ -69,16 +70,22 @@ export function receiptAuthorityOver(stateDir: string, clock: () => Date): Recei
       }
     },
     instanceOf: (sessionId) => {
-      const runner = readRunnerRecord(stateDir, sessionId);
-      if (runner === null) {
-        return undefined;
-      }
+      let fencingCounter: number;
       try {
         const leases = new LeaseStore(stateDir, clock).read(sessionId);
-        return { epoch: epochOf(runner.bootId, runner.pid, runner.startTicks), fencingCounter: leases?.counter ?? 0 };
+        fencingCounter = leases?.counter ?? 0;
       } catch {
         return undefined;
       }
+      const runner = readRunnerRecord(stateDir, sessionId);
+      if (runner !== null) {
+        return { epoch: epochOf(runner.bootId, runner.pid, runner.startTicks), fencingCounter };
+      }
+      const guest = readNomadGuestRecord(stateDir, sessionId);
+      if (guest !== null) {
+        return { epoch: nomadGuestEpochOf(guest), fencingCounter };
+      }
+      return undefined;
     },
   };
 }

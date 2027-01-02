@@ -47,7 +47,7 @@ environment (`NOMAD_TOKEN`, `VAULT_TOKEN`, `CONSUL_HTTP_TOKEN`) and from `NOMAD_
 | `terraform/` | Terraform for the `realm` Nomad namespace, the private `realm-gateway` job, the `realm` KV v2 mount and the three Realm Vault policies. |
 | `nomad/realm-gateway.nomad.hcl` | Terraform-templated private MCP gateway job in the `realm` namespace: runs `<gateway_binary_path> gateway serve --config <gateway_config_path>`, loopback listener, Consul service registration with `/healthz` check, no bridge network. |
 | `gateway/realm-gateway.config.example.json` | Example validated gateway config (loopback HTTP behind the owner-approved reverse proxy). Copy it to `gateway_config_path` with mode 0600 and replace the placeholder bot token, workspace and socket paths. |
-| `nomad/realm-kata-guest.nomad.hcl` | Reference copy of the Kata guest job template (matches `deploy/nomad/realm-project-guest.nomad.hcl`): project folder only at `/workspace`, network mode `none`, Docker driver through `kata-runtime`. The nomad-kata backend registers guest jobs in the cluster's `default` namespace. |
+| `nomad/realm-kata-guest.nomad.hcl` | Reference copy of the Kata guest job template (matches `deploy/nomad/realm-project-guest.nomad.hcl`): project folder only at `/workspace`, Docker `network_mode = "none"`, Docker driver through `kata-runtime`. The nomad-kata backend registers guest jobs in the cluster's `default` namespace. |
 | `consul/realm-gateway-service.json` | Consul service registration for the loopback gateway, applied idempotently by `install.sh`. |
 | `vault/policies/realm-{server,gateway,kata-job}.hcl` | Least-privilege read-only policies: each component reads only its own credential paths. |
 | `vault/credential-paths.json` | Owned credential paths and field names; values are seeded out-of-band and never in Terraform state. |
@@ -103,14 +103,21 @@ behind the owner-approved reverse proxy; the optional `tls` block and certificat
 added in the real config. The gateway serves an unauthenticated `GET /healthz` liveness endpoint
 for the Nomad and Consul checks.
 
-## What is NOT verified here
+## What remains unverified
 
-- No live deployment against the Dedicated Server has been run from these assets: no
-  `terraform init/plan/apply`, Packer build, `install.sh` run, Consul registration or Vault
-  seeding has executed against the Dedicated Server from this checkout. An isolated loopback
-  suite exercised the fixed assets on 2027-01-02; it is not the FAB-19 live proof.
-- No DNS record, public reverse proxy, TLS certificate or firewall rule is configured by these
-  assets; the public name is terminated outside the suite, only after owner approval.
+- The FAB-19 live proof ran on the Dedicated Server on 2027-01-02 from these assets: checked-in
+  `install.sh --plan` and owner-approved applies (idempotent rerun), the `realm-gateway` Nomad
+  job and Consul service, five seeded Vault paths, and the two-agent `muse-ssh` + gateway proof
+  on the `nomad-kata` backend (both codeblocks, steering notice, continuum notice, verified
+  gateway receipt). Dated evidence lives outside the repository in the deployment evidence
+  record; see `docs/hashicorp-deploy.md` and `.planning/phases/125-hashicorp-live-proof/125-SUMMARY.md`.
+- Packer image build was not run as part of that proof: the proof used a digest-pinned local
+  Kata guest image and the host's Docker `kata-runtime` runtime alias. The reference Nomad config
+  now enables the `kata-runtime` Docker runtime and bind volumes, and the guest job uses Docker
+  `network_mode = "none"` with no task-group network block (Nomad 1.9.4 network-hook workaround).
+- No DNS record, trusted public TLS certificate or firewall rule is configured by these assets.
+  The live proof reached the installed Nginx vhost through temporary local name resolution and a
+  temporary self-signed CA; adding the public `realm.swcstudio.space` DNS record and a trusted
+  certificate remains owner deployment action.
 - Boundary and Waypoint are pinned and private-only but are not deployed by `install.sh`, and
   their optional configs are not live-tested.
-- The FAB-19 live proof has not been run (see `docs/hashicorp-deploy.md`).

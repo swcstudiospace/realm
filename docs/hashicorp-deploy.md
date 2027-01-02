@@ -43,7 +43,7 @@ service to a wildcard or public address.
   `deploy/hashicorp/nomad/realm-kata-guest.nomad.hcl` matches
   `deploy/nomad/realm-project-guest.nomad.hcl`: the guest job template the `nomad-kata` backend
   renders per project in the `default` namespace, with the project folder as the only mount at
-  `/workspace` and network mode `none`.
+  `/workspace` and Docker `network_mode = "none"`.
 - `deploy/hashicorp/consul/realm-gateway-service.json` is a valid Consul service-definition
   file (`service` root, lowercase keys) that registers the loopback gateway service with an
   HTTP check to `http://127.0.0.1:8443/healthz`.
@@ -96,38 +96,49 @@ statuses, response bodies, paths and probe error text never appear in the detail
 The item is read-only: doctor installs, repairs and rotates nothing, and its fix points to
 `deploy/hashicorp/README.md`.
 
-## Live proof status (FAB-19): not yet run
+## Live proof status (FAB-19): run 2027-01-02
 
-FAB-19 is **not yet run**. No dated live receipt exists in this repository or outside it. The
-live proof requires an owner-approved deployment on the Dedicated Server and cannot be produced
-from a host without the suite installed, without the `nomad-kata` backend deployed, or without
-the public gateway name resolving. The phase verification record will cite dated receipts kept
-outside the repository; none are claimed here.
+The Dedicated Server live proof ran on 2027-01-02 and its dated evidence is kept outside the
+repository in the deployment evidence record (`v19-live-2027-01-02/evidence`):
 
-When the owner approves and runs the deployment, the live proof must record, with dates and
-outside the repository:
+- The supported suite was deployed from these assets: pinned Nomad 1.9.4 (dc1, mTLS + ACL),
+  Consul 1.20.1 (ACL bootstrapped) and Vault 1.18.3 (initialized/unsealed) on loopback;
+  Terraform 1.10.5 and Packer 1.11.2 present. `install.sh --plan` exited 0; the owner-approved
+  apply created six Terraform resources, registered the Consul service, and an idempotent rerun
+  reported no changes; all five Vault credential paths were seeded and verified. The
+  `realm-gateway` Nomad job is running on loopback and `GET /healthz` returned 200.
+- Agent A connected over SSH through `realm ssh-session` (host `muse-ssh`) and wrote its fenced
+  codeblock to `doc.md` through Realm at 2027-01-02T02:59:11Z. Agent B connected with its bot
+  token through the Nginx HTTPS vhost at `https://realm.swcstudio.space/mcp` (tools/list 19
+  tools; initialize issued binding receipt digest `bdbb5409…`), and wrote its codeblock at
+  2027-01-02T02:59:15Z. Both sessions ran on the `nomad-kata` backend with running Kata guests.
+- The continuum ledger recorded one `reconcile` notice at 2027-01-02T02:59:16.230Z with both
+  thread ids, and the reconciled file in the second writer's worktree contains both codeblocks.
+  The other session observed the Substrate live-steering directive for the reconciliation. The
+  gateway binding receipt verified at the receipt seam (accepted, `realm-binding-receipt` 1.1)
+  at 2027-01-02T02:59:21Z.
+- Deployment fixes discovered live and folded into the checked-in assets: Nomad Docker plugin
+  config allows the `kata-runtime` runtime and bind volumes; the guest job uses Docker
+  `network_mode = "none"` without a task-group network block; the Nomad/Kata backend records
+  each running guest allocation identity so the binding-receipt authority can issue and verify
+  receipts for Nomad sessions.
 
-1. Two agents connected to the same project: one over SSH (`muse-ssh`) and one over the public
-   MCP gateway.
-2. Both agents editing the same file through Realm on the `nomad-kata` backend, with both
-   codeblocks present in the file.
-3. The live steering notice observed by the other session.
-4. The continuum notice present on the ledger.
-5. The gateway receipt verified at the seam.
-6. A dated transcript or receipt identifier referenced from the phase verification record and
-   from `deploy/hashicorp/README.md` when one exists.
+## What remains unverified / owner actions
 
-## What is not verified
-
-The following have not been executed or proven against the Dedicated Server (an isolated
-loopback suite exercised the fixed assets and `realm doctor` item on 2027-01-02, but that is
-not the FAB-19 live proof):
-
-- no live Terraform, Nomad, Consul or Vault deployment against the Dedicated Server (the
-  isolated loopback suite above is not that deployment);
-- no Packer build of the Kata guest image;
-- no DNS record, TLS certificate or reverse-proxy configuration for the public MCP gateway;
-- no live Boundary or Waypoint deployment, and no live verification of their optional configs;
-- no live `realm doctor` run against the Dedicated Server deployment; the isolated suite run
-  above and hermetic tests cover the `hashicorp-suite` item;
-- no FAB-19 receipt, transcript, steering notice, continuum ledger entry or gateway receipt.
+- **Public DNS and trusted TLS**: `realm.swcstudio.space` had no public DNS record during the
+  proof. The Nginx vhost `/etc/nginx/sites-available/realm.swcstudio.space.conf` proxies only
+  `/mcp` and `/healthz` to the loopback gateway, and the proof reached it through temporary
+  local resolution and a temporary self-signed CA. Adding the public DNS record and issuing a
+  trusted certificate (the vhost already has the `/var/www/certbot` ACME location) remain owner
+  deployment actions.
+- No Packer build of the Kata guest image was run; the proof used a digest-pinned local image.
+- No live Boundary or Waypoint deployment; their optional configs remain untested.
+- The proof policy used `capabilityTokens.mode=off` (the documented Phase 124 gateway default
+  client host-attach limit), a loopback Substrate handle bridge for the Realm-to-Substrate
+  session id mapping, and both codeblocks landed in the second writer's worktree (no
+  cross-worktree propagation is implemented).
+- Vault has no auto-unseal: after a host reboot it must be unsealed with the owner-held key.
+- The live local `realm doctor --fix --dry-run` run with the suite connection/token environment
+  reported `hashicorp-suite: pass` and `isolation: pass` (no fixes applied). The daemon path of
+  `realm doctor` reads the daemon process environment, so the suite env must be present on the
+  daemon service for that path.
